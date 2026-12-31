@@ -594,9 +594,12 @@ void WorldInstance::refresh_web_slow(const TickTasks& tasks) {
     auto* entry = profiles_.find_slot(slot);
     if (!entry) return;
     auto& [entity, value] = *entry;
-    if (const auto* body = store_.find(entity)) value.previous_position = body->position;
-    value.status.web_slow_factor = 1;
-    value.status.web_slow_electric = false;
+    if (value.kind == EntityKind::drop) return;
+    if (const auto* body = store_.find(entity); body && value.previous_position != body->position) {
+      value.previous_position = body->position;
+    }
+    if (value.status.web_slow_factor != 1) value.status.web_slow_factor = 1;
+    if (value.status.web_slow_electric) value.status.web_slow_electric = false;
     if (value.native_web && !(value.health <= 0 || value.lifetime <= 0)) {
       block.webs.emplace_back(entity, &value);
       if (!value.hostile) ++block.player_webs;

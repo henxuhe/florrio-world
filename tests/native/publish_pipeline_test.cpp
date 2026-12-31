@@ -910,6 +910,9 @@ void split_checkpoint_commits_to_owner_without_retry_stall() {
     "checkpoints":[{
       "id":"cp-1","x":1536,"y":1536,"width":512,"height":512,"center":[1792,1792],"level":1,
       "shape":{"kind":"rectangle","points":[[1536,1536],[2048,1536],[2048,2048],[1536,2048]]}
+    },{
+      "id":"cp-2","x":2560,"y":1536,"width":512,"height":512,"center":[2816,1792],"level":1,
+      "shape":{"kind":"rectangle","points":[[2560,1536],[3072,1536],[3072,2048],[2560,2048]]}
     }],
     "warps":[],"respawnAreas":[]})");
   auto instance = world::WorldInstance(core::WorldInstanceId(1), std::move(cp_map), 79, catalog());
@@ -926,17 +929,17 @@ void split_checkpoint_commits_to_owner_without_retry_stall() {
   check(instance.sync_split_group(owner, conn, 2, 0, part_loadouts, part_talents),
         "Expected split group creation");
   const auto sibling = world::split_part_account(owner, 1);
+  const auto* owner_rec = instance.players().find_account(owner);
   const auto* sibling_rec = instance.players().find_account(sibling);
+  check(owner_rec != nullptr && owner_rec->body.valid(), "Expected live split owner");
   check(sibling_rec != nullptr && sibling_rec->body.valid(), "Expected live split sibling");
-  check(!instance.map().checkpoints().empty(), "Expected garden checkpoints");
+  check(instance.map().checkpoints().size() == 2, "Expected two equal-tier checkpoints");
 
-  // Move split sibling directly into a checkpoint rectangle and install a
-  // checkpoint handler that ONLY accepts the real owner account (matching
-  // Sessions::commit_checkpoint).
-  const auto& cp = instance.map().checkpoints().front();
-  const core::Vec2 cp_pos = cp.center;
-  check(cp.contains(cp_pos), "Expected center inside checkpoint");
-  instance.bodies().find(sibling_rec->body)->position = cp_pos;
+  // Move split sibling directly into cp-1 and install a checkpoint handler that
+  // ONLY accepts the real owner account (matching Sessions::commit_checkpoint).
+  const auto& cp1 = instance.map().checkpoints()[0];
+  const auto& cp2 = instance.map().checkpoints()[1];
+  instance.bodies().find(sibling_rec->body)->position = cp1.center;
 
   std::size_t handler_calls = 0;
   instance.set_checkpoint_handler([&](core::AccountId acc, const world::CheckpointProgress&) {
@@ -944,16 +947,31 @@ void split_checkpoint_commits_to_owner_without_retry_stall() {
     return acc == owner;
   });
 
-  // 5 consecutive ticks while the split sibling stands in the checkpoint must
-  // invoke checkpoint_handler_ AT MOST ONCE (for owner), never stalling every tick!
-  for (int i = 0; i < 5; ++i) {
+  // Verify deferred commit: with reward batching enabled, step_until_rewards must
+  // NOT call checkpoint_handler_ mid-tick; it commits in the returned finish closure.
+  instance.set_reward_batches(
+      [](std::span<const world::MobDefeat>) -> std::optional<bool> { return true; },
+      [](std::span<const world::PickupRequest> reqs) -> std::optional<std::vector<bool>> {
+        return std::vector<bool>(reqs.size(), true);
+      });
+  instance.enable_drop_snapshot();
+  auto finish = instance.step_until_rewards(.05, world::TickTasks{});
+  check(handler_calls == 0, "Checkpoint commit must be deferred out of step_until_rewards");
+  check(static_cast<bool>(finish), "Deferred checkpoint commit must return a finish closure");
+  finish();
+  check(handler_calls == 1, "Deferred finish must commit checkpoint once to owner");
+
+  // 4 more ticks while sibling stays in cp-1 AND primary stands in equal-tier cp-2:
+  // must NEVER ping-pong between cp-1 and cp-2!
+  instance.bodies().find(owner_rec->body)->position = cp2.center;
+  for (int i = 0; i < 4; ++i) {
     instance.step(.05);
   }
   check(handler_calls == 1,
-        "Split sibling standing inside checkpoint must commit once to owner and never retry every tick");
+        "Split parts in two equal-tier checkpoints must not ping-pong or retry every tick");
   const auto* saved = instance.checkpoint_progress(owner);
-  check(saved != nullptr && saved->checkpoint_id == cp.id,
-        "Owner checkpoint progress must be recorded");
+  check(saved != nullptr && saved->checkpoint_id == cp1.id,
+        "Owner checkpoint progress must remain stably on cp-1");
 }
 }  // namespace
 

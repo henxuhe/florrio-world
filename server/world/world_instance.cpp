@@ -496,6 +496,7 @@ std::function<void()> WorldInstance::step_until_rewards(double dt, const TickTas
     if (rewards_pending()) {
       return [this] {
         const auto commit = [this] {
+          commit_checkpoints();
           commit_mob_defeats();
           commit_pickups();
         };
@@ -505,6 +506,10 @@ std::function<void()> WorldInstance::step_until_rewards(double dt, const TickTas
       };
     }
   } else {
+    if (!pending_checkpoints_.empty()) {
+      if (callback_dispatcher_) callback_dispatcher_([this] { commit_checkpoints(); });
+      else commit_checkpoints();
+    }
     if (!pending_mob_defeats_.empty()) {
       if (callback_dispatcher_) callback_dispatcher_([this] { commit_mob_defeats(); });
       else commit_mob_defeats();

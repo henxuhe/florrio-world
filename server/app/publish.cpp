@@ -756,6 +756,7 @@ void Sessions::publish(std::span<Publication> batch, const PublishOptions& optio
   snapshot_storage = {};
   const auto reset = [this](Sessions*) {
     publication_guilds_.clear();
+    publication_offline_names_.clear();
     publication_candidates_.reset();
     if (publication_worlds_.empty()) return;
     PhaseTimer release{phases.snapshot_release};
@@ -857,16 +858,25 @@ void Sessions::publish(std::span<Publication> batch, const PublishOptions& optio
   reconcile_squads();
   std::vector<std::string> guild_tag_accounts;
   if (!session_expiries_.empty()) {
-    for (const auto& account : accounts) {
-      const auto membership = squad_members_.find(account);
-      if (membership == squad_members_.end()) continue;
-      for (const auto& identity : squads_.at(membership->second).members) {
-        if (identity == account) continue;
-        const auto found = by_identity_.find(identity);
-        const auto teammate = found == by_identity_.end() ? nullptr : found->second.lock();
-        if (teammate && teammate->connections.empty()) guild_tag_accounts.push_back(identity);
+    // Include every disconnected session whose flower may still be visible in a
+    // world so guild tags are fetched once in the WAL read batch instead of
+    // triggering per-viewer SQLite fallbacks during parallel social projection.
+    for (const auto& [deadline, key] : session_expiries_) {
+      (void)deadline;
+      if (const auto found = sessions_.find(key); found != sessions_.end() && found->second) {
+        guild_tag_accounts.push_back(found->second->identity);
       }
     }
+  }
+  for (const auto& [id, squad] : squads_) {
+    (void)id;
+    for (const auto& identity : squad.members) {
+      const auto found = by_identity_.find(identity);
+      const auto teammate = found == by_identity_.end() ? nullptr : found->second.lock();
+      if (!teammate || teammate->connections.empty()) guild_tag_accounts.push_back(identity);
+    }
+  }
+  if (!guild_tag_accounts.empty()) {
     std::sort(guild_tag_accounts.begin(), guild_tag_accounts.end());
     guild_tag_accounts.erase(std::unique(guild_tag_accounts.begin(), guild_tag_accounts.end()),
                              guild_tag_accounts.end());
@@ -1074,27 +1084,44 @@ void Sessions::publish(std::span<Publication> batch, const PublishOptions& optio
   {
     PhaseTimer social_timer{phases.social_finish};
     prepare_social_finish(batch, profiles);
+    std::vector<Publication*> social_active;
+    social_active.reserve(batch.size());
+    for (auto& item : batch) {
+      if (item.error || item.result.close || !item.session) continue;
+      if (item.session->state_ && item.session->state_->rift_close) {
+        item.result.close = true;
+        item.result.reason = "Rift reward selected";
+        continue;
+      }
+      if (!item.session->publishes() || !current(item.session->state_)) continue;
+      if (item.session->state_->pending.size() >= 32) continue;
+      social_active.push_back(&item);
+    }
     const auto threads = router_ ? router_->simulation_threads() : 1;
+    constexpr std::size_t min_social_per_job = 128;
     const bool parallel_social =
-        options.freeze_worlds && router_ && threads > 1 && batch.size() >= min_observers_per_job;
+        options.freeze_worlds && router_ && threads > 1 &&
+        social_active.size() >= min_social_per_job * 2;
     if (parallel_social) {
-      const auto count =
-          std::clamp(batch.size() / min_observers_per_job, std::size_t{1}, threads);
+      // Shard only active publishers across at most 8 lanes so social finish
+      // stays fast without starving the concurrently running simulation worlds.
+      const auto max_social_jobs = std::min<std::size_t>(threads, 8);
+      const auto count = std::clamp(social_active.size() / min_social_per_job, std::size_t{2},
+                                    max_social_jobs);
       std::deque<ProjectionWork> social_work;
       std::vector<std::function<void()>> social_jobs;
       social_jobs.reserve(count);
       for (std::size_t i = 0; i < count; ++i) {
-        const auto begin = batch.size() * i / count;
-        const auto end = batch.size() * (i + 1) / count;
-        const auto slice = batch.subspan(begin, end - begin);
+        const auto begin = social_active.size() * i / count;
+        const auto end = social_active.size() * (i + 1) / count;
+        const auto slice = std::span(social_active).subspan(begin, end - begin);
         auto& job = social_work.emplace_back();
         social_jobs.emplace_back([slice, &profiles, &job] {
-          for (auto& item : slice) {
-            if (item.error || item.result.close) continue;
+          for (auto* item : slice) {
             try {
-              item.session->finish_tick(item.result, profiles, job.phases, true);
+              item->session->finish_tick(item->result, profiles, job.phases, true);
             } catch (...) {
-              item.error = std::current_exception();
+              item->error = std::current_exception();
             }
           }
         });
@@ -1105,14 +1132,11 @@ void Sessions::publish(std::span<Publication> batch, const PublishOptions& optio
         phases.bandwidth += job.phases.bandwidth;
       }
     } else {
-      for (auto& item : batch) {
-        if (item.error || item.result.close) {
-          continue;
-        }
+      for (auto* item : social_active) {
         try {
-          item.session->finish_tick(item.result, profiles, phases, false);
+          item->session->finish_tick(item->result, profiles, phases, false);
         } catch (...) {
-          item.error = std::current_exception();
+          item->error = std::current_exception();
         }
       }
     }

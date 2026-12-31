@@ -200,6 +200,14 @@ struct StatusEffects {
     if (monstera_heal_until <= now) monstera_heal_until = 0;
   }
 
+  [[nodiscard]] bool has_active_effect() const {
+    return !poison_effects.empty() || poison_until > 0 || poison_dps > 0 || slow_until > 0 ||
+           slow_factor != 1 || !armor_debuffs.empty() || armor_debuff_until > 0 ||
+           !healing_debuffs.empty() || heal_reduction_until > 0 || undead_until > 0 ||
+           shock_until > 0 || burrow_until > 0 || corrupted_until > 0 ||
+           uranium_radiation_until > 0 || barrel_radiation_until > 0 ||
+           monstera_heal_until > 0 || shield > 0;
+  }
   [[nodiscard]] double movement_scale(double now) const {
     return (slow_until > now ? slow_factor : 1) * web_slow_factor;
   }
