@@ -632,6 +632,16 @@ world::WorldInstance* WorldRouter::exterior_world(world::WorldInstance* instance
   const auto found = mound_sources_.find(instance);
   return found == mound_sources_.end() ? instance : found->second;
 }
+std::optional<core::Vec2> WorldRouter::mound_exterior_position(
+    world::WorldInstance* instance) const {
+  for (const auto& [entrance, encounter] : termite_mounds_) {
+    (void)entrance;
+    if (encounter.interior == instance) {
+      return encounter.position;
+    }
+  }
+  return std::nullopt;
+}
 std::string WorldRouter::persistent_map(core::AccountId account) const {
   if (const auto found = last_main_maps_.find(account); found != last_main_maps_.end()) {
     return found->second;
@@ -668,6 +678,19 @@ bool WorldRouter::restore_map(core::AccountId account, const std::string& map) {
   remember(account, *destination);
   return true;
 }
+bool WorldRouter::restore_restart_map(core::AccountId account, const std::string& map) {
+  const auto route = hel_locked(account) ? std::string("hel") : map;
+  auto* destination = route == "crystal_room" ? ensure_crystal_room(account) : ensure_world(route);
+  if (!destination) {
+    return false;
+  }
+  if (auto* source = world_for(account); source && source != destination) {
+    confirm_projection(account, *source);
+    source->expire_account(account);
+  }
+  enter_start_map(account, *destination);
+  return true;
+}
 void WorldRouter::enter_start_map(core::AccountId account, world::WorldInstance& destination) {
   remember(account, destination);
   warp_armed_[account] = false;
@@ -690,6 +713,7 @@ void WorldRouter::reset_document(core::AccountId account, const std::string& sav
     (void)name;
     instance->clear_checkpoint(account);
     instance->set_reentry_point(account, std::nullopt);
+    instance->set_restart_spawn_point(account, std::nullopt);
   }
   enter_start_map(account, *destination);
   release_private_world(account);
@@ -702,6 +726,7 @@ bool WorldRouter::select_start_map(core::AccountId account, const std::string& m
     (void)name;
     instance->clear_checkpoint(account);
     instance->set_reentry_point(account, std::nullopt);
+    instance->set_restart_spawn_point(account, std::nullopt);
   }
   selected_maps_[account] = map;
   auto* source = world_for(account);

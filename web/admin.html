@@ -1523,6 +1523,62 @@
             </div>
           </dl>
 
+          <section class="card ops-update-card">
+            <div class="section-heading">
+              <h3>一键拉取与自动更新</h3>
+              <span id="ops-update-phase-pill" class="ops-status-pill dormant">空闲</span>
+            </div>
+            <p class="muted ops-update-hint">
+              自动拉取远程代码、核对 Gitee 与 GitHub 镜像同步及 Cloudflare Pages CDN 同步状态；纯前端改动零停机热更新，含服务端改动时低优先级编译并发起优雅重启（自动保留玩家位置与小队）。
+            </p>
+            <div class="ops-update-grid">
+              <div class="ops-update-kv">
+                <span class="muted">本地当前版本</span>
+                <strong id="ops-update-local">—</strong>
+              </div>
+              <div class="ops-update-kv">
+                <span class="muted">远程最新提交 (origin)</span>
+                <strong id="ops-update-remote">—</strong>
+              </div>
+              <div class="ops-update-kv">
+                <span class="muted">Gitee / GitHub 同步</span>
+                <strong id="ops-update-mirror">点击「检查更新」核对</strong>
+              </div>
+              <div class="ops-update-kv">
+                <span class="muted">CDN 同步状态</span>
+                <strong id="ops-update-cdn">—</strong>
+              </div>
+            </div>
+            <div id="ops-update-changes" class="ops-update-changes" hidden></div>
+            <div id="ops-update-commits" class="ops-update-commits" hidden></div>
+            <div class="ops-update-options">
+              <label for="ops-update-delay">重启倒计时（秒）</label>
+              <input id="ops-update-delay" type="number" min="0" max="300" step="1" value="10" />
+              <label class="ops-check-label">
+                <input id="ops-update-backup" type="checkbox" checked />
+                <span>更新前备份数据库</span>
+              </label>
+              <label class="ops-check-label">
+                <input id="ops-update-reset" type="checkbox" />
+                <span>分叉时强制对齐远程 (reset --hard)</span>
+              </label>
+              <label class="ops-check-label">
+                <input id="ops-update-ignore-mirror" type="checkbox" />
+                <span>忽略 Gitee 滞后</span>
+              </label>
+              <label class="ops-check-label">
+                <input id="ops-update-force-build" type="checkbox" />
+                <span>强制重新编译</span>
+              </label>
+            </div>
+            <div class="save-row compact-save">
+              <span id="ops-update-summary" class="muted">尚未检查远程更新。</span>
+              <button id="ops-update-check-btn" type="button">检查更新与同步</button>
+              <button id="ops-update-start-btn" class="accent" type="button">一键更新</button>
+            </div>
+            <pre id="ops-update-log" class="ops-update-log" hidden></pre>
+          </section>
+
           <section class="card ops-lifecycle-card">
             <div class="section-heading">
               <h3>进程启停控制</h3>

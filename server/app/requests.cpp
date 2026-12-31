@@ -432,6 +432,24 @@ void Session::handle_request(const wire::ClientRequest& request, Feedback& feedb
         state_->playing = true;
         state_->spawn_pending = true;
         state_->control_connection = connection_;
+        if (state_->restart_recovery_pending) {
+          sessions_.consume_restart_player_recovery(state_->identity);
+          state_->restart_recovery_pending = false;
+          const auto sq_outcome = sessions_.restore_restart_squad(*state_);
+          const bool zh = state_->language.starts_with("zh");
+          std::string msg;
+          if (sq_outcome == Sessions::RestartSquadOutcome::joined) {
+            msg = zh ? "[系统] 已自动恢复重启前的位置与小队。"
+                     : "[System] Restored your pre-restart position and squad.";
+          } else if (sq_outcome == Sessions::RestartSquadOutcome::waiting) {
+            msg = zh ? "[系统] 已自动恢复重启前的位置（队友上线后将自动恢复小队）。"
+                     : "[System] Restored your pre-restart position (squad will auto-restore when teammates return).";
+          } else {
+            msg = zh ? "[系统] 已自动恢复重启前的位置。"
+                     : "[System] Restored your pre-restart position.";
+          }
+          feedback.send(wire::notice_command(msg, {110, 235, 145}));
+        }
         sessions_.log_activity(*state_, "enter_map", "{}");
       }
       break;

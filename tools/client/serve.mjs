@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import http from 'node:http';
 import net from 'node:net';
 import path from 'node:path';
@@ -9,6 +10,7 @@ import { adaptClient } from './adapt.mjs';
 import { discoveryResponse } from './discovery.mjs';
 import { createNetworkFixture } from '../../tests/browser/network-fixture.mjs';
 import { useOriginAssets } from './cdn-fallback.mjs';
+import { createUpdater } from './updater.mjs';
 import {
   createResources,
   computeResourceVersions,
@@ -36,6 +38,8 @@ export async function startWorldHost({
   publishMs,
   tickPublishPipeline,
   cdn,
+  loadAssets,
+  updaterOptions,
 } = {}) {
   cdn = normalizeCdnPrefix(cdn);
   if (catalog !== undefined) {
@@ -73,16 +77,158 @@ export async function startWorldHost({
   }
   if (!['normal', 'offline', 'empty'].includes(discovery))
     throw new Error('Invalid discovery fixture');
-  const manifest = await verifyReference();
-  const resources = await createResources(manifest);
-  const adapted = staticOnly ? null : adaptClient();
-  const { assetVersions, dynamicVersions, clientVersion } = await computeResourceVersions(
-    resources,
-    adapted,
-  );
+  let manifestRaw = null;
+  let assetState = null;
+  const defaultLoadAssets = async () => {
+    const nextManifestRaw = await readFile(path.join(root, 'reference/client-manifest.json'), 'utf8');
+    const nextManifest =
+      assetState && manifestRaw === nextManifestRaw
+        ? assetState.manifest
+        : await verifyReference();
+    const nextResources = await createResources(nextManifest);
+    const nextAdapted = staticOnly ? null : adaptClient();
+    const { assetVersions, dynamicVersions, clientVersion } = await computeResourceVersions(
+      nextResources,
+      nextAdapted,
+    );
+    manifestRaw = nextManifestRaw;
+    return {
+      manifest: nextManifest,
+      resources: nextResources,
+      adapted: nextAdapted,
+      assetVersions,
+      dynamicVersions,
+      clientVersion,
+    };
+  };
+  const activeAssetsLoader =
+    typeof loadAssets === 'function' ? () => loadAssets(defaultLoadAssets) : defaultLoadAssets;
+  assetState = await activeAssetsLoader();
   const networkFixture = transport === undefined ? null : createNetworkFixture(transport);
   const csp = contentSecurityPolicy(cdn);
   let backendPort, backendOrigin, child;
+  let nativeLog = '';
+  const reloadAssets = async () => {
+    const previousVersion = assetState.clientVersion;
+    const next = await activeAssetsLoader();
+    assetState = next;
+    if (next.clientVersion !== previousVersion) {
+      const message = `Reloaded client assets (${previousVersion} -> ${next.clientVersion})\n`;
+      nativeLog = `${nativeLog}${message}`.slice(-1024 * 1024);
+      console.log(message.trimEnd());
+    }
+    return next.clientVersion;
+  };
+  const callBackendJson = (method, routePath, { authHeader, body } = {}) =>
+    new Promise((resolve, reject) => {
+      if (!backendPort) {
+        const err = new Error('Local backend unavailable');
+        err.statusCode = 503;
+        reject(err);
+        return;
+      }
+      const payload = body === undefined ? null : Buffer.from(JSON.stringify(body));
+      const headers = {
+        ...(authHeader ? { Authorization: authHeader } : {}),
+        ...(payload ? { 'Content-Type': 'application/json', 'Content-Length': String(payload.length) } : {}),
+      };
+      const req = http.request(
+        { hostname: '127.0.0.1', port: backendPort, path: routePath, method, headers },
+        (res) => {
+          const chunks = [];
+          res.on('data', (chunk) => chunks.push(chunk));
+          res.on('end', () => {
+            const raw = Buffer.concat(chunks).toString('utf8');
+            let parsed = null;
+            try {
+              parsed = raw ? JSON.parse(raw) : null;
+            } catch {}
+            resolve({ statusCode: res.statusCode || 500, body: parsed, raw });
+          });
+        },
+      );
+      req.on('error', reject);
+      req.setTimeout(15000, () => req.destroy(new Error('Backend request timeout')));
+      if (payload) req.write(payload);
+      req.end();
+    });
+  const readJsonBody = (request, maxBytes = 16384) =>
+    new Promise((resolve, reject) => {
+      const chunks = [];
+      let total = 0;
+      let overflow = false;
+      request.on('data', (chunk) => {
+        total += chunk.length;
+        if (total > maxBytes) {
+          overflow = true;
+          return;
+        }
+        chunks.push(chunk);
+      });
+      request.on('end', () => {
+        if (overflow) {
+          const err = new Error('Request body too large');
+          err.statusCode = 413;
+          reject(err);
+          return;
+        }
+        const raw = Buffer.concat(chunks).toString('utf8').trim();
+        if (!raw) {
+          resolve({});
+          return;
+        }
+        try {
+          const parsed = JSON.parse(raw);
+          if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            const err = new Error('Expected JSON object');
+            err.statusCode = 400;
+            reject(err);
+            return;
+          }
+          resolve(parsed);
+        } catch {
+          const err = new Error('Invalid JSON');
+          err.statusCode = 400;
+          reject(err);
+        }
+      });
+      request.on('error', reject);
+    });
+  const writeJson = (response, statusCode, body, headOnly = false) => {
+    const payload = Buffer.from(JSON.stringify(body));
+    response.writeHead(statusCode, {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': 'no-store, no-cache, must-revalidate',
+      Pragma: 'no-cache',
+      'Content-Length': payload.length,
+      'X-Content-Type-Options': 'nosniff',
+      'Referrer-Policy': 'no-referrer',
+    });
+    response.end(headOnly ? undefined : payload);
+  };
+  const updater =
+    staticOnly || rift
+      ? null
+      : createUpdater({
+          root,
+          database,
+          cdn,
+          nativeBinary,
+          reloadAssets,
+          triggerScheduledRestart: async ({ delaySeconds, reason, authHeader }) => {
+            const res = await callBackendJson('POST', '/world/admin/server/restart', {
+              authHeader,
+              body: { delaySeconds, reason },
+            });
+            if (res.statusCode !== 200) {
+              throw new Error(
+                `Scheduled restart rejected (${res.statusCode}): ${res.body?.error || res.raw || 'unknown'}`,
+              );
+            }
+            return res.body;
+          },
+          ...(updaterOptions || {}),
+        });
   const sockets = new Set();
   const upstreamSockets = new Set();
   const server = http.createServer(async (request, response) => {
@@ -163,16 +309,89 @@ export async function startWorldHost({
       return;
     }
     if (route === '/world/client-version') {
-      const payload = Buffer.from(JSON.stringify({ version: clientVersion }));
-      response.writeHead(200, {
-        'Content-Type': 'application/json; charset=utf-8',
-        'Cache-Control': 'no-store, no-cache, must-revalidate',
-        Pragma: 'no-cache',
-        'Content-Length': payload.length,
-        'X-Content-Type-Options': 'nosniff',
-        'Referrer-Policy': 'no-referrer',
-      });
-      response.end(request.method === 'HEAD' ? undefined : payload);
+      writeJson(response, 200, { version: assetState.clientVersion }, request.method === 'HEAD');
+      return;
+    }
+    if (
+      updater &&
+      (route === '/world/admin/server/update/status' ||
+        route === '/world/admin/server/update/check' ||
+        route === '/world/admin/server/update/start')
+    ) {
+      const isStatus = route === '/world/admin/server/update/status';
+      if (isStatus && !['GET', 'HEAD'].includes(request.method)) {
+        response.writeHead(405).end();
+        return;
+      }
+      if (!isStatus && request.method !== 'POST') {
+        response.writeHead(405).end();
+        return;
+      }
+      const authHeader = typeof request.headers.authorization === 'string' ? request.headers.authorization : '';
+      try {
+        const auth = await callBackendJson('GET', '/world/admin/server/status', { authHeader });
+        if (auth.statusCode !== 200) {
+          writeJson(
+            response,
+            auth.statusCode,
+            auth.body || { error: auth.statusCode === 401 ? 'unauthorized' : 'forbidden' },
+            request.method === 'HEAD',
+          );
+          return;
+        }
+      } catch (error) {
+        writeJson(
+          response,
+          error?.statusCode || 503,
+          { error: 'admin-unavailable' },
+          request.method === 'HEAD',
+        );
+        return;
+      }
+      if (isStatus) {
+        writeJson(response, 200, updater.getState(), request.method === 'HEAD');
+        return;
+      }
+      let body;
+      try {
+        body = await readJsonBody(request);
+      } catch (error) {
+        writeJson(response, error?.statusCode || 400, { error: 'invalid-request' });
+        return;
+      }
+      if (route === '/world/admin/server/update/check') {
+        try {
+          const checkResult = await updater.check();
+          writeJson(response, 200, { check: checkResult, state: updater.getState() });
+        } catch (error) {
+          writeJson(response, 502, {
+            error: 'update-check-failed',
+            detail: error instanceof Error ? error.message : String(error),
+          });
+        }
+        return;
+      }
+      try {
+        const delaySeconds = body.delaySeconds === undefined ? 10 : Number(body.delaySeconds);
+        const started = updater.start({
+          delaySeconds,
+          backupDatabase: body.backupDatabase !== false,
+          resetHard: body.resetHard === true,
+          ignoreMirrorLag: body.ignoreMirrorLag === true,
+          skipCdnWait: body.skipCdnWait === true,
+          forceRebuild: body.forceRebuild === true,
+          authHeader,
+          actor: 'admin-ui',
+        });
+        writeJson(response, 202, { started: true, state: started.state });
+      } catch (error) {
+        const code = error?.errorCode;
+        const statusCode = code === 'update-in-progress' ? 409 : code === 'invalid-delay' ? 400 : 400;
+        writeJson(response, statusCode, {
+          error: code || 'invalid-request',
+          detail: error instanceof Error ? error.message : String(error),
+        });
+      }
       return;
     }
     if (!staticOnly && route.startsWith('/world/')) {
@@ -211,7 +430,8 @@ export async function startWorldHost({
       request.pipe(upstream);
       return;
     }
-    const resource = resources.get(route);
+    const currentAssets = assetState;
+    const resource = currentAssets.resources.get(route);
     if (!resource) {
       response.writeHead(404).end('Unknown local resource');
       return;
@@ -240,18 +460,18 @@ export async function startWorldHost({
           return;
         }
       }
-      let body = await resourceBody(route, resource, adapted);
+      let body = await resourceBody(route, resource, currentAssets.adapted);
       if (resource.contentType.startsWith('text/html')) {
         headers['Cache-Control'] = 'no-store, no-cache, must-revalidate';
         headers.Pragma = 'no-cache';
         body = renderPage(body, {
           route,
-          adapted,
+          adapted: currentAssets.adapted,
           cdn: useOriginAssets(request) ? undefined : cdn,
-          resources,
-          assetVersions,
-          dynamicVersions,
-          clientVersion: staticOnly ? undefined : clientVersion,
+          resources: currentAssets.resources,
+          assetVersions: currentAssets.assetVersions,
+          dynamicVersions: currentAssets.dynamicVersions,
+          clientVersion: staticOnly ? undefined : currentAssets.clientVersion,
         });
       }
       response.writeHead(200, {
@@ -340,7 +560,6 @@ export async function startWorldHost({
   const authority = net.isIP(hostname) === 6 ? `[${hostname}]` : hostname;
   const url = `http://${authority}:${server.address().port}/`;
   backendOrigin = hostname === 'localhost' ? new URL(url).origin : '';
-  let nativeLog = '';
   let riftPublicKey;
   let closePromise;
   let childExit;
@@ -411,7 +630,17 @@ export async function startWorldHost({
             if (closePromise) return;
             if (code === 42 && !rift) {
               for (const socket of upstreamSockets) socket.destroy();
-              void launchNativeHost().catch((error) => {
+              void (async () => {
+                try {
+                  await reloadAssets();
+                } catch (error) {
+                  const message = `Client asset reload failed on scheduled restart: ${error.message}\n`;
+                  nativeLog = `${nativeLog}${message}`.slice(-1024 * 1024);
+                  console.error(message.trimEnd());
+                }
+                if (closePromise) return;
+                await launchNativeHost();
+              })().catch((error) => {
                 nativeLog = `${nativeLog}Native host restart failed: ${error.message}\n`.slice(-1024 * 1024);
               });
               return;
@@ -472,12 +701,19 @@ export async function startWorldHost({
     host,
     port: server.address().port,
     url,
-    manifest,
+    get manifest() {
+      return assetState.manifest;
+    },
     cdn,
-    clientVersion,
-    adaptation: adapted?.audit,
+    get clientVersion() {
+      return assetState.clientVersion;
+    },
+    get adaptation() {
+      return assetState.adapted?.audit;
+    },
     transport: networkFixture,
     riftPublicKey,
+    reloadAssets,
     close,
     get nativeLog() {
       return nativeLog;

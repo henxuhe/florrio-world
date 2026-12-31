@@ -59,6 +59,18 @@ void WorldInstance::set_reentry_point(core::AccountId account, std::optional<cor
   }
 }
 
+void WorldInstance::set_restart_spawn_point(core::AccountId account,
+                                            std::optional<core::Vec2> position) {
+  if (position) {
+    if (!account.valid() || !position->finite()) {
+      throw std::invalid_argument("Invalid restart spawn point");
+    }
+    restart_spawn_points_[account] = *position;
+  } else {
+    restart_spawn_points_.erase(account);
+  }
+}
+
 void WorldInstance::update_checkpoints() {
   for (const auto& [account, player] : players_.present()) {
     const auto* body = store_.find(player.body);
