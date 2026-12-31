@@ -1513,6 +1513,10 @@ std::vector<Bytes> world_delta_records(LogicalSession& state, PhaseDurations& ph
     const bool is_squad_flower =
         entity.kind == world::EntityKind::player &&
         std::ranges::find(state.squad_accounts, entity.owner) != state.squad_accounts.end();
+    // Other nearby flowers share heavily overlapping views during boss fights.
+    // Keep their combat fields live while staggering only transform records.
+    const bool is_other_flower = entity.kind == world::EntityKind::player && !is_own &&
+                                 !is_squad_flower;
     const bool offscreen_margin =
         !exact_transform && !is_own && !is_squad_flower && !entity.projectile_attached &&
         (std::abs(entity.position.x - interest_center.x) > visible_half.x + entity.radius ||
@@ -1527,7 +1531,10 @@ std::vector<Bytes> world_delta_records(LogicalSession& state, PhaseDurations& ph
          (very_crowded_aoi && is_other_projectile &&
           (((state.world_tick + entity.id.slot) & 1u) != 0)) ||
          (extreme_crowded_aoi && offscreen_margin &&
-          (((state.world_tick + entity.id.slot) & 3u) != 0)));
+          (((state.world_tick + entity.id.slot) & 3u) != 0)) ||
+         (crowded_aoi && is_other_flower &&
+          (((state.world_tick + entity.id.slot) &
+            (extreme_crowded_aoi ? 7u : very_crowded_aoi ? 3u : 1u)) != 0)));
     const float pos_deadzone = offscreen_margin
                                    ? (very_crowded_aoi ? 32.0f : 16.0f)
                                : is_other_decor_petal

@@ -856,6 +856,8 @@ void offscreen_margin_and_crowded_other_petal_throttling() {
   const auto margin_handle = state.wire_handles.at(margin_mob);
   const auto own_petal_handle = state.wire_handles.at(own_petal);
   const auto other_petal_handle = state.wire_handles.at(other_petal);
+  const auto own_flower_handle = state.wire_handles.at(player1.body);
+  const auto other_flower_handle = state.wire_handles.at(player2.body);
   const auto has_handle = [](const std::vector<app::Bytes>& recs, std::uint32_t handle) {
     for (const auto& rec : recs) {
       wire::Reader r(rec);
@@ -885,19 +887,36 @@ void offscreen_margin_and_crowded_other_petal_throttling() {
   //    other player's decorative petal staggers to half-rate (2/4 ticks).
   auto* own_body = instance.bodies().find(own_petal);
   auto* other_body = instance.bodies().find(other_petal);
+  auto* other_flower = instance.bodies().find(player2.body);
   std::size_t own_emits = 0;
   std::size_t other_emits = 0;
+  std::size_t own_flower_emits = 0;
+  std::size_t flower_emits = 0;
   for (int tick = 0; tick < 4; ++tick) {
     own_body->position.x += 5.0;
     other_body->position.x += 5.0;
+    instance.bodies().find(player1.body)->position.x += 5.0;
+    other_flower->position.x += 5.0;
     ++state.world_tick;
     app::PublishViews views(instance);
     const auto d = app::world_delta_records(state, phases, views, commands);
     if (has_handle(d, own_petal_handle)) ++own_emits;
     if (has_handle(d, other_petal_handle)) ++other_emits;
+    if (has_handle(d, own_flower_handle)) ++own_flower_emits;
+    if (has_handle(d, other_flower_handle)) ++flower_emits;
   }
   check(own_emits == 4, "Own petals must remain full-rate even in crowded AOI");
+  check(own_flower_emits == 4, "Own player movement must remain full-rate in crowded AOI");
   check(other_emits == 2, "Other players' decorative petals must stagger to half-rate in crowded AOI");
+  check(flower_emits == 2, "Other player positions must stagger to half-rate in crowded AOI");
+  // Transform throttling must not delay combat health even on a skipped frame.
+  while (((state.world_tick + 1 + player2.body.slot) & 1u) == 0) ++state.world_tick;
+  instance.profile(player2.body)->health = instance.profile(player2.body)->max_health * 0.5;
+  ++state.world_tick;
+  app::PublishViews health_views(instance);
+  const auto health_delta = app::world_delta_records(state, phases, health_views, commands);
+  check(has_handle(health_delta, other_flower_handle),
+        "Other player health changes must publish immediately during transform staggering");
 }
 
 void split_checkpoint_commits_to_owner_without_retry_stall() {
@@ -1039,6 +1058,8 @@ void very_crowded_aoi_tiers_and_private_drop_visibility() {
   }
   const auto own_handle = state.wire_handles.at(own_petal);
   const auto other_handle = state.wire_handles.at(other_petal);
+  const auto own_flower_handle = state.wire_handles.at(player1.body);
+  const auto other_flower_handle = state.wire_handles.at(player2.body);
   const auto has_handle = [](const std::vector<app::Bytes>& recs, std::uint32_t handle) {
     for (const auto& rec : recs) {
       wire::Reader r(rec);
@@ -1049,20 +1070,30 @@ void very_crowded_aoi_tiers_and_private_drop_visibility() {
 
   auto* own_body = instance.bodies().find(own_petal);
   auto* other_body = instance.bodies().find(other_petal);
+  auto* other_flower = instance.bodies().find(player2.body);
   std::size_t own_emits = 0;
   std::size_t other_emits = 0;
+  std::size_t own_flower_emits = 0;
+  std::size_t flower_emits = 0;
   for (int tick = 0; tick < 8; ++tick) {
     own_body->position.x += 10.0;
     other_body->position.x += 10.0;
+    instance.bodies().find(player1.body)->position.x += 10.0;
+    other_flower->position.x += 10.0;
     ++state.world_tick;
     app::PublishViews views(instance);
     const auto d = app::world_delta_records(state, phases, views, commands);
     if (has_handle(d, own_handle)) ++own_emits;
     if (has_handle(d, other_handle)) ++other_emits;
+    if (has_handle(d, own_flower_handle)) ++own_flower_emits;
+    if (has_handle(d, other_flower_handle)) ++flower_emits;
   }
   check(own_emits == 8, "Own petals must stay full-rate in very_crowded_aoi (>240)");
+  check(own_flower_emits == 8, "Own player movement must stay full-rate in very_crowded_aoi (>240)");
   check(other_emits == 2,
         "Other players' decorative petals must stagger to 1/4 rate in very_crowded_aoi (>240)");
+  check(flower_emits == 2,
+        "Other player positions must stagger to 1/4 rate in very_crowded_aoi (>240)");
 
   // Push above >400 entities inside AOI for extreme_crowded_aoi tier.
   for (int i = 0; i < 165; ++i) {
@@ -1077,18 +1108,27 @@ void very_crowded_aoi_tiers_and_private_drop_visibility() {
   }
   own_emits = 0;
   other_emits = 0;
+  own_flower_emits = 0;
+  flower_emits = 0;
   for (int tick = 0; tick < 8; ++tick) {
     own_body->position.x += 10.0;
     other_body->position.x += 10.0;
+    instance.bodies().find(player1.body)->position.x += 10.0;
+    other_flower->position.x += 10.0;
     ++state.world_tick;
     app::PublishViews views(instance);
     const auto d = app::world_delta_records(state, phases, views, commands);
     if (has_handle(d, own_handle)) ++own_emits;
     if (has_handle(d, other_handle)) ++other_emits;
+    if (has_handle(d, own_flower_handle)) ++own_flower_emits;
+    if (has_handle(d, other_flower_handle)) ++flower_emits;
   }
   check(own_emits == 8, "Own petals must stay full-rate in extreme_crowded_aoi (>400)");
+  check(own_flower_emits == 8, "Own player movement must stay full-rate in extreme_crowded_aoi (>400)");
   check(other_emits == 1,
         "Other players' decorative petals must stagger to 1/8 rate in extreme_crowded_aoi (>400)");
+  check(flower_emits == 1,
+        "Other player positions must stagger to 1/8 rate in extreme_crowded_aoi (>400)");
 
   // Verify PublishEvents intrusive slot chains index impacts accurately.
   const auto cursor = instance.event_cursor();
