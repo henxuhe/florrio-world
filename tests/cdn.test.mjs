@@ -357,6 +357,37 @@ test('scheduled restart (exit code 42) reloads client assets, updates /world/cli
     assert.equal(notModifiedPolicy.status, 304);
     assert.equal(notModifiedPolicy.body.length, 0);
 
+    // Verify origin static assets (/client.wasm and /local.js) serve cached gzip when accepted
+    // and raw uncompressed bytes when not accepted.
+    const rawStaticReq = (routePath, headers = {}) =>
+      new Promise((resolve, reject) => {
+        const req = http.get(host.url + routePath, { headers }, (res) => {
+          const chunks = [];
+          res.on('data', (chunk) => chunks.push(chunk));
+          res.on('end', () =>
+            resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks) }),
+          );
+        });
+        req.on('error', reject);
+      });
+    const plainWasm = await rawStaticReq('client.wasm', { 'Accept-Encoding': 'identity' });
+    const gzWasm = await rawStaticReq('client.wasm', { 'Accept-Encoding': 'gzip' });
+    assert.equal(plainWasm.status, 200);
+    assert.equal(plainWasm.headers['content-encoding'], undefined);
+    assert.equal(plainWasm.headers.vary, 'Accept-Encoding');
+    assert.equal(gzWasm.status, 200);
+    assert.equal(gzWasm.headers['content-encoding'], 'gzip');
+    assert.equal(gzWasm.headers.vary, 'Accept-Encoding');
+    assert.ok(gzWasm.body.length < plainWasm.body.length * 0.5, 'Expected /client.wasm gzip to save >50%');
+    assert.deepEqual(gunzipSync(gzWasm.body), plainWasm.body);
+
+    const plainLocal = await rawStaticReq('local.js', { 'Accept-Encoding': 'identity' });
+    const gzLocal = await rawStaticReq('local.js', { 'Accept-Encoding': 'gzip' });
+    assert.equal(gzLocal.status, 200);
+    assert.equal(gzLocal.headers['content-encoding'], 'gzip');
+    assert.ok(gzLocal.body.length < plainLocal.body.length * 0.5, 'Expected /local.js gzip to save >50%');
+    assert.deepEqual(gunzipSync(gzLocal.body), plainLocal.body);
+
     // Promote an admin user and trigger a real scheduled restart (exit code 42).
     const admin = await accountFixture(database, 'RestartAdmin', 'test-password', 200);
     execFileSync(

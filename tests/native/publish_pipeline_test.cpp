@@ -802,6 +802,103 @@ void passive_profile_coalescing_and_bandwidth_metrics() {
             summary.avg_frame_bytes == 500.0,
         "BandwidthWindow Mbps summary mismatch");
 }
+
+void offscreen_margin_and_crowded_other_petal_throttling() {
+  auto instance = world::WorldInstance(core::WorldInstanceId(1), map("garden"), 73, catalog());
+  const auto account1 = core::AccountId(1);
+  const auto account2 = core::AccountId(2);
+  world::Loadout loadout{};
+  loadout[0] = {world::Petal::basic, world::Rarity::common};
+  instance.enqueue_loadout(account1, loadout);
+  instance.enqueue_loadout(account2, loadout);
+  instance.enqueue_join(account1, core::ConnectionId(1));
+  instance.enqueue_join(account2, core::ConnectionId(2));
+  for (int i = 0; i < 60; ++i) instance.step(.05);
+  const auto player1 = *instance.players().find_account(account1);
+  const auto player2 = *instance.players().find_account(account2);
+  const auto center = instance.bodies().find(player1.body)->position;
+
+  // Off-screen AOI margin mob: strictly outside visible half-width (1040 + radius 20 = 1060)
+  // yet inside AOI (1100 + 128 = 1228).
+  const auto margin_mob = instance.spawn_mob(world::Mob::rock, {center.x + 1120.0, center.y}, 20, 5000);
+  // Populate >120 entities inside AOI so crowded_aoi triggers.
+  for (int i = 0; i < 125; ++i) {
+    const double dx = -500.0 + (i % 15) * 70.0;
+    const double dy = (i < 60 ? -380.0 : 220.0) + ((i / 15) % 4) * 35.0;
+    (void)instance.spawn_mob(world::Mob::rock, {center.x + dx, center.y + dy}, 15, 500);
+  }
+
+  // Locate one own petal (account1) and one other player's decorative petal (account2).
+  core::EntityId own_petal;
+  core::EntityId other_petal;
+  for (const auto& ps : instance.petal_states()) {
+    if (!ps.entity.valid()) continue;
+    if (ps.owner_life == player1.life && !own_petal.valid()) own_petal = ps.entity;
+    if (ps.owner_life == player2.life && !other_petal.valid()) other_petal = ps.entity;
+  }
+  check(own_petal.valid() && other_petal.valid(), "Expected both own and other decorative petals");
+
+  app::LogicalSession state;
+  state.account = account1;
+  state.world = &instance;
+  state.playing = true;
+  state.life = player1.life;
+  state.body = player1.body;
+  state.entity_handle = app::limits::first_player_entity_handle;
+  state.event_cursor = instance.event_cursor();
+  app::PhaseDurations phases;
+  std::vector<app::Bytes> commands;
+
+  {
+    app::PublishViews views(instance);
+    (void)app::world_baseline_records(state, phases, true, views);
+  }
+  const auto margin_handle = state.wire_handles.at(margin_mob);
+  const auto own_petal_handle = state.wire_handles.at(own_petal);
+  const auto other_petal_handle = state.wire_handles.at(other_petal);
+  const auto has_handle = [](const std::vector<app::Bytes>& recs, std::uint32_t handle) {
+    for (const auto& rec : recs) {
+      wire::Reader r(rec);
+      if (r.u32() == handle) return true;
+    }
+    return false;
+  };
+
+  // 1. Off-screen margin mob: 4px jitter is suppressed (<16px), +14px (18px total) emits cleanly.
+  auto* margin_body = instance.bodies().find(margin_mob);
+  margin_body->position.x += 4.0;
+  {
+    ++state.world_tick;
+    app::PublishViews views(instance);
+    const auto d1 = app::world_delta_records(state, phases, views, commands);
+    check(!has_handle(d1, margin_handle), "Off-screen AOI margin mob <16px shift must be suppressed");
+  }
+  margin_body->position.x += 14.0;
+  {
+    ++state.world_tick;
+    app::PublishViews views(instance);
+    const auto d2 = app::world_delta_records(state, phases, views, commands);
+    check(has_handle(d2, margin_handle), "Off-screen AOI margin mob >=16px cumulative shift must emit");
+  }
+
+  // 2. Crowded AOI (>120 entities): own petal stays full-rate (4/4 ticks),
+  //    other player's decorative petal staggers to half-rate (2/4 ticks).
+  auto* own_body = instance.bodies().find(own_petal);
+  auto* other_body = instance.bodies().find(other_petal);
+  std::size_t own_emits = 0;
+  std::size_t other_emits = 0;
+  for (int tick = 0; tick < 4; ++tick) {
+    own_body->position.x += 5.0;
+    other_body->position.x += 5.0;
+    ++state.world_tick;
+    app::PublishViews views(instance);
+    const auto d = app::world_delta_records(state, phases, views, commands);
+    if (has_handle(d, own_petal_handle)) ++own_emits;
+    if (has_handle(d, other_petal_handle)) ++other_emits;
+  }
+  check(own_emits == 4, "Own petals must remain full-rate even in crowded AOI");
+  check(other_emits == 2, "Other players' decorative petals must stagger to half-rate in crowded AOI");
+}
 }  // namespace
 
 int main() {
@@ -823,6 +920,7 @@ int main() {
     respawn_during_departure_keeps_destination_input_fenced();
     compact_wire_deltas_merge_fields_and_suppress_noise();
     passive_profile_coalescing_and_bandwidth_metrics();
+    offscreen_margin_and_crowded_other_petal_throttling();
     std::cout << "frozen publication pipeline passed\n";
   } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

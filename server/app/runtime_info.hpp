@@ -61,4 +61,50 @@ class CpuUsageSampler {
   CpuUsage usage_;
 };
 
+struct NetworkInterfaceCounters {
+  std::string name;
+  std::uint64_t rx_bytes{};
+  std::uint64_t tx_bytes{};
+};
+
+struct TcpSnmpCounters {
+  std::uint64_t out_segs{};
+  std::uint64_t retrans_segs{};
+  bool valid{};
+};
+
+struct HostNetworkSnapshot {
+  std::chrono::steady_clock::time_point sampled_at;
+  std::vector<NetworkInterfaceCounters> interfaces;
+  TcpSnmpCounters tcp;
+};
+
+struct HostNetworkUsage {
+  bool available{};
+  std::string interface_name;
+  double public_rx_mbps{};
+  double public_tx_mbps{};
+  double loopback_mbps{};
+  double tcp_out_segs_per_sec{};
+  double tcp_retrans_per_sec{};
+  double tcp_retrans_percent{};
+  double sample_window_ms{};
+  std::chrono::steady_clock::time_point sampled_at;
+};
+
+[[nodiscard]] std::vector<NetworkInterfaceCounters> parse_linux_net_dev(std::istream& input);
+[[nodiscard]] TcpSnmpCounters parse_linux_tcp_snmp(std::istream& input);
+
+// Sample host NIC throughput and TCP retransmit counters on Linux (/proc/net/*).
+class HostNetworkSampler {
+ public:
+  void sample();
+  void update(HostNetworkSnapshot snapshot);
+  [[nodiscard]] const HostNetworkUsage& usage() const { return usage_; }
+
+ private:
+  std::optional<HostNetworkSnapshot> previous_;
+  HostNetworkUsage usage_;
+};
+
 }  // namespace florr::app

@@ -363,7 +363,15 @@ test('client.wasm caches by content identity and revalidates without a download'
     const wasm = await fetch(host.url + 'client.wasm');
     assert.equal(wasm.status, 200);
     assert.equal(wasm.headers.get('content-type'), 'application/wasm');
-    assert.equal(wasm.headers.get('content-length'), String(original.bytes));
+    assert.equal(wasm.headers.get('content-encoding'), 'gzip');
+    assert.equal(wasm.headers.get('vary'), 'Accept-Encoding');
+    assert.ok(Number(wasm.headers.get('content-length')) < original.bytes);
+    const identity = await fetch(host.url + 'client.wasm', {
+      headers: { 'Accept-Encoding': 'identity' },
+    });
+    assert.equal(identity.status, 200);
+    assert.equal(identity.headers.get('content-encoding'), null);
+    assert.equal(identity.headers.get('content-length'), String(original.bytes));
     const policy = wasm.headers.get('cache-control');
     assert.equal(policy, 'public, max-age=0, must-revalidate');
     const etag = wasm.headers.get('etag');

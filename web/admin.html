@@ -1668,6 +1668,76 @@
             <canvas id="performance-chart" class="perf-chart" height="140"></canvas>
           </section>
 
+          <section class="performance-section card" id="performance-network-section" aria-labelledby="network-title">
+            <div class="section-heading">
+              <div>
+                <h3 id="network-title">实时网络与带宽占用</h3>
+                <p class="muted">
+                  宿主机网卡实时吞吐、TCP 重传率（1 秒采样）与 world_host 10 秒窗口 WebSocket 业务出网拆解。
+                </p>
+              </div>
+              <span id="performance-network-meta" class="muted">等待采样</span>
+            </div>
+
+            <dl class="performance-overview network-overview">
+              <div class="kpi-card">
+                <dt>公网出网 (TX)</dt>
+                <dd id="net-public-tx">—</dd>
+                <span id="net-public-tx-sub" class="muted">等待宿主机采样</span>
+              </div>
+              <div class="kpi-card">
+                <dt>公网入网 (RX)</dt>
+                <dd id="net-public-rx">—</dd>
+                <span id="net-loopback-sub" class="muted">本机回环 lo：—</span>
+              </div>
+              <div class="kpi-card">
+                <dt>TCP 重传率</dt>
+                <dd id="net-tcp-retrans">—</dd>
+                <span id="net-tcp-segs-sub" class="muted">—</span>
+              </div>
+              <div class="kpi-card">
+                <dt>WS 应用出网</dt>
+                <dd id="net-ws-total">—</dd>
+                <span id="net-ws-sub" class="muted">—</span>
+              </div>
+            </dl>
+
+            <div class="network-chart-wrap">
+              <div class="section-heading">
+                <h4 class="network-subtitle">带宽与重传趋势 <span class="muted">最近 60 次采样</span></h4>
+                <div class="chart-legend">
+                  <span><i class="legend-dot" style="--c:#2f855a"></i>公网 TX (Mbps)</span>
+                  <span><i class="legend-dot" style="--c:#3182ce"></i>WS 总出网 (Mbps)</span>
+                  <span><i class="legend-dot" style="--c:#805ad5"></i>世界增量 (Mbps)</span>
+                  <span><i class="legend-dot" style="--c:#c0353a"></i>TCP 重传 (%)</span>
+                </div>
+              </div>
+              <canvas id="network-chart" class="perf-chart" height="150"></canvas>
+            </div>
+
+            <div class="network-composition">
+              <div class="section-heading">
+                <h4 class="network-subtitle">WS 业务出网构成 <span class="muted">按带宽降序</span></h4>
+                <span id="net-ws-window" class="muted"></span>
+              </div>
+              <div id="net-ws-bar" class="net-stacked-bar" role="img" aria-label="WebSocket 出网分类占比"></div>
+              <div class="table-scroll">
+                <table class="performance-table net-breakdown-table">
+                  <thead>
+                    <tr>
+                      <th>类别</th>
+                      <th>说明</th>
+                      <th class="number">带宽 (Mbps)</th>
+                      <th class="number">占比</th>
+                      <th class="number">人均 (Kbps)</th>
+                    </tr>
+                  </thead>
+                  <tbody id="net-ws-breakdown"></tbody>
+                </table>
+              </div>
+            </div>
+          </section>
+
           <section class="performance-section card" aria-labelledby="timings-title">
             <h3 id="timings-title">执行耗时</h3>
             <p class="muted">
