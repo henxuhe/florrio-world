@@ -120,7 +120,10 @@ test(
         name: '',
         tag: '',
         leaderName: '',
+        parentGuildName: '',
+        parentGuildTag: '',
         totalMembers: 0,
+        ownMembers: 0,
         maxMembers: 200,
         page: 0,
         pageCount: 1,
@@ -129,8 +132,11 @@ test(
         maxOfficers: 10,
         isLeader: false,
         isOfficer: false,
+        subGuildNames: [],
+        leaderNames: [],
         officerNames: [],
         memberNames: [],
+        memberRawNames: [],
       });
       assert.equal((await post('guild-ui', { page: -1 }, authHeaders)).status, 400);
       assert.equal((await post('guild-ui', { page: 'abc' }, authHeaders)).status, 400);

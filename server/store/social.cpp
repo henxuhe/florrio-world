@@ -76,7 +76,31 @@ std::string member_guild(sqlite3* db, const std::string& account) {
 GuildSquadPolicy decode_squad_policy(int value) {
   if (value == 1) return GuildSquadPolicy::outbound_only;
   if (value == 2) return GuildSquadPolicy::whitelist;
+  if (value == 3) return GuildSquadPolicy::blacklist;
   return GuildSquadPolicy::open;
+}
+
+std::string normalize_guild_query(std::string_view raw) {
+  while (!raw.empty() && (raw.front() == ' ' || raw.front() == '\t')) raw.remove_prefix(1);
+  while (!raw.empty() && (raw.back() == ' ' || raw.back() == '\t')) raw.remove_suffix(1);
+  if (!raw.empty() && raw.front() == '@') raw.remove_prefix(1);
+  if (raw.size() >= 2 && raw.front() == '[' && raw.back() == ']') {
+    raw.remove_prefix(1);
+    raw.remove_suffix(1);
+  }
+  while (!raw.empty() && (raw.front() == ' ' || raw.front() == '\t')) raw.remove_prefix(1);
+  while (!raw.empty() && (raw.back() == ' ' || raw.back() == '\t')) raw.remove_suffix(1);
+  return std::string(raw);
+}
+
+bool equals_ascii_nocase(std::string_view a, std::string_view b) {
+  if (a.size() != b.size()) return false;
+  for (std::size_t i = 0; i < a.size(); ++i) {
+    const auto ca = static_cast<unsigned char>(a[i]);
+    const auto cb = static_cast<unsigned char>(b[i]);
+    if (std::tolower(ca) != std::tolower(cb)) return false;
+  }
+  return true;
 }
 
 struct GuildReader {
@@ -106,6 +130,12 @@ struct GuildReader {
                             "JOIN guilds g ON g.id=w.allowed_guild_id "
                             "WHERE w.guild_id=?1 "
                             "ORDER BY g.name COLLATE NOCASE,g.name,g.id"};
+  Statement blacklist_query{db,
+                            "SELECT b.blocked_guild_id,g.tag,g.name "
+                            "FROM guild_squad_blacklist b "
+                            "JOIN guilds g ON g.id=b.blocked_guild_id "
+                            "WHERE b.guild_id=?1 "
+                            "ORDER BY g.name COLLATE NOCASE,g.name,g.id"};
   Statement members{db, "SELECT p.account,p.name,p.experience,(o.account IS NOT NULL) "
                         "FROM guild_members m "
                         "JOIN profiles p ON p.account=m.account "
@@ -115,19 +145,28 @@ struct GuildReader {
   std::map<std::string, AllianceCache> alliance_cache;
   explicit GuildReader(sqlite3* database) : db(database) {}
 
-  void load_whitelist(const std::string& guild_id, std::vector<std::string>& ids,
-                      std::vector<std::string>* labels = nullptr) {
+  void load_list(Statement& stmt, const std::string& guild_id, std::vector<std::string>& ids,
+                 std::vector<std::string>* labels = nullptr) {
     ids.clear();
     if (labels) labels->clear();
-    whitelist_query.bind(1, guild_id);
-    while (whitelist_query.step() == SQLITE_ROW) {
-      ids.push_back(column_text(whitelist_query.value, 0));
+    stmt.bind(1, guild_id);
+    while (stmt.step() == SQLITE_ROW) {
+      ids.push_back(column_text(stmt.value, 0));
       if (labels) {
-        labels->push_back("[" + column_text(whitelist_query.value, 1) + "] " +
-                          column_text(whitelist_query.value, 2));
+        labels->push_back("[" + column_text(stmt.value, 1) + "] " + column_text(stmt.value, 2));
       }
     }
-    check(sqlite3_reset(whitelist_query.value), db);
+    check(sqlite3_reset(stmt.value), db);
+  }
+
+  void load_whitelist(const std::string& guild_id, std::vector<std::string>& ids,
+                      std::vector<std::string>* labels = nullptr) {
+    load_list(whitelist_query, guild_id, ids, labels);
+  }
+
+  void load_blacklist(const std::string& guild_id, std::vector<std::string>& ids,
+                      std::vector<std::string>* labels = nullptr) {
+    load_list(blacklist_query, guild_id, ids, labels);
   }
 
   void load_direct_members(const std::string& guild_id, const std::string& guild_name,
@@ -162,6 +201,7 @@ struct GuildReader {
     check(sqlite3_reset(query.value), db);
 
     load_whitelist(result.id, result.squad_whitelist_ids, &result.squad_whitelist_labels);
+    load_blacklist(result.id, result.squad_blacklist_ids, &result.squad_blacklist_labels);
     const bool is_sub = !result.parent_guild_id.empty();
     load_direct_members(result.id, result.name, result.tag, result.leader, is_sub, result.members);
 
@@ -195,7 +235,8 @@ struct GuildReader {
     // Standalone guilds (no parent and no sub-guilds) skip alliance assembly completely.
     if (!is_sub && subs.empty()) {
       result.alliance_squad_rules.emplace(
-          result.id, GuildSquadRule{result.squad_policy, result.squad_whitelist_ids});
+          result.id, GuildSquadRule{result.squad_policy, result.squad_whitelist_ids,
+                                    result.squad_blacklist_ids});
       return result;
     }
 
@@ -207,7 +248,8 @@ struct GuildReader {
       root_leader = result.leader;
       cache.alliance_members = result.members;
       cache.alliance_squad_rules.emplace(
-          result.id, GuildSquadRule{result.squad_policy, result.squad_whitelist_ids});
+          result.id, GuildSquadRule{result.squad_policy, result.squad_whitelist_ids,
+                                    result.squad_blacklist_ids});
     } else {
       GuildSquadPolicy root_policy = GuildSquadPolicy::open;
       query.bind(1, root_id);
@@ -222,8 +264,11 @@ struct GuildReader {
         load_direct_members(root_id, cache.root_name, cache.root_tag, root_leader, false,
                             cache.alliance_members);
         std::vector<std::string> root_wl;
+        std::vector<std::string> root_bl;
         load_whitelist(root_id, root_wl);
-        cache.alliance_squad_rules.emplace(root_id, GuildSquadRule{root_policy, std::move(root_wl)});
+        load_blacklist(root_id, root_bl);
+        cache.alliance_squad_rules.emplace(
+            root_id, GuildSquadRule{root_policy, std::move(root_wl), std::move(root_bl)});
       }
     }
     cache.sub_guild_names.reserve(subs.size());
@@ -235,12 +280,16 @@ struct GuildReader {
         cache.alliance_members.insert(cache.alliance_members.end(), result.members.begin(),
                                       result.members.end());
         cache.alliance_squad_rules.emplace(
-            result.id, GuildSquadRule{result.squad_policy, result.squad_whitelist_ids});
+            result.id, GuildSquadRule{result.squad_policy, result.squad_whitelist_ids,
+                                      result.squad_blacklist_ids});
       } else {
         load_direct_members(sub.id, sub.name, sub.tag, sub.leader, true, cache.alliance_members);
         std::vector<std::string> sub_wl;
+        std::vector<std::string> sub_bl;
         load_whitelist(sub.id, sub_wl);
-        cache.alliance_squad_rules.emplace(sub.id, GuildSquadRule{sub.policy, std::move(sub_wl)});
+        load_blacklist(sub.id, sub_bl);
+        cache.alliance_squad_rules.emplace(
+            sub.id, GuildSquadRule{sub.policy, std::move(sub_wl), std::move(sub_bl)});
       }
     }
     if (is_sub) {
@@ -911,8 +960,179 @@ GuildMergeResult Guests::unmerge_guild(const std::string& actor, std::string_vie
   return result;
 }
 
-GuildSquadPolicyResult Guests::set_guild_squad_policy(const std::string& actor,
-                                                      GuildSquadPolicy policy) {
+namespace {
+
+struct ScopedGuild {
+  std::string id, name, tag, leader, leader_name;
+  bool sub_guild{};
+  GuildSquadPolicy policy{GuildSquadPolicy::open};
+};
+
+std::vector<std::string> load_squad_list_labels(sqlite3* db, const std::string& guild_id,
+                                                bool blacklist) {
+  std::vector<std::string> labels;
+  const char* sql =
+      blacklist
+          ? "SELECT g.tag,g.name FROM guild_squad_blacklist b "
+            "JOIN guilds g ON g.id=b.blocked_guild_id "
+            "WHERE b.guild_id=?1 ORDER BY g.name COLLATE NOCASE,g.name,g.id"
+          : "SELECT g.tag,g.name FROM guild_squad_whitelist w "
+            "JOIN guilds g ON g.id=w.allowed_guild_id "
+            "WHERE w.guild_id=?1 ORDER BY g.name COLLATE NOCASE,g.name,g.id";
+  Statement stmt(db, sql, guild_id);
+  while (stmt.step() == SQLITE_ROW) {
+    labels.push_back("[" + column_text(stmt.value, 0) + "] " + column_text(stmt.value, 1));
+  }
+  return labels;
+}
+
+bool resolve_squad_scope(sqlite3* db, const std::string& actor, GuildSquadScope scope,
+                         const std::vector<std::string>& scope_queries, bool require_leader,
+                         std::vector<ScopedGuild>& out, SocialError& error,
+                         std::string& unknown_query) {
+  out.clear();
+  unknown_query.clear();
+  const auto guild_id = member_guild(db, actor);
+  if (guild_id.empty()) {
+    error = SocialError::not_in_guild;
+    return false;
+  }
+  Statement self_q(
+      db,
+      "SELECT g.id,g.name,g.tag,g.leader,COALESCE(p.name,''),COALESCE(a.parent_guild_id,''),"
+      "COALESCE(sp.policy,0) "
+      "FROM guilds g LEFT JOIN profiles p ON p.account=g.leader "
+      "LEFT JOIN guild_affiliations a ON a.guild_id=g.id "
+      "LEFT JOIN guild_squad_policies sp ON sp.guild_id=g.id WHERE g.id=?1",
+      guild_id);
+  if (self_q.step() != SQLITE_ROW) {
+    error = SocialError::not_in_guild;
+    return false;
+  }
+  ScopedGuild current{column_text(self_q.value, 0),
+                      column_text(self_q.value, 1),
+                      column_text(self_q.value, 2),
+                      column_text(self_q.value, 3),
+                      column_text(self_q.value, 4),
+                      !column_text(self_q.value, 5).empty(),
+                      decode_squad_policy(sqlite3_column_int(self_q.value, 6))};
+  const std::string parent_id = column_text(self_q.value, 5);
+  if (require_leader && current.leader != actor) {
+    error = SocialError::must_be_leader;
+    return false;
+  }
+  if (scope == GuildSquadScope::self) {
+    out.push_back(std::move(current));
+    return true;
+  }
+  if (require_leader && !parent_id.empty()) {
+    error = SocialError::main_guild_required;
+    return false;
+  }
+  const std::string root_id = parent_id.empty() ? current.id : parent_id;
+  ScopedGuild root = current;
+  if (!parent_id.empty()) {
+    Statement root_q(
+        db,
+        "SELECT g.id,g.name,g.tag,g.leader,COALESCE(p.name,''),COALESCE(sp.policy,0) "
+        "FROM guilds g LEFT JOIN profiles p ON p.account=g.leader "
+        "LEFT JOIN guild_squad_policies sp ON sp.guild_id=g.id WHERE g.id=?1",
+        root_id);
+    if (root_q.step() == SQLITE_ROW) {
+      root = {column_text(root_q.value, 0),
+              column_text(root_q.value, 1),
+              column_text(root_q.value, 2),
+              column_text(root_q.value, 3),
+              column_text(root_q.value, 4),
+              false,
+              decode_squad_policy(sqlite3_column_int(root_q.value, 5))};
+    }
+  }
+  std::vector<ScopedGuild> subs;
+  Statement subs_q(
+      db,
+      "SELECT g.id,g.name,g.tag,g.leader,COALESCE(p.name,''),COALESCE(sp.policy,0) "
+      "FROM guild_affiliations a JOIN guilds g ON g.id=a.guild_id "
+      "LEFT JOIN profiles p ON p.account=g.leader "
+      "LEFT JOIN guild_squad_policies sp ON sp.guild_id=g.id "
+      "WHERE a.parent_guild_id=?1 "
+      "ORDER BY g.name COLLATE NOCASE,g.name,g.id",
+      root_id);
+  while (subs_q.step() == SQLITE_ROW) {
+    subs.push_back({column_text(subs_q.value, 0), column_text(subs_q.value, 1),
+                    column_text(subs_q.value, 2), column_text(subs_q.value, 3),
+                    column_text(subs_q.value, 4), true,
+                    decode_squad_policy(sqlite3_column_int(subs_q.value, 5))});
+  }
+  if (scope == GuildSquadScope::alliance) {
+    out.push_back(std::move(root));
+    for (auto& s : subs) out.push_back(std::move(s));
+    return true;
+  }
+  if (scope == GuildSquadScope::sub_guilds) {
+    if (subs.empty()) {
+      error = SocialError::sub_guild_not_found;
+      return false;
+    }
+    out = std::move(subs);
+    return true;
+  }
+  // GuildSquadScope::selected
+  if (scope_queries.empty()) {
+    error = SocialError::sub_guild_not_found;
+    return false;
+  }
+  std::vector<ScopedGuild> pool;
+  pool.reserve(subs.size() + 1);
+  pool.push_back(std::move(root));
+  for (auto& s : subs) pool.push_back(std::move(s));
+
+  std::set<std::string> seen;
+  for (const auto& raw_q : scope_queries) {
+    const auto q = normalize_guild_query(raw_q);
+    if (q.empty()) continue;
+    const ScopedGuild* match = nullptr;
+    for (const auto& cand : pool) {
+      if (equals_ascii_nocase(cand.tag, q)) {
+        match = &cand;
+        break;
+      }
+    }
+    if (!match) {
+      for (const auto& cand : pool) {
+        if (equals_ascii_nocase(cand.name, q)) {
+          match = &cand;
+          break;
+        }
+      }
+    }
+    if (!match) {
+      for (const auto& cand : pool) {
+        if (!cand.leader_name.empty() && equals_ascii_nocase(cand.leader_name, q)) {
+          match = &cand;
+          break;
+        }
+      }
+    }
+    if (!match) {
+      error = SocialError::sub_guild_not_found;
+      unknown_query = q;
+      return false;
+    }
+    if (seen.insert(match->id).second) out.push_back(*match);
+  }
+  if (out.empty()) {
+    error = SocialError::sub_guild_not_found;
+    return false;
+  }
+  return true;
+}
+
+}  // namespace
+
+GuildSquadPolicyResult Guests::set_guild_squad_policy(
+    const std::string& actor, GuildSquadPolicy policy, GuildSquadScope scope,
+    const std::vector<std::string>& scope_queries) {
   GuildSquadPolicyResult result;
   if (memory_) {
     result.error = SocialError::not_in_guild;
@@ -920,121 +1140,233 @@ GuildSquadPolicyResult Guests::set_guild_squad_policy(const std::string& actor,
   }
   std::lock_guard lock(mutex_);
   Transaction transaction(db_);
-  const auto current = read_guild(db_, member_guild(db_, actor));
-  if (!current) {
-    result.error = SocialError::not_in_guild;
+  std::vector<ScopedGuild> targets;
+  if (!resolve_squad_scope(db_, actor, scope, scope_queries, true, targets, result.error,
+                           result.unknown_query)) {
     return result;
   }
-  if (current->leader != actor) {
-    result.error = SocialError::must_be_leader;
-    return result;
+  std::set<std::string> leader_seen;
+  for (const auto& g : targets) {
+    run(db_,
+        "INSERT INTO guild_squad_policies(guild_id,policy) VALUES(?1,?2) "
+        "ON CONFLICT(guild_id) DO UPDATE SET policy=excluded.policy",
+        g.id, static_cast<int>(policy));
+    result.affected_guild_labels.push_back("[" + g.tag + "] " + g.name);
+    if (!g.leader.empty() && g.leader != actor && leader_seen.insert(g.leader).second) {
+      result.affected_leader_accounts.push_back(g.leader);
+    }
   }
-  run(db_,
-      "INSERT INTO guild_squad_policies(guild_id,policy) VALUES(?1,?2) "
-      "ON CONFLICT(guild_id) DO UPDATE SET policy=excluded.policy",
-      current->id, static_cast<int>(policy));
+  if (targets.size() == 1) {
+    result.whitelist_labels = load_squad_list_labels(db_, targets[0].id, false);
+    result.blacklist_labels = load_squad_list_labels(db_, targets[0].id, true);
+  }
   transaction.commit();
   ++guild_revision_;
   result.committed = true;
   result.policy = policy;
-  result.whitelist_labels = current->squad_whitelist_labels;
+  return result;
+}
+
+GuildSquadPolicyResult Guests::update_guild_squad_list(
+    const std::string& actor, GuildSquadListKind list_kind,
+    const std::vector<std::string>& target_queries, bool add, bool clear_all,
+    GuildSquadScope scope, const std::vector<std::string>& scope_queries) {
+  GuildSquadPolicyResult result;
+  if (memory_) {
+    result.error = SocialError::not_in_guild;
+    return result;
+  }
+  std::lock_guard lock(mutex_);
+  Transaction transaction(db_);
+  std::vector<ScopedGuild> scope_guilds;
+  if (!resolve_squad_scope(db_, actor, scope, scope_queries, true, scope_guilds, result.error,
+                           result.unknown_query)) {
+    return result;
+  }
+  if (clear_all) {
+    std::set<std::string> leader_seen;
+    for (const auto& g : scope_guilds) {
+      if (list_kind == GuildSquadListKind::whitelist || list_kind == GuildSquadListKind::both) {
+        run(db_, "DELETE FROM guild_squad_whitelist WHERE guild_id=?1", g.id);
+      }
+      if (list_kind == GuildSquadListKind::blacklist || list_kind == GuildSquadListKind::both) {
+        run(db_, "DELETE FROM guild_squad_blacklist WHERE guild_id=?1", g.id);
+      }
+      result.affected_guild_labels.push_back("[" + g.tag + "] " + g.name);
+      if (!g.leader.empty() && g.leader != actor && leader_seen.insert(g.leader).second) {
+        result.affected_leader_accounts.push_back(g.leader);
+      }
+    }
+    if (scope_guilds.size() == 1) {
+      result.policy = scope_guilds[0].policy;
+      result.whitelist_labels = load_squad_list_labels(db_, scope_guilds[0].id, false);
+      result.blacklist_labels = load_squad_list_labels(db_, scope_guilds[0].id, true);
+    }
+    transaction.commit();
+    ++guild_revision_;
+    result.committed = true;
+    return result;
+  }
+  if (list_kind == GuildSquadListKind::both) {
+    result.error = SocialError::guild_not_found;
+    return result;
+  }
+  struct ResolvedTarget {
+    std::string id, name, tag;
+  };
+  std::vector<ResolvedTarget> resolved_targets;
+  std::set<std::string> target_seen;
+  for (const auto& raw : target_queries) {
+    const auto q = normalize_guild_query(raw);
+    if (q.empty()) continue;
+    Statement find(db_,
+                   "SELECT g.id,g.name,g.tag FROM guilds g "
+                   "LEFT JOIN profiles p ON p.account=g.leader "
+                   "WHERE g.tag=?1 COLLATE NOCASE OR g.name=?1 COLLATE NOCASE "
+                   "OR p.name=?1 COLLATE NOCASE "
+                   "ORDER BY CASE WHEN g.tag=?1 COLLATE NOCASE THEN 0 "
+                   "WHEN g.name=?1 COLLATE NOCASE THEN 1 ELSE 2 END, g.id LIMIT 1",
+                   q);
+    if (find.step() != SQLITE_ROW) {
+      result.error = SocialError::guild_not_found;
+      result.unknown_query = q;
+      return result;
+    }
+    const auto id = column_text(find.value, 0);
+    if (target_seen.insert(id).second) {
+      resolved_targets.push_back(
+          {id, column_text(find.value, 1), column_text(find.value, 2)});
+    }
+  }
+  if (resolved_targets.empty()) {
+    result.error = SocialError::guild_not_found;
+    return result;
+  }
+  result.target_guild_name = resolved_targets[0].name;
+  result.target_guild_tag = resolved_targets[0].tag;
+  for (const auto& t : resolved_targets) {
+    result.target_guild_labels.push_back("[" + t.tag + "] " + t.name);
+  }
+
+  const bool is_blacklist = (list_kind == GuildSquadListKind::blacklist);
+  const auto target_policy =
+      is_blacklist ? GuildSquadPolicy::blacklist : GuildSquadPolicy::whitelist;
+  std::set<std::string> leader_seen;
+  GuildSquadPolicy single_next_policy = scope_guilds[0].policy;
+
+  for (const auto& g : scope_guilds) {
+    std::vector<const ResolvedTarget*> applicable;
+    applicable.reserve(resolved_targets.size());
+    bool skipped_self = false;
+    for (const auto& t : resolved_targets) {
+      if (t.id == g.id) {
+        skipped_self = true;
+      } else {
+        applicable.push_back(&t);
+      }
+    }
+    if (applicable.empty()) {
+      if (scope_guilds.size() == 1) {
+        result.error = SocialError::cannot_whitelist_own_guild;
+        return result;
+      }
+      result.skipped_self_labels.push_back("[" + g.tag + "] " + g.name);
+      continue;
+    }
+    auto next_policy = g.policy;
+    for (const auto* t : applicable) {
+      if (is_blacklist) {
+        if (add) {
+          run(db_,
+              "INSERT INTO guild_squad_blacklist(guild_id,blocked_guild_id) VALUES(?1,?2) "
+              "ON CONFLICT DO NOTHING",
+              g.id, t->id);
+        } else {
+          run(db_, "DELETE FROM guild_squad_blacklist WHERE guild_id=?1 AND blocked_guild_id=?2",
+              g.id, t->id);
+        }
+      } else {
+        if (add) {
+          run(db_,
+              "INSERT INTO guild_squad_whitelist(guild_id,allowed_guild_id) VALUES(?1,?2) "
+              "ON CONFLICT DO NOTHING",
+              g.id, t->id);
+        } else {
+          run(db_, "DELETE FROM guild_squad_whitelist WHERE guild_id=?1 AND allowed_guild_id=?2",
+              g.id, t->id);
+        }
+      }
+    }
+    if (add && next_policy != target_policy) {
+      next_policy = target_policy;
+      run(db_,
+          "INSERT INTO guild_squad_policies(guild_id,policy) VALUES(?1,?2) "
+          "ON CONFLICT(guild_id) DO UPDATE SET policy=excluded.policy",
+          g.id, static_cast<int>(next_policy));
+    }
+    if (scope_guilds.size() == 1) single_next_policy = next_policy;
+    result.affected_guild_labels.push_back("[" + g.tag + "] " + g.name);
+    if (skipped_self && scope_guilds.size() > 1) {
+      // Partial self-skip in multi-target batch (e.g. `all block IX,Tomo` on IX skipped IX itself).
+      result.skipped_self_labels.push_back("[" + g.tag + "]");
+    }
+    if (!g.leader.empty() && g.leader != actor && leader_seen.insert(g.leader).second) {
+      result.affected_leader_accounts.push_back(g.leader);
+    }
+  }
+  if (result.affected_guild_labels.empty()) {
+    result.error = SocialError::cannot_whitelist_own_guild;
+    return result;
+  }
+  if (scope_guilds.size() == 1) {
+    result.policy = single_next_policy;
+    result.whitelist_labels = load_squad_list_labels(db_, scope_guilds[0].id, false);
+    result.blacklist_labels = load_squad_list_labels(db_, scope_guilds[0].id, true);
+  } else {
+    result.policy = add ? target_policy : scope_guilds[0].policy;
+  }
+  transaction.commit();
+  ++guild_revision_;
+  result.committed = true;
   return result;
 }
 
 GuildSquadPolicyResult Guests::update_guild_squad_whitelist(const std::string& actor,
                                                             std::string_view target_query,
                                                             bool add, bool clear_all) {
-  GuildSquadPolicyResult result;
+  std::vector<std::string> queries;
+  if (!clear_all && !target_query.empty()) queries.emplace_back(target_query);
+  return update_guild_squad_list(actor, GuildSquadListKind::whitelist, queries, add, clear_all,
+                                 GuildSquadScope::self, {});
+}
+
+GuildSquadOverviewResult Guests::guild_squad_overview(
+    const std::string& actor, GuildSquadScope scope,
+    const std::vector<std::string>& scope_queries) const {
+  GuildSquadOverviewResult result;
   if (memory_) {
     result.error = SocialError::not_in_guild;
     return result;
   }
   std::lock_guard lock(mutex_);
-  Transaction transaction(db_);
-  const auto current = read_guild(db_, member_guild(db_, actor));
-  if (!current) {
-    result.error = SocialError::not_in_guild;
+  std::vector<ScopedGuild> guilds;
+  if (!resolve_squad_scope(db_, actor, scope, scope_queries, false, guilds, result.error,
+                           result.unknown_query)) {
     return result;
   }
-  if (current->leader != actor) {
-    result.error = SocialError::must_be_leader;
-    return result;
+  result.entries.reserve(guilds.size());
+  for (const auto& g : guilds) {
+    GuildSquadOverviewEntry entry;
+    entry.guild_id = g.id;
+    entry.name = g.name;
+    entry.tag = g.tag;
+    entry.sub_guild = g.sub_guild;
+    entry.policy = g.policy;
+    entry.whitelist_labels = load_squad_list_labels(db_, g.id, false);
+    entry.blacklist_labels = load_squad_list_labels(db_, g.id, true);
+    result.entries.push_back(std::move(entry));
   }
-  if (clear_all) {
-    run(db_, "DELETE FROM guild_squad_whitelist WHERE guild_id=?1", current->id);
-    transaction.commit();
-    ++guild_revision_;
-    result.committed = true;
-    result.policy = current->squad_policy;
-    return result;
-  }
-  auto q = target_query;
-  while (!q.empty() && (q.front() == ' ' || q.front() == '\t')) q.remove_prefix(1);
-  while (!q.empty() && (q.back() == ' ' || q.back() == '\t')) q.remove_suffix(1);
-  if (!q.empty() && q.front() == '@') q.remove_prefix(1);
-  if (q.size() >= 2 && q.front() == '[' && q.back() == ']') {
-    q.remove_prefix(1);
-    q.remove_suffix(1);
-  }
-  if (q.empty()) {
-    result.error = SocialError::guild_not_found;
-    return result;
-  }
-  const std::string query_str(q);
-  Statement find(db_,
-                 "SELECT g.id,g.name,g.tag FROM guilds g "
-                 "LEFT JOIN profiles p ON p.account=g.leader "
-                 "WHERE g.tag=?1 COLLATE NOCASE OR g.name=?1 COLLATE NOCASE "
-                 "OR p.name=?1 COLLATE NOCASE "
-                 "ORDER BY CASE WHEN g.tag=?1 COLLATE NOCASE THEN 0 "
-                 "WHEN g.name=?1 COLLATE NOCASE THEN 1 ELSE 2 END, g.id LIMIT 1",
-                 query_str);
-  if (find.step() != SQLITE_ROW) {
-    result.error = SocialError::guild_not_found;
-    return result;
-  }
-  const auto target_id = column_text(find.value, 0);
-  const auto target_name = column_text(find.value, 1);
-  const auto target_tag = column_text(find.value, 2);
-  if (target_id == current->id) {
-    result.error = SocialError::cannot_whitelist_own_guild;
-    return result;
-  }
-  auto next_policy = current->squad_policy;
-  if (add) {
-    run(db_,
-        "INSERT INTO guild_squad_whitelist(guild_id,allowed_guild_id) VALUES(?1,?2) "
-        "ON CONFLICT DO NOTHING",
-        current->id, target_id);
-    if (next_policy != GuildSquadPolicy::whitelist) {
-      next_policy = GuildSquadPolicy::whitelist;
-      run(db_,
-          "INSERT INTO guild_squad_policies(guild_id,policy) VALUES(?1,?2) "
-          "ON CONFLICT(guild_id) DO UPDATE SET policy=excluded.policy",
-          current->id, static_cast<int>(next_policy));
-    }
-  } else {
-    run(db_, "DELETE FROM guild_squad_whitelist WHERE guild_id=?1 AND allowed_guild_id=?2",
-        current->id, target_id);
-  }
-  std::vector<std::string> labels;
-  {
-    Statement wl(db_,
-                 "SELECT g.tag,g.name FROM guild_squad_whitelist w "
-                 "JOIN guilds g ON g.id=w.allowed_guild_id "
-                 "WHERE w.guild_id=?1 ORDER BY g.name COLLATE NOCASE,g.name,g.id",
-                 current->id);
-    while (wl.step() == SQLITE_ROW) {
-      labels.push_back("[" + column_text(wl.value, 0) + "] " + column_text(wl.value, 1));
-    }
-  }
-  transaction.commit();
-  ++guild_revision_;
-  result.committed = true;
-  result.policy = next_policy;
-  result.target_guild_name = target_name;
-  result.target_guild_tag = target_tag;
-  result.whitelist_labels = std::move(labels);
+  result.ok = true;
   return result;
 }
 
@@ -1053,6 +1385,13 @@ bool Guests::guild_allows_incoming_squad(const std::string& target_account,
   const auto inviter_guild = member_guild(db_, inviter_account);
   if (!inviter_guild.empty() && inviter_guild == target_guild) return true;
   if (policy == GuildSquadPolicy::outbound_only) return false;
+  if (policy == GuildSquadPolicy::blacklist) {
+    if (inviter_guild.empty()) return true;
+    Statement check_bl(
+        db_, "SELECT 1 FROM guild_squad_blacklist WHERE guild_id=?1 AND blocked_guild_id=?2",
+        target_guild, inviter_guild);
+    return check_bl.step() != SQLITE_ROW;
+  }
   if (inviter_guild.empty()) return false;
   Statement check_wl(db_,
                      "SELECT 1 FROM guild_squad_whitelist WHERE guild_id=?1 AND allowed_guild_id=?2",

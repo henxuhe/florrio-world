@@ -422,10 +422,23 @@ enum class GuildSquadPolicy : std::uint8_t {
   open = 0,
   outbound_only = 1,
   whitelist = 2,
+  blacklist = 3,
+};
+enum class GuildSquadScope : std::uint8_t {
+  self = 0,
+  alliance = 1,
+  sub_guilds = 2,
+  selected = 3,
+};
+enum class GuildSquadListKind : std::uint8_t {
+  whitelist = 0,
+  blacklist = 1,
+  both = 2,
 };
 struct GuildSquadRule {
   GuildSquadPolicy policy{GuildSquadPolicy::open};
   std::vector<std::string> whitelist_ids;
+  std::vector<std::string> blacklist_ids;
   bool operator==(const GuildSquadRule&) const = default;
 };
 struct GuildMember {
@@ -450,6 +463,8 @@ struct Guild {
   GuildSquadPolicy squad_policy{GuildSquadPolicy::open};
   std::vector<std::string> squad_whitelist_ids;
   std::vector<std::string> squad_whitelist_labels;
+  std::vector<std::string> squad_blacklist_ids;
+  std::vector<std::string> squad_blacklist_labels;
   std::map<std::string, GuildSquadRule> alliance_squad_rules;
   [[nodiscard]] const std::vector<GuildMember>& roster_members() const {
     return alliance_members.empty() ? members : alliance_members;
@@ -465,18 +480,25 @@ struct Guild {
     if (target_guild_id.empty() || target_guild_id == inviter_guild_id) return true;
     GuildSquadPolicy policy = GuildSquadPolicy::open;
     const std::vector<std::string>* whitelist = nullptr;
+    const std::vector<std::string>* blacklist = nullptr;
     if (const auto it = alliance_squad_rules.find(target_guild_id);
         it != alliance_squad_rules.end()) {
       policy = it->second.policy;
       whitelist = &it->second.whitelist_ids;
+      blacklist = &it->second.blacklist_ids;
     } else if (target_guild_id == id) {
       policy = squad_policy;
       whitelist = &squad_whitelist_ids;
+      blacklist = &squad_blacklist_ids;
     } else {
       return true;
     }
     if (policy == GuildSquadPolicy::open) return true;
     if (policy == GuildSquadPolicy::outbound_only) return false;
+    if (policy == GuildSquadPolicy::blacklist) {
+      if (inviter_guild_id.empty() || !blacklist) return true;
+      return std::find(blacklist->begin(), blacklist->end(), inviter_guild_id) == blacklist->end();
+    }
     if (inviter_guild_id.empty() || !whitelist) return false;
     return std::find(whitelist->begin(), whitelist->end(), inviter_guild_id) != whitelist->end();
   }
@@ -526,17 +548,37 @@ enum class SocialError : std::uint8_t {
   sub_guild_not_found,
   guild_not_found,
   cannot_whitelist_own_guild,
+  main_guild_required,
 };
 struct SocialResult {
   bool committed{};
   SocialError error{SocialError::none};
+};
+struct GuildSquadOverviewEntry {
+  std::string guild_id, name, tag;
+  bool sub_guild{};
+  GuildSquadPolicy policy{GuildSquadPolicy::open};
+  std::vector<std::string> whitelist_labels;
+  std::vector<std::string> blacklist_labels;
+};
+struct GuildSquadOverviewResult {
+  bool ok{};
+  SocialError error{SocialError::none};
+  std::string unknown_query;
+  std::vector<GuildSquadOverviewEntry> entries;
 };
 struct GuildSquadPolicyResult {
   bool committed{};
   SocialError error{SocialError::none};
   GuildSquadPolicy policy{GuildSquadPolicy::open};
   std::string target_guild_name, target_guild_tag;
+  std::vector<std::string> target_guild_labels;
   std::vector<std::string> whitelist_labels;
+  std::vector<std::string> blacklist_labels;
+  std::vector<std::string> affected_guild_labels;
+  std::vector<std::string> affected_leader_accounts;
+  std::vector<std::string> skipped_self_labels;
+  std::string unknown_query;
 };
 struct GuildMergeResult {
   bool committed{};
@@ -862,10 +904,21 @@ class Guests {
   GuildMergeResult merge_guilds(const std::string& target_leader,
                                 const std::string& source_leader);
   GuildMergeResult unmerge_guild(const std::string& actor, std::string_view sub_guild_query = {});
-  GuildSquadPolicyResult set_guild_squad_policy(const std::string& actor, GuildSquadPolicy policy);
+  GuildSquadPolicyResult set_guild_squad_policy(
+      const std::string& actor, GuildSquadPolicy policy,
+      GuildSquadScope scope = GuildSquadScope::self,
+      const std::vector<std::string>& scope_queries = {});
+  GuildSquadPolicyResult update_guild_squad_list(
+      const std::string& actor, GuildSquadListKind list_kind,
+      const std::vector<std::string>& target_queries, bool add, bool clear_all = false,
+      GuildSquadScope scope = GuildSquadScope::self,
+      const std::vector<std::string>& scope_queries = {});
   GuildSquadPolicyResult update_guild_squad_whitelist(const std::string& actor,
                                                       std::string_view target_query, bool add,
                                                       bool clear_all = false);
+  [[nodiscard]] GuildSquadOverviewResult guild_squad_overview(
+      const std::string& actor, GuildSquadScope scope = GuildSquadScope::self,
+      const std::vector<std::string>& scope_queries = {}) const;
   [[nodiscard]] bool guild_allows_incoming_squad(const std::string& target_account,
                                                  const std::string& inviter_account) const;
   [[nodiscard]] std::vector<std::string> blocked_accounts(const std::string& actor) const;

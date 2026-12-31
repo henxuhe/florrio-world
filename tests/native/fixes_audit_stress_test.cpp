@@ -1397,6 +1397,89 @@ void test_guild_sort_kick_bits_squad_policy_and_alliance_notices(
   require(!guests.guild_allows_incoming_squad(officer_a->identity, member_b->identity),
           "Removing BT from whitelist must block Beta again");
 
+  // 3b. Blacklist & Main-Guild Batch Configuration across sub-guilds (exact alliance scenario):
+  // Affiliate sub-guild IX (LeaderIX, MemberIX) under AlphaGuild alongside BetaGuild.
+  auto leader_ix = mk("LeaderIX");
+  auto member_ix = mk("MemberIX");
+  auto solo_player = mk("SoloGuildless");
+  garden.step(0.05);
+  require(guests.create_guild(leader_ix->identity, "IxGuild", "IX").committed &&
+              guests.invite_guild(leader_ix->identity, member_ix->identity).committed &&
+              guests.accept_guild(member_ix->identity).committed &&
+              guests.merge_guilds(leader_a->identity, leader_ix->identity).committed,
+          "setup & affiliate IX sub-guild under AlphaGuild");
+
+  // Sub-guild leader cannot batch-manage alliance!
+  leader_b->send_local_chat("/guild-squad all block GM");
+  leader_b->poll();
+  require(guests.guild(leader_a->identity)->squad_policy == store::GuildSquadPolicy::whitelist,
+          "Sub-guild leader must not be able to batch-modify main guild squad policy");
+
+  // Main guild leader runs `/guild-squad all block IX`: updates Alpha & Beta to blacklist IX, auto-skips IX!
+  leader_a->send_local_chat("/guild-squad all block IX");
+  leader_a->poll();
+  leader_b->poll();
+  require(guests.guild(leader_a->identity)->squad_policy == store::GuildSquadPolicy::blacklist &&
+              guests.guild(leader_b->identity)->squad_policy == store::GuildSquadPolicy::blacklist &&
+              guests.guild(leader_ix->identity)->squad_policy == store::GuildSquadPolicy::open,
+          "/guild-squad all block IX must set Alpha & Beta to blacklist while skipping IX itself");
+  require(!guests.guild_allows_incoming_squad(officer_a->identity, member_ix->identity) &&
+              !guests.guild_allows_incoming_squad(member_b->identity, member_ix->identity) &&
+              guests.guild_allows_incoming_squad(officer_a->identity, member_b->identity) &&
+              guests.guild_allows_incoming_squad(officer_a->identity, leader_c->identity) &&
+              guests.guild_allows_incoming_squad(officer_a->identity, solo_player->identity) &&
+              guests.guild_allows_incoming_squad(member_ix->identity, officer_a->identity),
+          "Blacklist IX must block IX -> Alpha/Beta while allowing Beta/Gamma/Solo -> Alpha and Alpha -> IX");
+  // Verify Guild panel Squad button (bit 32) for IX viewer: hidden on Alpha & Beta rows, shown on own IX row!
+  const auto rows_ix_bl = decode_guild_projection(*leader_ix);
+  bool saw_alpha_blocked = false, saw_beta_blocked = false, saw_own_ix_allowed = false;
+  for (const auto& row : rows_ix_bl) {
+    if (row.name == "OfficerA") {
+      require((row.flags & 32) == 0, "IX viewer must NOT see Squad bit 32 on Alpha row");
+      saw_alpha_blocked = true;
+    } else if (row.name == "MemberB (BT)") {
+      require((row.flags & 32) == 0, "IX viewer must NOT see Squad bit 32 on Beta row");
+      saw_beta_blocked = true;
+    } else if (row.name == "MemberIX (IX)") {
+      require((row.flags & 32) != 0, "IX viewer must STILL see Squad bit 32 on own IX row");
+      saw_own_ix_allowed = true;
+    }
+  }
+  require(saw_alpha_blocked && saw_beta_blocked && saw_own_ix_allowed,
+          "IX Guild panel projection must verify Alpha/Beta blocked and own IX allowed");
+  // IX -> Beta squad invite must be rejected!
+  member_ix->send_cmd(client_command::squad_invite, wire::Writer{}.cstring("MemberB (BT)").bytes);
+  member_b->send_cmd(client_command::squad_accept, {});
+  member_ix->poll();
+  member_b->poll();
+  require(sessions.reward_squad(member_b->session.account()).empty(),
+          "IX must be rejected when inviting Beta after /guild-squad all block IX");
+  // Beta -> Alpha squad invite must succeed under blacklist IX!
+  member_b->send_cmd(client_command::squad_invite, wire::Writer{}.cstring("OfficerA").bytes);
+  officer_a->send_cmd(client_command::squad_accept, {});
+  member_b->poll();
+  officer_a->poll();
+  require(sessions.reward_squad(officer_a->session.account()).size() == 2,
+          "Beta must still be allowed to invite Alpha when only IX is blacklisted");
+  member_b->send_cmd(client_command::squad_leave, {});
+  officer_a->poll();
+  member_b->poll();
+  // Selective sub-guild update & unblock across alliance.
+  leader_a->send_local_chat("/guild-squad for BT only");
+  leader_a->poll();
+  require(guests.guild(leader_b->identity)->squad_policy == store::GuildSquadPolicy::outbound_only &&
+              guests.guild(leader_a->identity)->squad_policy == store::GuildSquadPolicy::blacklist,
+          "/guild-squad for BT only must update only Beta without changing Alpha");
+  leader_a->send_local_chat("/guild-squad all unblock IX");
+  leader_a->poll();
+  require(guests.guild_allows_incoming_squad(officer_a->identity, member_ix->identity),
+          "/guild-squad all unblock IX must remove IX from Alpha's blacklist");
+  leader_a->send_local_chat("/guild-squad all open");
+  leader_a->poll();
+  require(guests.guild(leader_a->identity)->squad_policy == store::GuildSquadPolicy::open &&
+              guests.guild(leader_b->identity)->squad_policy == store::GuildSquadPolicy::open,
+          "/guild-squad all open must reset all alliance guilds back to open");
+
   // 4. Alliance-wide join & leave notices: new member joins Alpha -> LeaderB in Beta receives notice!
   auto joiner = mk("JoinerAlpha");
   garden.step(0.05);

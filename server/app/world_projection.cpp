@@ -879,45 +879,73 @@ bool hidden_other_petal(const LogicalSession& state, const world::WorldEntityVie
          !always_visible_other_petal(entity.petal);
 }
 
-std::vector<const world::WorldEntityView*> world_interest_entities(const LogicalSession& state,
-                                                                   core::Vec2 center,
-                                                                   PhaseDurations& phases,
-                                                                   PublishViews& views) {
+struct ProjectedInterestEntity {
+  const world::WorldEntityView* entity{};
+  bool minimap_only{};
+};
+
+std::vector<ProjectedInterestEntity> world_interest_entities(const LogicalSession& state,
+                                                             core::Vec2 center,
+                                                             PhaseDurations& phases,
+                                                             PublishViews& views) {
   PhaseTimer timer{phases.aoi};
-  auto ids = published_world(state)->observer_interest(state.account, center, world_interest_extents(state));
-  const auto interest_count = ids.size();
+  auto full_ids =
+      published_world(state)->observer_interest(state.account, center, world_interest_extents(state));
+  const auto interest_count = full_ids.size();
+  const auto world = published_world(state);
   // Always keep sibling split flowers in the projected view so view field48 handles stay valid.
   if (state.is_split()) {
     for (const auto& part : state.split_parts) {
-      const auto* player = published_world(state)->players().find_account(part.account);
+      const auto* player = world->players().find_account(part.account);
       if (player && player->body.valid()) {
-        ids.push_back(player->body);
+        full_ids.push_back(player->body);
       }
     }
   }
-  // Native squad/guild minimap references need flower transforms beyond vision,
-  // including sibling Soul Splitter bodies so teammates see every split part.
-  const auto world = published_world(state);
-  for (const auto* accounts : {&state.squad_accounts, &state.guild_accounts}) {
-    for (const auto account : *accounts) {
-      if (const auto* player = world->players().find_account(account);
-          player && player->body.valid()) {
-        ids.push_back(player->body);
-      }
-      for (std::uint8_t part = 1; part <= 2; ++part) {
-        if (const auto* sibling =
-                world->players().find_account(world::split_part_account(account, part));
-            sibling && sibling->body.valid()) {
-          ids.push_back(sibling->body);
-        }
+  // Squad mates (and their split siblings) always keep full real-time deltas for HUD health/status.
+  for (const auto account : state.squad_accounts) {
+    if (const auto* player = world->players().find_account(account);
+        player && player->body.valid()) {
+      full_ids.push_back(player->body);
+    }
+    for (std::uint8_t part = 1; part <= 2; ++part) {
+      if (const auto* sibling =
+              world->players().find_account(world::split_part_account(account, part));
+          sibling && sibling->body.valid()) {
+        full_ids.push_back(sibling->body);
       }
     }
   }
-  if (ids.size() != interest_count) {
-    std::sort(ids.begin() + interest_count, ids.end());
-    std::inplace_merge(ids.begin(), ids.begin() + interest_count, ids.end());
-    ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+  if (full_ids.size() != interest_count) {
+    std::sort(full_ids.begin() + interest_count, full_ids.end());
+    std::inplace_merge(full_ids.begin(), full_ids.begin() + interest_count, full_ids.end());
+    full_ids.erase(std::unique(full_ids.begin(), full_ids.end()), full_ids.end());
   }
+
+  // Off-screen guildmates beyond AOI are only needed for cyan minimap dots; mark them
+  // minimap_only so combat deltas (face/HP/mana/equipment/status) are suppressed until visible.
+  std::vector<core::EntityId> minimap_ids;
+  minimap_ids.reserve(state.guild_accounts.size());
+  for (const auto account : state.guild_accounts) {
+    if (const auto* player = world->players().find_account(account);
+        player && player->body.valid() &&
+        !std::binary_search(full_ids.begin(), full_ids.end(), player->body)) {
+      minimap_ids.push_back(player->body);
+    }
+    for (std::uint8_t part = 1; part <= 2; ++part) {
+      if (const auto* sibling =
+              world->players().find_account(world::split_part_account(account, part));
+          sibling && sibling->body.valid() &&
+          !std::binary_search(full_ids.begin(), full_ids.end(), sibling->body)) {
+        minimap_ids.push_back(sibling->body);
+      }
+    }
+  }
+  if (!minimap_ids.empty()) {
+    std::sort(minimap_ids.begin(), minimap_ids.end());
+    minimap_ids.erase(std::unique(minimap_ids.begin(), minimap_ids.end()), minimap_ids.end());
+  }
+
   std::optional<world::Rarity> observer_goggles;
   if (state.body.valid()) {
     if (const auto* self_view = views.find(state.body); self_view && self_view->alive) {
@@ -936,27 +964,34 @@ std::vector<const world::WorldEntityView*> world_interest_entities(const Logical
     }
     return false;
   };
-  std::vector<const world::WorldEntityView*> entities;
-  entities.reserve(ids.size());
-  for (auto id : ids) {
+  std::vector<ProjectedInterestEntity> entities;
+  entities.reserve(full_ids.size() + minimap_ids.size());
+  const auto try_push = [&](core::EntityId id, bool minimap_only) {
     const auto* entity = views.find(id);
-    if (!entity) {
-      continue;
-    }
-    if (hidden_other_petal(state, *entity) || hidden_ghost(*entity)) {
-      continue;
-    }
+    if (!entity) return;
+    if (hidden_other_petal(state, *entity) || hidden_ghost(*entity)) return;
     if (entity->kind == world::EntityKind::drop && entity->owner.valid() &&
         entity->owner != state.account) {
-      continue;
+      return;
     }
     if (entity->kind == world::EntityKind::drop &&
         state.ui_preferences.hide_low_rarity_drops &&
         entity->rarity < world::Rarity::legendary) {
-      continue;
+      return;
     }
-    entities.push_back(entity);
+    entities.push_back({entity, minimap_only});
+  };
+  std::size_t fi = 0;
+  std::size_t mi = 0;
+  while (fi < full_ids.size() && mi < minimap_ids.size()) {
+    if (full_ids[fi] < minimap_ids[mi]) {
+      try_push(full_ids[fi++], false);
+    } else {
+      try_push(minimap_ids[mi++], true);
+    }
   }
+  while (fi < full_ids.size()) try_push(full_ids[fi++], false);
+  while (mi < minimap_ids.size()) try_push(minimap_ids[mi++], true);
   return entities;
 }
 }  // namespace
@@ -989,14 +1024,15 @@ std::vector<Bytes> world_baseline_records(LogicalSession& state, PhaseDurations&
   const auto entities = world_interest_entities(state, center, phases, views);
   // Allocate only entities actually selected for this view, before resolving
   // owner/source links. Reused lower slots can precede their spawning mob.
-  for (const auto* entity : entities) {
+  for (const auto& entry : entities) {
+    const auto* entity = entry.entity;
     const auto handle = handle_for(state, *entity);
-    if (entity->kind == world::EntityKind::player) {
+    if (entity->kind == world::EntityKind::player && !entry.minimap_only) {
       state.visible_flowers.push_back({entity->owner, handle});
     }
   }
-  for (const auto* entity : entities) {
-    auto entity_records = world_entity_records(state, *entity);
+  for (const auto& entry : entities) {
+    auto entity_records = world_entity_records(state, *entry.entity);
     records.insert(records.end(), std::make_move_iterator(entity_records.begin()),
                    std::make_move_iterator(entity_records.end()));
   }
@@ -1056,7 +1092,8 @@ std::vector<Bytes> world_delta_records(LogicalSession& state, PhaseDurations& ph
   auto previous_entity = state.last_entities.begin();
   auto wire_handle = state.wire_handles.begin();
   state.visible_flowers.clear();
-  for (const auto* entity : entities) {
+  for (const auto& entry : entities) {
+    const auto* entity = entry.entity;
     const auto id = entity->id;
     while (previous_entity != state.last_entities.end() && previous_entity->first < id) {
       ++previous_entity;
@@ -1084,7 +1121,7 @@ std::vector<Bytes> world_delta_records(LogicalSession& state, PhaseDurations& ph
     const bool reuse =
         wire_handle != state.wire_handles.end() && wire_handle->first == id && id != state.body;
     const auto handle = reuse ? wire_handle->second : handle_for(state, *entity);
-    if (entity->kind == world::EntityKind::player) {
+    if (entity->kind == world::EntityKind::player && !entry.minimap_only) {
       state.visible_flowers.push_back({entity->owner, handle});
     }
     projections.push_back({handle, last});
@@ -1093,12 +1130,34 @@ std::vector<Bytes> world_delta_records(LogicalSession& state, PhaseDurations& ph
     return std::binary_search(newly_visible.begin(), newly_visible.end(), id);
   };
   for (std::size_t i = 0; i < entities.size(); ++i) {
-    const auto& entity = *entities[i];
+    const auto& entity = *entities[i].entity;
+    const bool minimap_only = entities[i].minimap_only;
     const auto [handle, last] = projections[i];
     if (!last) {
       auto added = world_entity_records(state, entity);
       records.insert(records.end(), std::make_move_iterator(added.begin()),
                      std::make_move_iterator(added.end()));
+      continue;
+    }
+    if (minimap_only) {
+      if (last->flower_skin != entity.flower_skin) {
+        records.push_back(wire::player_skin_delta(handle, entity.flower_skin));
+        last->flower_skin = entity.flower_skin;
+      }
+      if (last->alive != entity.alive) {
+        records.push_back(wire::entity_layer_delta(handle, render_layer(entity)));
+        last->alive = entity.alive;
+      }
+      const bool teleported = last->teleport_revision != entity.teleport_revision;
+      const auto delta = entity.position - last->position;
+      if (teleported || delta.x * delta.x + delta.y * delta.y >= 96.0 * 96.0) {
+        records.push_back(wire::position_delta(project_transform(handle, entity)));
+        if (teleported && entity.id != state.body) {
+          commands.push_back(wire::snap_transform_command(handle));
+        }
+        last->position = entity.position;
+        last->teleport_revision = entity.teleport_revision;
+      }
       continue;
     }
     if (entity.kind == world::EntityKind::player || entity.npc_equipment) {
@@ -1236,7 +1295,7 @@ std::vector<Bytes> world_delta_records(LogicalSession& state, PhaseDurations& ph
   // be walked together even while handles outside the view are retired.
   auto visible = entities.begin();
   for (auto it = state.wire_handles.begin(); it != state.wire_handles.end();) {
-    if (visible == entities.end() || (*visible)->id != it->first) {
+    if (visible == entities.end() || visible->entity->id != it->first) {
       const auto cached = state.last_entities.find(it->first);
       auto retiring = state.retiring_entities.find(it->first);
       const bool hidden =

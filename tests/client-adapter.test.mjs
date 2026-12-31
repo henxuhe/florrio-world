@@ -1358,3 +1358,166 @@ test('authoritative WASM locale sync retries non-200 & reconnects, and live Ante
   assert.ok(window.__worldExtendedUi.getSettingsRows().length === 2,
     'Custom Settings checkboxes must render immediately on Frame 1 after UI wake');
 });
+
+test('Guild UI pager resists stale GET overwrites, per-frame fetch spam, and rapid multi-page clicks', async () => {
+  let nowMs = 10000;
+  let getCount = 0;
+  const pendingGets = [];
+  const pendingPosts = [];
+  const guildPayload = (page) => ({
+    inGuild: true,
+    name: 'MainGuild',
+    tag: 'MN',
+    leaderName: 'Crystal_awa',
+    totalMembers: 250,
+    ownMembers: 150,
+    maxMembers: 200,
+    page,
+    pageCount: 3,
+    pageSize: 100,
+    officerCount: 0,
+    maxOfficers: 10,
+    isLeader: true,
+    isOfficer: false,
+    subGuildNames: ['IX', 'Tomo'],
+    leaderNames: ['Crystal_awa'],
+    officerNames: [],
+    memberNames: ['Crystal_awa'],
+    memberRawNames: ['Crystal_awa'],
+  });
+  class FakeCtx {
+    constructor(canvas) {
+      this.canvas = canvas;
+      this.font = '700 16px Game';
+      this.fillStyle = '#ffffff';
+      this.strokeStyle = '#000000';
+      this.lineWidth = 2;
+      this.globalAlpha = 1;
+      this.textAlign = 'center';
+      this.textBaseline = 'middle';
+    }
+    save() {}
+    restore() {}
+    setTransform() {}
+    getTransform() { return { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }; }
+    measureText(text) { return { width: String(text || '').length * 9 }; }
+    fillText() {}
+    strokeText() {}
+    fillRect() {}
+    clearRect() {}
+    beginPath() {}
+    moveTo() {}
+    lineTo() {}
+    arcTo() {}
+    closePath() {}
+    fill() {}
+    stroke() {}
+    clip() {}
+    drawImage() {}
+  }
+  const mainCanvas = { id: 'canvas', width: 1280, height: 720, style: {}, getBoundingClientRect: () => ({ left: 0, top: 0, width: 1280, height: 720 }) };
+  const ctx = new FakeCtx(mainCanvas);
+  const window = {
+    location: { protocol: 'http:', host: '127.0.0.1:8490', href: 'http://127.0.0.1:8490/', origin: 'http://127.0.0.1:8490' },
+    Module: {},
+    localStorage: { getItem: (k) => (k === 'cp6_player_id' ? 'a'.repeat(64) : null), setItem() {}, removeItem() {} },
+    sessionStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    CanvasRenderingContext2D: FakeCtx,
+    PointerEvent: function PointerEvent() {},
+    addEventListener() {},
+    removeEventListener() {},
+    dispatchEvent() { return true; },
+    fetch: (url, init = {}) => {
+      if (String(url).includes('/world/accounts/guild-ui')) {
+        const method = String(init.method || 'GET').toUpperCase();
+        if (method === 'GET') {
+          ++getCount;
+          return new Promise((resolve) => { pendingGets.push(resolve); });
+        }
+        const body = JSON.parse(String(init.body || '{}'));
+        return new Promise((resolve) => { pendingPosts.push({ body, resolve }); });
+      }
+      return Promise.resolve({ ok: true, status: 200, json: async () => ({}), text: async () => '{}' });
+    },
+  };
+  const sandbox = {
+    window,
+    self: window,
+    globalThis: null,
+    document: {
+      documentElement: { lang: 'en-US' },
+      getElementById: (id) => (id === 'canvas' ? mainCanvas : null),
+      querySelector: () => null,
+      addEventListener() {},
+    },
+    navigator: { language: 'en-US' },
+    performance: { now: () => nowMs },
+    CanvasRenderingContext2D: FakeCtx,
+    URL,
+    setTimeout,
+    clearTimeout,
+    setInterval: () => 0,
+    clearInterval() {},
+    requestAnimationFrame: (cb) => setTimeout(cb, 0),
+    console,
+    Uint8Array,
+    Uint32Array,
+    Int32Array,
+    Float32Array,
+    DataView,
+    ArrayBuffer,
+    TextEncoder,
+    TextDecoder,
+    Map,
+    Set,
+    WeakMap,
+    WeakSet,
+    Promise,
+  };
+  sandbox.globalThis = sandbox;
+  vm.runInNewContext(localSource, sandbox, { filename: 'web/local.js' });
+
+  // 1. Opening Guild panel across 10 consecutive animation frames (each calling clearRect)
+  //    must trigger ONLY 1 GET /world/accounts/guild-ui, never hammering every frame!
+  ctx.clearRect(0, 0, 1280, 720);
+  ctx.fillText('Members (100)', 640, 140);
+  assert.equal(getCount, 1, 'First guild header draw should issue 1 GET');
+  pendingGets.shift()({ ok: true, json: async () => guildPayload(0) });
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal(window.__worldGuildUi.getState().page, 0);
+
+  for (let frame = 0; frame < 10; ++frame) {
+    nowMs += 16;
+    ctx.clearRect(0, 0, 1280, 720);
+    ctx.fillText('Members (100)', 640, 140);
+  }
+  assert.equal(getCount, 1, 'Subsequent frames within 1500ms must NOT re-fire GET after clearRect');
+
+  // 2. Stale in-flight GET returning old page=0 must NOT overwrite optimistic page=1 after clicking Next!
+  nowMs += 2000;
+  ctx.clearRect(0, 0, 1280, 720);
+  ctx.fillText('Members (100)', 640, 140);
+  assert.equal(getCount, 2, 'Periodic refresh after 2000ms should start a GET');
+  const staleGet = pendingGets.shift();
+
+  const p1 = window.__worldGuildUi.setPage(1);
+  assert.equal(window.__worldGuildUi.getState().page, 1, 'Optimistic page must move to 1 immediately');
+  // Resolve the stale GET from BEFORE the click: page MUST remain 1 (no jump back to 0)!
+  staleGet({ ok: true, json: async () => guildPayload(0) });
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal(window.__worldGuildUi.getState().page, 1, 'Stale GET must NOT bounce page back to 0');
+
+  // 3. Rapid click from page 1 -> page 2 while POST(1) is still in-flight:
+  //    optimistic page advances smoothly to 2, resolving POST(1) must NOT jump back to 1!
+  const p2 = window.__worldGuildUi.setPage(2);
+  assert.equal(window.__worldGuildUi.getState().page, 2, 'Second rapid click must optimistically advance to 2');
+  assert.equal(pendingPosts.length, 1, 'Second POST should queue until first completes');
+  pendingPosts.shift().resolve({ ok: true, json: async () => guildPayload(1) });
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal(window.__worldGuildUi.getState().page, 2, 'Resolving POST(1) must NOT jump back to 1 while page=2 is queued');
+  assert.equal(pendingPosts.length, 1, 'Queued POST(2) must be dispatched automatically');
+  assert.deepEqual(pendingPosts[0].body, { page: 2 });
+  pendingPosts.shift().resolve({ ok: true, json: async () => guildPayload(2) });
+  await Promise.all([p1, p2]);
+  assert.equal(window.__worldGuildUi.getState().page, 2, 'Final page must settle cleanly on 2');
+});

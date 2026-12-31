@@ -306,8 +306,8 @@ void guild_lifecycle(const std::filesystem::path& path) {
             guests.set_blocked(member, third, true).committed &&
             guests.clear_blocks(member) == 1 && guests.clear_blocks(member) == 0,
             "Unblock, missing-target feedback and clear counts remain durable");
-    require(scalar(path, "PRAGMA user_version") == 53 &&
-                scalar(path, "SELECT count(*) FROM schema_migrations") == 53 &&
+    require(scalar(path, "PRAGMA user_version") == 54 &&
+                scalar(path, "SELECT count(*) FROM schema_migrations") == 54 &&
                 scalar(path, "SELECT count(*) FROM pragma_foreign_key_check") == 0,
             "Schema migration and relational invariants hold");
   }
@@ -386,7 +386,7 @@ void upgrade_eleven(const std::filesystem::path& path) {
       "DROP TABLE account_passwords; DROP TABLE account_bonus;"
       "ALTER TABLE player_settings DROP COLUMN auto_activate_bonus;"
       "DROP TABLE social_settings; DROP TABLE blocked_accounts; DROP TABLE guild_invites; "
-      "DROP TABLE IF EXISTS guild_squad_whitelist; DROP TABLE IF EXISTS guild_squad_policies; "
+      "DROP TABLE IF EXISTS guild_squad_blacklist; DROP TABLE IF EXISTS guild_squad_whitelist; DROP TABLE IF EXISTS guild_squad_policies; "
       "DROP TABLE IF EXISTS guild_affiliations; "
       "DROP TABLE IF EXISTS guild_officers; DROP TABLE guild_members; DROP TABLE guilds; "
       "DROP TABLE hel_confinement; DELETE FROM schema_migrations WHERE version>=12; PRAGMA user_version=11;");
@@ -395,7 +395,7 @@ void upgrade_eleven(const std::filesystem::path& path) {
               upgraded.social_settings(account) == florr::store::SocialSettings{} &&
               upgraded.save_social_settings(account, {true, false, true, false, true, false}) &&
               upgraded.create_guild(account, "Preserved", "UP").committed &&
-              scalar(path, "PRAGMA user_version") == 53 &&
+              scalar(path, "PRAGMA user_version") == 54 &&
               scalar(path, "SELECT count(*) FROM schema_migrations WHERE version<=11") == 11,
           "Schema 11 migration preserves existing identity, progress and historical checksums");
 }
@@ -441,7 +441,7 @@ void upgrade_twelve(const std::filesystem::path& path, bool has_social_settings)
        "ALTER TABLE guests DROP COLUMN is_admin;"
        "DROP TABLE account_passwords; DROP TABLE account_bonus;"
        "ALTER TABLE player_settings DROP COLUMN auto_activate_bonus;"
-       "DROP TABLE IF EXISTS guild_squad_whitelist; DROP TABLE IF EXISTS guild_squad_policies; "
+       "DROP TABLE IF EXISTS guild_squad_blacklist; DROP TABLE IF EXISTS guild_squad_whitelist; DROP TABLE IF EXISTS guild_squad_policies; "
        "DROP TABLE IF EXISTS guild_affiliations; "
        "DROP TABLE hel_confinement; DELETE FROM schema_migrations WHERE version>=13; PRAGMA user_version=12; "
        "UPDATE schema_migrations SET checksum='" +
@@ -462,7 +462,7 @@ void upgrade_twelve(const std::filesystem::path& path, bool has_social_settings)
                 upgraded.blocked_accounts(account) == std::vector<std::string>{member},
             "Preferences migration must preserve account progress and existing social data");
     require(
-        scalar(path, "PRAGMA user_version") == 53 &&
+        scalar(path, "PRAGMA user_version") == 54 &&
             scalar(path, "SELECT count(*) FROM schema_migrations WHERE version=13") == 1 &&
             scalar(path, ("SELECT count(*) FROM schema_migrations WHERE version=12 AND checksum='" +
                           checksum + "'")
@@ -546,6 +546,104 @@ void guild_officers_and_capacity(const std::filesystem::path& path) {
   require(scalar(path, "SELECT count(*) FROM pragma_foreign_key_check") == 0,
           "Guild officer rows must satisfy all foreign key constraints");
 }
+
+void guild_squad_blacklist_and_batch_migration(const std::filesystem::path& path) {
+  std::string main_lead, tomo_lead, ix_lead, occ_lead, ext_lead, solo;
+  {
+    florr::store::Guests guests(path);
+    main_lead = named(guests, "MainLead");
+    tomo_lead = named(guests, "TomoLead");
+    ix_lead = named(guests, "IxLead");
+    occ_lead = named(guests, "OccLead");
+    ext_lead = named(guests, "ExtLead");
+    solo = named(guests, "SoloPlayer");
+    require(guests.create_guild(main_lead, "MainGuild", "MN").committed &&
+                guests.create_guild(tomo_lead, "TomoGuild", "Tomo").committed &&
+                guests.create_guild(ix_lead, "IxGuild", "IX").committed &&
+                guests.create_guild(occ_lead, "OccGuild", "Occ").committed &&
+                guests.create_guild(ext_lead, "ExtGuild", "EX").committed,
+            "Create alliance & external guilds");
+    require(guests.merge_guilds(main_lead, tomo_lead).committed &&
+                guests.merge_guilds(main_lead, ix_lead).committed &&
+                guests.merge_guilds(main_lead, occ_lead).committed,
+            "Affiliate sub-guilds under MainGuild");
+    // Preserve an existing v53 whitelist row across v53 -> v54 upgrade.
+    require(guests.update_guild_squad_whitelist(tomo_lead, "MN", true, false).committed,
+            "Seed v53 whitelist row on Tomo");
+  }
+  // Simulate a v53 database before migration 54.
+  execute(
+      path,
+      "DROP TABLE IF EXISTS guild_squad_blacklist;"
+      "CREATE TABLE guild_squad_policies_v53("
+      "guild_id TEXT PRIMARY KEY REFERENCES guilds(id) ON DELETE CASCADE,"
+      "policy INTEGER NOT NULL DEFAULT 0 CHECK(policy IN(0,1,2)));"
+      "INSERT INTO guild_squad_policies_v53 SELECT guild_id,policy FROM guild_squad_policies;"
+      "DROP TABLE guild_squad_policies;"
+      "ALTER TABLE guild_squad_policies_v53 RENAME TO guild_squad_policies;"
+      "DELETE FROM schema_migrations WHERE version>=54; PRAGMA user_version=53;");
+  {
+    florr::store::Guests guests(path);
+    require(scalar(path, "PRAGMA user_version") == 54 &&
+                scalar(path, "SELECT count(*) FROM pragma_foreign_key_check") == 0,
+            "Schema v53 -> v54 migration must succeed cleanly");
+    const auto tomo_before = guests.guild(tomo_lead);
+    require(tomo_before && tomo_before->squad_policy == florr::store::GuildSquadPolicy::whitelist &&
+                tomo_before->squad_whitelist_ids.size() == 1,
+            "Migration 54 must preserve existing guild_squad_policies and whitelist rows");
+
+    // Sub-guild leader must be blocked from batch-configuring alliance or other sub-guilds.
+    const auto denied = guests.update_guild_squad_list(
+        tomo_lead, florr::store::GuildSquadListKind::blacklist, {"IX"}, true, false,
+        florr::store::GuildSquadScope::alliance);
+    require(!denied.committed && denied.error == florr::store::SocialError::main_guild_required,
+            "Sub-guild leader must not batch-configure alliance squad policies");
+
+    // Main guild leader batch-blocks IX across entire alliance: MN, Tomo, Occ updated; IX auto-skipped!
+    const auto batch = guests.update_guild_squad_list(
+        main_lead, florr::store::GuildSquadListKind::blacklist, {"IX"}, true, false,
+        florr::store::GuildSquadScope::alliance);
+    require(batch.committed && batch.affected_guild_labels.size() == 3 &&
+                batch.skipped_self_labels.size() == 1 &&
+                batch.affected_leader_accounts.size() == 2,
+            "Alliance batch block IX must update MN/Tomo/Occ and auto-skip IX itself");
+    // IX cannot invite MN, Tomo, or Occ; Tomo/Occ/Ext/Solo CAN invite MN; MN CAN still invite IX!
+    require(!guests.guild_allows_incoming_squad(main_lead, ix_lead) &&
+                !guests.guild_allows_incoming_squad(tomo_lead, ix_lead) &&
+                !guests.guild_allows_incoming_squad(occ_lead, ix_lead) &&
+                guests.guild_allows_incoming_squad(main_lead, tomo_lead) &&
+                guests.guild_allows_incoming_squad(main_lead, ext_lead) &&
+                guests.guild_allows_incoming_squad(main_lead, solo) &&
+                guests.guild_allows_incoming_squad(ix_lead, main_lead),
+            "Blacklist mode must block only IX while allowing others, guildless players, and outbound");
+
+    // Single-target self-block must still be rejected cleanly.
+    const auto self_err = guests.update_guild_squad_list(
+        main_lead, florr::store::GuildSquadListKind::blacklist, {"IX"}, true, false,
+        florr::store::GuildSquadScope::selected, {"IX"});
+    require(!self_err.committed &&
+                self_err.error == florr::store::SocialError::cannot_whitelist_own_guild,
+            "Explicitly targeting only IX to block IX must return cannot_whitelist_own_guild");
+
+    // Selected sub-guilds batch policy & overview.
+    const auto sel = guests.set_guild_squad_policy(
+        main_lead, florr::store::GuildSquadPolicy::outbound_only,
+        florr::store::GuildSquadScope::selected, {"Tomo", "Occ"});
+    require(sel.committed && sel.affected_guild_labels.size() == 2,
+            "Selected batch policy must update Tomo and Occ");
+    const auto ov = guests.guild_squad_overview(main_lead, florr::store::GuildSquadScope::alliance);
+    require(ov.ok && ov.entries.size() == 4 &&
+                ov.entries[0].policy == florr::store::GuildSquadPolicy::blacklist &&
+                ov.entries[0].blacklist_labels.size() == 1,
+            "Alliance overview must report all 4 guilds and their rules");
+  }
+  florr::store::Guests reopened(path);
+  require(!reopened.guild_allows_incoming_squad(main_lead, ix_lead) &&
+              reopened.guild(main_lead)->squad_policy == florr::store::GuildSquadPolicy::blacklist &&
+              reopened.guild(tomo_lead)->squad_policy == florr::store::GuildSquadPolicy::outbound_only &&
+              scalar(path, "SELECT count(*) FROM pragma_foreign_key_check") == 0,
+          "Blacklist and batch policies must persist across SQLite reopen");
+}
 }
 int main() {
   try {
@@ -560,6 +658,7 @@ int main() {
     tag_and_membership_races(temporary.path / "race.sqlite");
     upgrade_eleven(temporary.path / "upgrade.sqlite");
     guild_officers_and_capacity(temporary.path / "officers-capacity.sqlite");
+    guild_squad_blacklist_and_batch_migration(temporary.path / "squad-blacklist.sqlite");
     std::cout << "Social store tests passed\n";
     return 0;
   } catch (const std::exception& error) {
