@@ -1150,9 +1150,27 @@ void test_activity_log_extreme_burst_stress(const std::filesystem::path& dir) {
 
 void test_performance_record_diagnostics() {
   app::PhaseSummary phases;
+  phases.world_tick = 12345;
   phases.active_mounds = 3;
-  phases.map_diagnostics.push_back(
-      {"sewers", 1.2, 3.4, 15.6, 0.8, 4.1, 1.5, 0.4, 27.0, 12, 420, 88, 15, 700});
+  phases.map_diagnostics.push_back(app::MapDiagnostic{
+      .map_id = "sewers",
+      .tick = 12345,
+      .inputs_ms = 1.2,
+      .petals_ms = 3.4,
+      .mobs_ms = 15.6,
+      .projectiles_ms = 0.8,
+      .ground_petals_ms = 0.5,
+      .contacts_ms = 4.1,
+      .drops_ms = 1.5,
+      .spawning_ms = 0.4,
+      .total_ms = 27.5,
+      .players = 12,
+      .wild_mobs = 420,
+      .drops = 88,
+      .projectiles = 15,
+      .ground_petals = 9,
+      .entities = 700,
+  });
   app::OverBudgetSpike spike;
   spike.ts_ms = 1798646400000LL;
   spike.trigger = "cycle";
@@ -1168,9 +1186,12 @@ void test_performance_record_diagnostics() {
 
   const auto json_str = app::performance_record({}, {}, {}, {}, phases);
   const auto parsed = core::parse_json(json_str);
+  require(parsed.at("worldTick").as_integer() == 12345, "worldTick serialized");
   require(parsed.at("pipeline").at("activeMounds").as_integer() == 3, "activeMounds serialized");
   require(parsed.at("mapDiagnostics").items().size() == 1 &&
-              parsed.at("mapDiagnostics").items()[0].at("map").as_string() == "sewers",
+              parsed.at("mapDiagnostics").items()[0].at("map").as_string() == "sewers" &&
+              parsed.at("mapDiagnostics").items()[0].at("tick").as_integer() == 12345 &&
+              parsed.at("mapDiagnostics").items()[0].at("groundPetals").as_integer() == 9,
           "mapDiagnostics serialized");
   require(parsed.at("recentSpikes").items().size() == 1 &&
               parsed.at("recentSpikes").items()[0].at("slowestMapPhase").as_string() == "mobs",

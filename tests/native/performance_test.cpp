@@ -106,6 +106,9 @@ void serialization_and_zeroes() {
   metrics.cpu.sample_window_ms = 1000;
   metrics.cpu.sampled_at = now;
   app::PhaseSummary phases;
+  phases.world_tick = 123456;
+  phases.map_diagnostics.push_back(
+      {"ocean", 123456, 2.0, 1.5, 4.0, 0.8, 1.2, 1.0, 0.5, 0.1, 11.1, 40, 2000, 1000, 25, 12, 4000});
   phases.host_network.available = true;
   phases.host_network.interface_name = "enp10s0";
   phases.host_network.public_rx_mbps = 12.5;
@@ -147,6 +150,13 @@ void serialization_and_zeroes() {
             std::abs(hn.at("publicTxMbps").as_number() - 95.25) < 1e-6 &&
             std::abs(hn.at("tcpRetransPercent").as_number() - 0.05) < 1e-6,
         "hostNetwork serialization preserves NIC throughput and TCP retransmit metrics");
+  check(result.at("worldTick").as_integer() == 123456,
+        "worldTick serialization preserves current world step count");
+  const auto& diag = result.at("mapDiagnostics").at(0);
+  check(diag.at("tick").as_integer() == 123456 &&
+            std::abs(diag.at("groundPetalsMs").as_number() - 1.2) < 1e-6 &&
+            diag.at("groundPetals").as_integer() == 12,
+        "mapDiagnostics serialization preserves per-map tick and ground petal metrics");
 }
 }  // namespace
 

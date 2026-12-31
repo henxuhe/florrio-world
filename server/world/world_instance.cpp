@@ -473,17 +473,19 @@ std::function<void()> WorldInstance::step_until_rewards(double dt, const TickTas
   const auto t_after_mobs = StepClock::now();
   last_step_breakdown_.mobs_ms = elapsed_ms(t_after_petals, t_after_mobs);
   update_projectiles(dt, tasks);
+  const auto t_after_projectiles = StepClock::now();
+  last_step_breakdown_.projectiles_ms = elapsed_ms(t_after_mobs, t_after_projectiles);
   // Ground effects only enqueue damage and retire expired petals. Both passes
   // can use the same frozen positions; stale slots are checked against store_.
   rebuild_snapshot();
   update_ground_petals(dt, tasks);
   update_checkpoints();
-  const auto t_after_projectiles = StepClock::now();
-  last_step_breakdown_.projectiles_ms = elapsed_ms(t_after_mobs, t_after_projectiles);
+  const auto t_after_ground = StepClock::now();
+  last_step_breakdown_.ground_petals_ms = elapsed_ms(t_after_projectiles, t_after_ground);
   resolve_contacts(dt, tasks);
   apply_health_changes();
   const auto t_after_contacts = StepClock::now();
-  last_step_breakdown_.contacts_ms = elapsed_ms(t_after_projectiles, t_after_contacts);
+  last_step_breakdown_.contacts_ms = elapsed_ms(t_after_ground, t_after_contacts);
   update_drops(dt, tasks);
   settle_deaths(tasks);
   // Session reward batches never change pickup eligibility in this step.
@@ -534,10 +536,11 @@ void WorldInstance::finish_step() {
   last_step_breakdown_.total_ms =
       last_step_breakdown_.inputs_ms + last_step_breakdown_.petals_ms +
       last_step_breakdown_.mobs_ms + last_step_breakdown_.projectiles_ms +
-      last_step_breakdown_.contacts_ms + last_step_breakdown_.drops_ms +
-      last_step_breakdown_.spawning_ms;
+      last_step_breakdown_.ground_petals_ms + last_step_breakdown_.contacts_ms +
+      last_step_breakdown_.drops_ms + last_step_breakdown_.spawning_ms;
   last_step_breakdown_.players = players_.present().size();
   last_step_breakdown_.drops = drops_.size();
+  last_step_breakdown_.ground_petals = active_ground_petals_.size();
   last_step_breakdown_.entities = store_.size();
   std::size_t wild_mobs = 0;
   std::size_t projectiles = 0;

@@ -114,10 +114,12 @@ struct PhaseTimer {
 
 struct MapDiagnostic {
   std::string map_id;
+  std::uint64_t tick{};
   double inputs_ms{};
   double petals_ms{};
   double mobs_ms{};
   double projectiles_ms{};
+  double ground_petals_ms{};
   double contacts_ms{};
   double drops_ms{};
   double spawning_ms{};
@@ -126,6 +128,7 @@ struct MapDiagnostic {
   std::size_t wild_mobs{};
   std::size_t drops{};
   std::size_t projectiles{};
+  std::size_t ground_petals{};
   std::size_t entities{};
 };
 
@@ -162,6 +165,7 @@ struct PhaseSummary {
   std::size_t snapshot_worlds{}, snapshot_entities{}, snapshot_bytes{}, boundary_queue_peak{};
   TimingSummary social_finish, boundary_drain;
   std::size_t active_mounds{};
+  std::uint64_t world_tick{};
   std::vector<MapDiagnostic> map_diagnostics;
   std::vector<OverBudgetSpike> recent_spikes;
   BandwidthSummary bandwidth;

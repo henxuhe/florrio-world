@@ -635,6 +635,7 @@ NameResult Guests::set_name_locked(const std::string& token, const std::string& 
     read.step();
     version = sqlite3_column_int64(read.value, 0);
   }
+  ++guild_revision_;
   return {true, false, static_cast<std::uint64_t>(version), value, {}};
 }
 

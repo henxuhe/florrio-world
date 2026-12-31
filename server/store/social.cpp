@@ -177,9 +177,10 @@ struct GuildReader {
       const auto account = column_text(members.value, 0);
       const bool is_leader = account == guild_leader;
       const bool officer = !is_leader && sqlite3_column_int(members.value, 3) != 0;
+      auto pub_id = public_account_id(account);
       out.push_back({account, column_text(members.value, 1),
                      sqlite3_column_int64(members.value, 2), officer, guild_id, guild_name,
-                     guild_tag, is_sub_guild, is_leader});
+                     guild_tag, is_sub_guild, is_leader, std::move(pub_id)});
     }
     check(sqlite3_reset(members.value), db);
   }
@@ -196,6 +197,7 @@ struct GuildReader {
     result.tag = column_text(query.value, 2);
     result.motd = column_text(query.value, 3);
     result.leader = column_text(query.value, 4);
+    result.leader_public_id = public_account_id(result.leader);
     result.parent_guild_id = column_text(query.value, 5);
     result.squad_policy = decode_squad_policy(sqlite3_column_int(query.value, 6));
     check(sqlite3_reset(query.value), db);
@@ -509,36 +511,69 @@ PublishProfiles Guests::publish_profiles(std::span<const std::string> accounts,
     return profiles;
   }
   // Hold the WAL read lock once per batch. Release it before world projection
-  // or any transfer writes, and share a single roster among guild members.
+  // or any transfer writes, and share cached immutable rosters across publish ticks
+  // whenever guild_revision_ has not changed.
+  if (guild_cache_revision_ != guild_revision_) {
+    guild_cache_.clear();
+    guild_cache_revision_ = guild_revision_;
+  }
   Transaction snapshot(db_, Transaction::Mode::read);
-  Statement query(db_, "SELECT p.version,m.guild_id,g.tag,g.name,a.is_admin FROM profiles p "
-                       "JOIN guests a ON a.token=p.account "
-                       "LEFT JOIN guild_members m ON m.account=p.account "
-                       "LEFT JOIN guild_invites i ON i.account=p.account AND "
-                       "i.expires_at>CAST(strftime('%s','now') AS INTEGER) "
-                       "LEFT JOIN guilds g ON g.id=i.guild_id WHERE p.account=?1");
-  std::map<std::string, std::shared_ptr<const Guild>> guilds;
-  std::optional<GuildReader> reader;
-  for (const auto& account : accounts) {
-    auto& profile = profiles[account];
-    query.bind(1, account);
-    if (query.step() == SQLITE_ROW) {
-      profile.version = static_cast<std::uint64_t>(sqlite3_column_int64(query.value, 0));
-      if (const auto id = column_text(query.value, 1); !id.empty()) {
-        auto [it, inserted] = guilds.try_emplace(id);
-        if (inserted) {
-          if (!reader) reader.emplace(db_);
-          if (auto guild = reader->read(id)) {
-            it->second = std::make_shared<Guild>(std::move(*guild));
-          }
-        }
-        profile.guild = it->second;
-      }
-      profile.invite_tag = column_text(query.value, 2);
-      profile.invite_name = column_text(query.value, 3);
-      profile.administrator = sqlite3_column_int(query.value, 4) != 0;
+  bool has_active_invites = false;
+  {
+    Statement check_invites(
+        db_,
+        "SELECT EXISTS(SELECT 1 FROM guild_invites "
+        "WHERE expires_at>CAST(strftime('%s','now') AS INTEGER))");
+    if (check_invites.step() == SQLITE_ROW) {
+      has_active_invites = sqlite3_column_int(check_invites.value, 0) != 0;
     }
-    check(sqlite3_reset(query.value), db_);
+  }
+  std::optional<GuildReader> reader;
+  const auto resolve_guild = [&](const std::string& id) -> std::shared_ptr<const Guild> {
+    if (id.empty()) return {};
+    auto [it, inserted] = guild_cache_.try_emplace(id);
+    if (inserted) {
+      if (!reader) reader.emplace(db_);
+      if (auto guild = reader->read(id)) {
+        it->second = std::make_shared<Guild>(std::move(*guild));
+      }
+    }
+    return it->second;
+  };
+  if (has_active_invites) {
+    Statement query(db_, "SELECT p.version,m.guild_id,g.tag,g.name,a.is_admin FROM profiles p "
+                         "JOIN guests a ON a.token=p.account "
+                         "LEFT JOIN guild_members m ON m.account=p.account "
+                         "LEFT JOIN guild_invites i ON i.account=p.account AND "
+                         "i.expires_at>CAST(strftime('%s','now') AS INTEGER) "
+                         "LEFT JOIN guilds g ON g.id=i.guild_id WHERE p.account=?1");
+    for (const auto& account : accounts) {
+      auto& profile = profiles[account];
+      query.bind(1, account);
+      if (query.step() == SQLITE_ROW) {
+        profile.version = static_cast<std::uint64_t>(sqlite3_column_int64(query.value, 0));
+        profile.guild = resolve_guild(column_text(query.value, 1));
+        profile.invite_tag = column_text(query.value, 2);
+        profile.invite_name = column_text(query.value, 3);
+        profile.administrator = sqlite3_column_int(query.value, 4) != 0;
+      }
+      check(sqlite3_reset(query.value), db_);
+    }
+  } else {
+    Statement query(db_, "SELECT p.version,m.guild_id,a.is_admin FROM profiles p "
+                         "JOIN guests a ON a.token=p.account "
+                         "LEFT JOIN guild_members m ON m.account=p.account "
+                         "WHERE p.account=?1");
+    for (const auto& account : accounts) {
+      auto& profile = profiles[account];
+      query.bind(1, account);
+      if (query.step() == SQLITE_ROW) {
+        profile.version = static_cast<std::uint64_t>(sqlite3_column_int64(query.value, 0));
+        profile.guild = resolve_guild(column_text(query.value, 1));
+        profile.administrator = sqlite3_column_int(query.value, 2) != 0;
+      }
+      check(sqlite3_reset(query.value), db_);
+    }
   }
   if (!guild_tag_accounts.empty()) {
     Statement tags(db_, guild_tag_query);
@@ -775,10 +810,14 @@ SocialResult Guests::set_guild_motd(const std::string& actor, const std::string&
     return {false, SocialError::invalid_guild_motd};
   }
   std::lock_guard lock(mutex_);
-  return as_guild_manager(db_, actor, [&](const Guild& guild) {
+  const auto result = as_guild_manager(db_, actor, [&](const Guild& guild) {
     run(db_, "UPDATE guilds SET motd=?1 WHERE id=?2", text, guild.id);
     return SocialError::none;
   });
+  if (result.committed) {
+    ++guild_revision_;
+  }
+  return result;
 }
 
 GuildMergeResult Guests::merge_guilds(const std::string& target_leader,

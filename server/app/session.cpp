@@ -354,7 +354,8 @@ std::vector<AdminMapPlayer> Sessions::online_players_in(
   return players;
 }
 
-Result Session::receive(std::span<const std::uint8_t> bytes) {
+Result Session::receive(std::span<const std::uint8_t> bytes,
+                        std::optional<std::chrono::steady_clock::time_point> now_override) {
   if (closed_) {
     return {{}, true, {}};
   }
@@ -385,7 +386,7 @@ Result Session::receive(std::span<const std::uint8_t> bytes) {
       closed_ = true;
       return {{}, true, "Evicted stale session connection", false, true};
     }
-    const auto now = std::chrono::steady_clock::now();
+    const auto now = now_override ? *now_override : std::chrono::steady_clock::now();
     state_->last_seen = now;
     state_->connection_activity[connection_] = now;
     if (state_->access.revoked()) {

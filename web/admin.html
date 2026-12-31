@@ -1633,6 +1633,7 @@
               <h2>性能监控</h2>
               <span id="performance-window" class="muted">最近 60 秒</span>
             </div>
+            <span id="performance-live-tick" class="muted"></span>
           </div>
           <p id="performance-status" class="message" role="status" hidden></p>
 
@@ -1801,16 +1802,24 @@
             </div>
             <dl class="performance-overview performance-sub-metrics">
               <div class="kpi-card">
-                <dt>实际 Tick 频率</dt>
+                <dt>实际 / 目标 Tick</dt>
                 <dd id="performance-tick-rate">—</dd>
+                <span id="performance-tick-rate-sub" class="muted">—</span>
+              </div>
+              <div class="kpi-card">
+                <dt>当前世界 Tick</dt>
+                <dd id="performance-world-tick">—</dd>
+                <span id="performance-world-tick-sub" class="muted">—</span>
               </div>
               <div class="kpi-card">
                 <dt>Tick 起始间隔 p99</dt>
                 <dd id="performance-tick-interval">—</dd>
+                <span id="performance-tick-interval-sub" class="muted">—</span>
               </div>
               <div class="kpi-card">
                 <dt>定时器迟到 p99</dt>
                 <dd id="performance-schedule-delay">—</dd>
+                <span id="performance-schedule-delay-sub" class="muted">—</span>
               </div>
             </dl>
             <p class="muted">
@@ -1831,6 +1840,7 @@
                 <thead>
                   <tr>
                     <th>地图</th>
+                    <th class="number">Tick</th>
                     <th class="number">玩家</th>
                     <th class="number">野生怪</th>
                     <th class="number">掉落</th>
@@ -1839,6 +1849,7 @@
                     <th class="number">花瓣</th>
                     <th class="number">怪物AI</th>
                     <th class="number">弹幕</th>
+                    <th class="number">地面花瓣</th>
                     <th class="number">碰撞/伤害</th>
                     <th class="number">掉落结算</th>
                     <th class="number">刷怪</th>

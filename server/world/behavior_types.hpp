@@ -156,9 +156,13 @@ struct MobBehavior {
   std::string notes;
   std::vector<std::string> evidence;
   std::vector<std::string> unknowns;
+  bool immune_web_cached{};
+  bool immune_mob_effects_cached{};
 
   [[nodiscard]] bool has(MobAbilityKind kind) const;
   [[nodiscard]] bool defends(MobDefenseKind kind) const;
+  [[nodiscard]] bool immune_to_web() const { return immune_web_cached; }
+  [[nodiscard]] bool immune_to_mob_effects() const { return immune_mob_effects_cached; }
   [[nodiscard]] double mechanic(MobParameters::Key key, double fallback = 0) const {
     return mechanics.find(key).value_or(fallback);
   }

@@ -574,6 +574,7 @@ Result Session::resume_world() {
       state_->pending.clear();
       state_->social_projection.clear();
       state_->projected_guild_value.reset();
+      state_->projected_squad_value.reset();
       state_->start_page_pending = false;
       state_->start_page_map_pending = false;
       ++state_->full_resyncs;
@@ -771,6 +772,9 @@ void Sessions::publish(std::span<Publication> batch, const PublishOptions& optio
   }
   // Finish transfers and their persistence before reading the profile snapshot.
   // Only the elected publisher can mutate a logical group's projection.
+  refresh_shop_projection(*world_->catalog());
+  const auto publish_now = unix_seconds();
+  const auto publish_day = static_cast<std::int64_t>(std::floor((publish_now + 8 * 3600) / 86400));
   std::vector<std::string> accounts;
   accounts.reserve(batch.size());
   for (auto& item : batch) {
@@ -786,18 +790,15 @@ void Sessions::publish(std::span<Publication> batch, const PublishOptions& optio
       if (!session.publishes() || !current(session.state_)) continue;
       session.sync_world();
       auto& state = *session.state_;
-      const auto now = unix_seconds();
-      const auto day = static_cast<std::int64_t>(std::floor((now + 8 * 3600) / 86400));
-      if (state.deferred_equipment_resize || day > state.login_stars_day) {
+      if (state.deferred_equipment_resize || publish_day > state.login_stars_day) {
         if (auto admission = guests_.try_write_access()) {
           session.settle_equipment_slots();
-          if (day > state.login_stars_day) {
-            guests_.claim_daily_stars(state.identity, now);
-            state.login_stars_day = day;
+          if (publish_day > state.login_stars_day) {
+            guests_.claim_daily_stars(state.identity, publish_now);
+            state.login_stars_day = publish_day;
           }
         }
       }
-      refresh_shop_projection(*world_->catalog());
       state.shop_projection = shop_projection_;
       accounts.push_back(session.state_->identity);
     } catch (...) {
@@ -1072,21 +1073,54 @@ void Sessions::publish(std::span<Publication> batch, const PublishOptions& optio
   // Social state spans maps and references the newly allocated flower handles.
   {
     PhaseTimer social_timer{phases.social_finish};
-    publication_guild_revision_ = guests_.guild_revision();
-    for (auto& item : batch) {
-      if (item.error || item.result.close) {
-        continue;
+    prepare_social_finish(batch, profiles);
+    const auto threads = router_ ? router_->simulation_threads() : 1;
+    const bool parallel_social =
+        options.freeze_worlds && router_ && threads > 1 && batch.size() >= min_observers_per_job;
+    if (parallel_social) {
+      const auto count =
+          std::clamp(batch.size() / min_observers_per_job, std::size_t{1}, threads);
+      std::deque<ProjectionWork> social_work;
+      std::vector<std::function<void()>> social_jobs;
+      social_jobs.reserve(count);
+      for (std::size_t i = 0; i < count; ++i) {
+        const auto begin = batch.size() * i / count;
+        const auto end = batch.size() * (i + 1) / count;
+        const auto slice = batch.subspan(begin, end - begin);
+        auto& job = social_work.emplace_back();
+        social_jobs.emplace_back([slice, &profiles, &job] {
+          for (auto& item : slice) {
+            if (item.error || item.result.close) continue;
+            try {
+              item.session->finish_tick(item.result, profiles, job.phases, true);
+            } catch (...) {
+              item.error = std::current_exception();
+            }
+          }
+        });
       }
-      try {
-        item.session->finish_tick(item.result, profiles);
-      } catch (...) {
-        item.error = std::current_exception();
+      router_->project(social_jobs, options.freeze_worlds);
+      for (const auto& job : social_work) {
+        phases.encoding += job.phases.encoding;
+        phases.bandwidth += job.phases.bandwidth;
+      }
+    } else {
+      for (auto& item : batch) {
+        if (item.error || item.result.close) {
+          continue;
+        }
+        try {
+          item.session->finish_tick(item.result, profiles, phases, false);
+        } catch (...) {
+          item.error = std::current_exception();
+        }
       }
     }
   }
 }
 
-void Session::finish_tick(Result& result, const store::PublishProfiles& profiles) {
+void Session::finish_tick(Result& result, const store::PublishProfiles& profiles,
+                          PhaseDurations& worker_phases, bool parallel) {
   if (state_ && state_->rift_close) {
     result.close = true;
     result.reason = "Rift reward selected";
@@ -1106,7 +1140,7 @@ void Session::finish_tick(Result& result, const store::PublishProfiles& profiles
     if (state_->world_tick >= std::numeric_limits<std::uint32_t>::max() - 1) {
       // The host closes this socket at its next authority boundary. The next
       // simulation may already be running while social frames are appended.
-      if (!sessions_.router_ || !sessions_.router_->stepping()) disconnect();
+      if (!parallel && (!sessions_.router_ || !sessions_.router_->stepping())) disconnect();
       result.close = true;
       result.reason = "World tick exhausted";
       return;
@@ -1115,9 +1149,10 @@ void Session::finish_tick(Result& result, const store::PublishProfiles& profiles
     state_->last_projection_tick = tick;
     projection.tick = tick;
     recycle_wire_handles(*state_, projection.deleted);
-    auto encoded = encode_snapshot(tick, projection.deleted, projection.records, projection.commands);
+    auto encoded = encode_snapshot(tick, projection.deleted, projection.records,
+                                   projection.commands, &worker_phases);
     if (count_social_other) {
-      sessions_.phases.bandwidth.social_other_bytes += encoded.size();
+      worker_phases.bandwidth.social_other_bytes += encoded.size();
     }
     result.frames.push_back(std::move(encoded));
     state_->pending.push_back(std::move(projection));
@@ -1132,16 +1167,16 @@ void Session::finish_tick(Result& result, const store::PublishProfiles& profiles
   if (result.close || state_->pending.size() >= 32) {
     return;
   }
-  const auto guild_before = sessions_.phases.bandwidth.guild_bytes;
-  auto social = sessions_.project_social(*state_, profiles);
-  const auto guild_delta_bytes = sessions_.phases.bandwidth.guild_bytes - guild_before;
+  const auto guild_before = worker_phases.bandwidth.guild_bytes;
+  auto social = sessions_.project_social(*state_, profiles, worker_phases.bandwidth);
+  const auto guild_delta_bytes = worker_phases.bandwidth.guild_bytes - guild_before;
   social.social = true;
   const auto frames_before = result.frames.size();
   append(std::move(social), false);
   if (result.frames.size() > frames_before) {
     const auto frame_size = result.frames.back().size();
     if (frame_size > guild_delta_bytes) {
-      sessions_.phases.bandwidth.social_other_bytes += frame_size - guild_delta_bytes;
+      worker_phases.bandwidth.social_other_bytes += frame_size - guild_delta_bytes;
     }
   }
 }

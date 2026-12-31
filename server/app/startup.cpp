@@ -280,10 +280,12 @@ std::string performance_record(const HealthMetrics& metrics, const TimingSummary
   for (const auto& d : phases.map_diagnostics) {
     if (map_diags.size() > 1) map_diags += ',';
     map_diags += "{\"map\":" + core::quote_json(d.map_id) +
+                 ",\"tick\":" + std::to_string(d.tick) +
                  ",\"inputsMs\":" + number(d.inputs_ms) +
                  ",\"petalsMs\":" + number(d.petals_ms) +
                  ",\"mobsMs\":" + number(d.mobs_ms) +
                  ",\"projectilesMs\":" + number(d.projectiles_ms) +
+                 ",\"groundPetalsMs\":" + number(d.ground_petals_ms) +
                  ",\"contactsMs\":" + number(d.contacts_ms) +
                  ",\"dropsMs\":" + number(d.drops_ms) +
                  ",\"spawningMs\":" + number(d.spawning_ms) +
@@ -292,6 +294,7 @@ std::string performance_record(const HealthMetrics& metrics, const TimingSummary
                  ",\"wildMobs\":" + std::to_string(d.wild_mobs) +
                  ",\"drops\":" + std::to_string(d.drops) +
                  ",\"projectiles\":" + std::to_string(d.projectiles) +
+                 ",\"groundPetals\":" + std::to_string(d.ground_petals) +
                  ",\"entities\":" + std::to_string(d.entities) + "}";
   }
   map_diags += ']';
@@ -356,6 +359,7 @@ std::string performance_record(const HealthMetrics& metrics, const TimingSummary
          ",\"sampleLimit\":" + std::to_string(TimingWindow::sample_limit) + ",\"worldThreads\":" +
          (metrics.world_threads ? std::to_string(metrics.world_threads) : "null") +
          ",\"worldWorkerThreads\":" + std::to_string(metrics.world_worker_threads) +
+         ",\"worldTick\":" + std::to_string(phases.world_tick) +
          ",\"cpu\":" + cpu_record(metrics.cpu) +
          ",\"bandwidth\":" + bandwidth_json +
          ",\"hostNetwork\":" + host_network_json +

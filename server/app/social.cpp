@@ -391,6 +391,7 @@ struct GuildRoster {
     std::string name, public_id, guild_id;
     core::AccountId account;
     core::WorldInstanceId world;
+    std::uint32_t member_social_id{};
     std::uint16_t map{};
     bool officer{};
     bool guild_leader{};
@@ -400,9 +401,15 @@ struct GuildRoster {
   };
   std::string id, name, tag, motd, leader;
   std::vector<Member> members;
+  std::vector<std::string> own_officers;
+  std::vector<std::uint64_t> page_hashes;
   std::map<core::WorldInstanceId, std::vector<core::AccountId>> playing;
   std::map<std::string, store::GuildSquadRule> alliance_squad_rules;
   bool operator==(const GuildRoster&) const = default;
+
+  [[nodiscard]] bool is_own_officer(const std::string& public_id) const {
+    return std::binary_search(own_officers.begin(), own_officers.end(), public_id);
+  }
 
   [[nodiscard]] bool allows_incoming_squad_from(const std::string& target_guild_id,
                                                 const std::string& inviter_guild_id) const {
@@ -430,7 +437,8 @@ const std::shared_ptr<const GuildRoster>& Sessions::guild_roster(const store::Gu
   roster->name = guild.name;
   roster->tag = guild.display_tag();
   roster->motd = guild.motd;
-  roster->leader = store::public_account_id(guild.leader);
+  roster->leader =
+      !guild.leader_public_id.empty() ? guild.leader_public_id : store::public_account_id(guild.leader);
   roster->alliance_squad_rules = guild.alliance_squad_rules;
   const auto& source_members = guild.roster_members();
   roster->members.reserve(source_members.size());
@@ -441,12 +449,18 @@ const std::shared_ptr<const GuildRoster>& Sessions::guild_roster(const store::Gu
     entry.name = member.sub_guild && !member.guild_tag.empty()
                      ? (member.name + " (" + member.guild_tag + ")")
                      : member.name;
-    entry.public_id = player ? player->public_id : store::public_account_id(member.account);
+    entry.public_id = player                  ? player->public_id
+                      : !member.public_id.empty() ? member.public_id
+                                                  : store::public_account_id(member.account);
+    entry.member_social_id = social_id(entry.public_id);
     entry.guild_id = member.guild_id.empty() ? guild.id : member.guild_id;
     entry.guild_leader = member.guild_leader || (!member.sub_guild && member.account == guild.leader);
     entry.officer = member.officer && !entry.guild_leader;
     entry.sub_guild = member.sub_guild;
     entry.group_order = 0;
+    if (entry.officer && entry.guild_id == guild.id) {
+      roster->own_officers.push_back(entry.public_id);
+    }
     if (player) entry.account = player->account;
     if (world) {
       const auto view = read_world(world);
@@ -455,6 +469,7 @@ const std::shared_ptr<const GuildRoster>& Sessions::guild_roster(const store::Gu
       if (player->playing) roster->playing[entry.world].push_back(player->account);
     }
   }
+  std::sort(roster->own_officers.begin(), roster->own_officers.end());
   // Sort the alliance roster from the viewer's guild perspective:
   //   0: Main guild leader (always first)
   //   1: Affiliated sub-guild leaders
@@ -491,6 +506,31 @@ const std::shared_ptr<const GuildRoster>& Sessions::guild_roster(const store::Gu
               return first.public_id < second.public_id;
             });
   for (auto& [world, accounts] : roster->playing) std::sort(accounts.begin(), accounts.end());
+  const auto hash_bytes = [](std::uint64_t& h, std::string_view s) {
+    for (const unsigned char ch : s) {
+      h ^= ch;
+      h *= 1099511628211ull;
+    }
+    h ^= 0xffu;
+    h *= 1099511628211ull;
+  };
+  const auto total = roster->members.size();
+  const auto page_count =
+      std::max<std::size_t>(1, (total + wire::limits::guild_capacity - 1) / wire::limits::guild_capacity);
+  roster->page_hashes.resize(page_count);
+  for (std::size_t p = 0; p < page_count; ++p) {
+    std::uint64_t h = 14695981039346656037ull;
+    const auto start = p * wire::limits::guild_capacity;
+    const auto end = std::min(total, start + wire::limits::guild_capacity);
+    for (std::size_t i = start; i < end; ++i) {
+      const auto& m = roster->members[i];
+      hash_bytes(h, m.name);
+      hash_bytes(h, m.public_id);
+      h ^= static_cast<std::uint64_t>(m.map);
+      h *= 1099511628211ull;
+    }
+    roster->page_hashes[p] = h;
+  }
   cached = std::move(roster);
   return cached;
 }
@@ -2796,42 +2836,81 @@ void Sessions::leave_squad(const std::string& identity) {
   }
 }
 
-LogicalSession::PendingProjection Sessions::project_guild_tags(
-    LogicalSession& state, const store::PublishProfiles& profiles) {
-  LogicalSession::PendingProjection result;
-  auto& cache = guild_tag_cache_[state.world ? published_world(state)->id() : core::WorldInstanceId{}];
-  const auto tick = state.world ? published_world(state)->tick() : 0;
-  const auto revision = publication_guild_revision_;
-  if (cache.tick != tick || cache.revision != revision) {
-    cache = {tick, revision, {}};
+void Sessions::prepare_social_finish(std::span<Publication> batch,
+                                     const store::PublishProfiles& profiles) {
+  const auto now = std::chrono::steady_clock::now();
+  std::erase_if(squad_invites_, [now](const auto& entry) { return entry.second.expires <= now; });
+  publication_guild_revision_ = guests_.guild_revision();
+  // Pre-build every active guild roster and per-map guild tag table once on the
+  // main thread so per-session social projection can run read-only in parallel.
+  for (const auto& [identity, profile] : profiles) {
+    (void)identity;
+    if (profile.guild) {
+      (void)guild_roster(*profile.guild);
+    }
   }
+  for (const auto& [key, state] : sessions_) {
+    (void)key;
+    if (!state || !state->world) continue;
+    if (!publication_worlds_.empty() && !state->publication_snapshot) continue;
+    const auto view = published_world(*state);
+    const auto world_id = view->id();
+    auto& cache = guild_tag_cache_[world_id];
+    const auto tick = view->tick();
+    if (cache.tick != tick || cache.revision != publication_guild_revision_) {
+      cache = {tick, publication_guild_revision_, {}};
+    }
+    const auto profile = profiles.find(state->identity);
+    if (profile == profiles.end()) continue;
+    const auto tag = profile->second.guild_tag();
+    cache.tags.insert_or_assign(state->account, tag);
+    if (state->is_split()) {
+      for (const auto& part : state->split_parts) {
+        if (part.account.valid()) {
+          cache.tags.insert_or_assign(part.account, tag);
+        }
+      }
+    }
+  }
+  for (auto& item : batch) {
+    if (item.error || item.result.close || !item.session || !item.session->publishes() ||
+        !current(item.session->state_)) {
+      continue;
+    }
+    auto& state = *item.session->state_;
+    if (state.rift_close || state.pending.size() >= 32) continue;
+    if (!squads_allowed(read_world(social_world(state)))) leave_squad(state.identity);
+    match_squad(state);
+  }
+}
+
+LogicalSession::PendingProjection Sessions::project_guild_tags(
+    LogicalSession& state, const store::PublishProfiles& profiles) const {
+  LogicalSession::PendingProjection result;
+  if (state.visible_flowers.empty()) return result;
+  const auto world_id = state.world ? published_world(state)->id() : core::WorldInstanceId{};
+  const auto cache_it = guild_tag_cache_.find(world_id);
+  const auto* cached_tags = cache_it != guild_tag_cache_.end() ? &cache_it->second.tags : nullptr;
   for (const auto& [owner, handle] : state.visible_flowers) {
-    // Include absent guilds: crowded views otherwise repeat the same SQL read
-    // once per observer. Membership writes invalidate this publish-tick cache.
-    auto tag_entry = cache.tags.find(owner);
-    if (tag_entry == cache.tags.end()) {
+    std::string fallback_tag;
+    const std::string* tag_ptr = nullptr;
+    if (cached_tags) {
+      if (const auto found = cached_tags->find(owner); found != cached_tags->end()) {
+        tag_ptr = &found->second;
+      }
+    }
+    if (!tag_ptr) {
       std::string identity_key;
       if (const auto identity = known_accounts_.find(owner); identity != known_accounts_.end()) {
         identity_key = identity->second;
-      } else {
-        // Synthetic Soul Splitter sibling flowers use split_part_account(base, 1..2).
-        // Resolve them back to their owning session so every split part carries [TAG].
-        for (const auto& [session_key, other] : sessions_) {
-          (void)session_key;
-          if (other && other->is_split() && other->owns_account(owner)) {
-            identity_key = other->identity;
-            break;
-          }
-        }
       }
       if (identity_key.empty()) continue;
       const auto profile = profiles.find(identity_key);
-      std::string tag;
-      if (profile == profiles.end()) tag = guests_.guild_tag(identity_key);
-      else tag = profile->second.guild_tag();
-      tag_entry = cache.tags.emplace(owner, std::move(tag)).first;
+      if (profile == profiles.end()) fallback_tag = guests_.guild_tag(identity_key);
+      else fallback_tag = profile->second.guild_tag();
+      tag_ptr = &fallback_tag;
     }
-    const auto& tag = tag_entry->second;
+    const auto& tag = *tag_ptr;
     const auto previous = state.guild_tag_projection.find(handle);
     if (previous == state.guild_tag_projection.end() ? tag.empty() : previous->second == tag) {
       continue;
@@ -2846,12 +2925,8 @@ LogicalSession::PendingProjection Sessions::project_guild_tags(
 }
 
 LogicalSession::PendingProjection Sessions::project_social(
-    LogicalSession& state, const store::PublishProfiles& profiles) {
-  std::erase_if(squad_invites_, [](const auto& entry) {
-    return entry.second.expires <= std::chrono::steady_clock::now();
-  });
-  if (!squads_allowed(read_world(social_world(state)))) leave_squad(state.identity);
-  match_squad(state);
+    LogicalSession& state, const store::PublishProfiles& profiles,
+    BandwidthCounters& bandwidth) const {
   LogicalSession::PendingProjection result;
   append_admin_channels(state, result.records);
   if (!state.administrator && state.admin_channels_handle) {
@@ -2873,7 +2948,7 @@ LogicalSession::PendingProjection Sessions::project_social(
   const auto& profile = profiles.at(state.identity);
   if (const auto& guild = profile.guild) {
     if (!state.guild_handle) state.guild_handle = state.allocate_handle();
-    const auto& roster = guild_roster(*guild);
+    const auto& roster = publication_guilds_.at(guild.get());
     const auto world = state.world ? published_world(state)->id() : core::WorldInstanceId{};
     const auto total = roster->members.size();
     const auto page_count = std::max<std::size_t>(
@@ -2884,20 +2959,15 @@ LogicalSession::PendingProjection Sessions::project_social(
     const auto count =
         start < total ? std::min(total - start, wire::limits::guild_capacity) : std::size_t{};
     const bool viewer_is_leader = guild->leader == state.identity;
-    bool viewer_is_officer = false;
-    for (const auto& member : roster->members) {
-      if (member.public_id == state.public_id && member.guild_id == guild->id) {
-        viewer_is_officer = member.officer && !member.guild_leader;
-        break;
-      }
-    }
+    const bool viewer_is_officer = !viewer_is_leader && roster->is_own_officer(state.public_id);
     std::vector<std::uint32_t> flowers(count);
     std::vector<std::uint8_t> member_flags(count);
+    const bool has_guild_accounts = state.world && !state.guild_accounts.empty();
     for (std::size_t index = 0; index < count; ++index) {
       const auto& member = roster->members[start + index];
       const auto account = member.account;
-      if (state.world && std::binary_search(state.guild_accounts.begin(),
-                                            state.guild_accounts.end(), account)) {
+      if (has_guild_accounts && world.valid() && member.world == world && account.valid() &&
+          std::binary_search(state.guild_accounts.begin(), state.guild_accounts.end(), account)) {
         if (const auto* flower = published_world(state)->players().find_account(account)) {
           const auto handle = state.wire_handles.find(flower->body);
           if (handle != state.wire_handles.end()) flowers[index] = handle->second;
@@ -2937,6 +3007,10 @@ LogicalSession::PendingProjection Sessions::project_social(
               ? std::min(prev.members.size() - start, wire::limits::guild_capacity)
               : std::size_t{};
       if (prev_count != count) return false;
+      if (page < prev.page_hashes.size() && page < roster->page_hashes.size() &&
+          prev.page_hashes[page] == roster->page_hashes[page]) {
+        return true;
+      }
       for (std::size_t i = 0; i < count; ++i) {
         const auto& a = prev.members[start + i];
         const auto& b = roster->members[start + i];
@@ -2956,7 +3030,7 @@ LogicalSession::PendingProjection Sessions::project_social(
         const auto& member = roster->members[start + index];
         value->member_names[index] = member.name;
         value->member_accounts[index] = member.public_id;
-        value->member_ids[index] = social_id(member.public_id);
+        value->member_ids[index] = member.member_social_id;
         value->member_flags[index] = member_flags[index];
         value->member_maps[index] = member.map;
         value->member_flowers[index] = flowers[index];
@@ -2965,12 +3039,12 @@ LogicalSession::PendingProjection Sessions::project_social(
         auto diff =
             wire::social_guild_diff_delta(state.guild_handle, *state.projected_guild_value, *value);
         if (!diff.empty()) {
-          phases.bandwidth.guild_bytes += diff.size();
+          bandwidth.guild_bytes += diff.size();
           result.records.push_back(std::move(diff));
         }
       } else {
         auto full = wire::social_guild_delta(state.guild_handle, *value);
-        phases.bandwidth.guild_bytes += full.size();
+        bandwidth.guild_bytes += full.size();
         state.social_projection[22] = {1};
         result.records.push_back(std::move(full));
       }
@@ -3048,15 +3122,9 @@ LogicalSession::PendingProjection Sessions::project_social(
         if (parts.empty()) {
           emit_slot(0, nullptr, false);
         } else if (extra_slots > 0 && parts.size() > 1) {
-          // Use spare native SQUAD[4] slots so teammates see all of a split
-          // player's flowers in the squad HUD, pink squad nameplates, and minimap
-          // without ever crowding out another human squadmate.
           const std::size_t emit_count = std::min(parts.size(), 1 + extra_slots);
           extra_slots -= (emit_count - 1);
           if (emit_count < parts.size()) {
-            // When truncated (e.g., 3-part Q splitter in a 4-player squad gets 2 slots),
-            // prioritize living parts and the actively controlled part, then preserve
-            // stable part_idx order in the HUD.
             const auto active_part = player->active_split_part;
             std::stable_sort(parts.begin(), parts.end(), [&](const auto& a, const auto& b) {
               const bool a_alive = a.second->phase == sim::PlayerPhase::alive;
@@ -3076,7 +3144,6 @@ LogicalSession::PendingProjection Sessions::project_social(
             emit_slot(part_idx, rec, rec->phase == sim::PlayerPhase::alive);
           }
         } else {
-          // All 4 native slots are occupied by distinct teammates: prefer active/alive part.
           const auto* flower = view->players().find_account(player->active_account());
           bool any_alive = flower && flower->phase == sim::PlayerPhase::alive;
           if (!any_alive) {
@@ -3098,8 +3165,17 @@ LogicalSession::PendingProjection Sessions::project_social(
         emit_slot(0, flower, flower && flower->phase == sim::PlayerPhase::alive);
       }
     }
-    changed(23, wire::social_squad_delta(state.squad_handle, value));
-  } else remove(23, state.squad_handle);
+    if (!state.social_projection.contains(23) || !state.projected_squad_value ||
+        *state.projected_squad_value != value) {
+      auto encoded = wire::social_squad_delta(state.squad_handle, value);
+      state.social_projection[23] = {1};
+      state.projected_squad_value = std::make_shared<wire::SocialSquadProjection>(std::move(value));
+      result.records.push_back(std::move(encoded));
+    }
+  } else {
+    remove(23, state.squad_handle);
+    state.projected_squad_value.reset();
+  }
   std::optional<std::string> inviter;
   if (const auto invite = squad_invites_.find(state.identity); invite != squad_invites_.end()) {
     if (auto player = present(invite->second.inviter)) inviter = display_name(*player);

@@ -450,9 +450,11 @@ struct GuildMember {
   std::string guild_tag;
   bool sub_guild{};
   bool guild_leader{};
+  std::string public_id;
 };
 struct Guild {
   std::string id, name, tag, motd, leader;
+  std::string leader_public_id;
   std::vector<GuildMember> members;
   std::string parent_guild_id;
   std::string parent_guild_name;
@@ -948,6 +950,8 @@ class Guests {
   mutable std::map<std::string, Bonus> recent_bonuses_;
   std::atomic<std::uint32_t> squad_level_limit_{limits::default_squad_level_limit};
   std::uint64_t guild_revision_{};
+  mutable std::uint64_t guild_cache_revision_{~std::uint64_t{0}};
+  mutable std::map<std::string, std::shared_ptr<const Guild>> guild_cache_;
   std::shared_ptr<OperationCache> operations_;
   bool ensure_starter_locked(const std::string& token);
   NameResult set_name_locked(const std::string& token, const std::string& value);

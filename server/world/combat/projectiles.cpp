@@ -422,8 +422,7 @@ bool WorldInstance::spawn_lightning(core::EntityId source, core::AccountId owner
       const auto* first = store_.find(first_target);
       const auto* target = profile(first_target);
       if (first && first->alive && target && target->health > 0 &&
-          !(target->kind == EntityKind::mob &&
-            behavior(target->mob).mechanic("immuneMobEffects", 0) != 0) &&
+          !(target->kind == EntityKind::mob && behavior(target->mob).immune_to_mob_effects()) &&
           interactions.can_target(origin_side, *target, Attack::direct)) {
         best = first_target;
       }
@@ -458,8 +457,7 @@ bool WorldInstance::spawn_lightning(core::EntityId source, core::AccountId owner
         }
       }
       if (!interactions.can_target(origin_side, *target, Attack::chain) || target->health <= 0 ||
-          (target->kind == EntityKind::mob &&
-           behavior(target->mob).mechanic("immuneMobEffects", 0) != 0)) {
+          (target->kind == EntityKind::mob && behavior(target->mob).immune_to_mob_effects())) {
         return;
       }
       const double padding = battery || lightning || jellyfish ? origin_radius + target->radius : 0;
@@ -629,54 +627,99 @@ void WorldInstance::refresh_web_slow(const TickTasks& tasks) {
       }
     }
   }
-  std::vector<std::size_t> candidates;
-  for (const auto& [entity, source] : blocks | std::views::transform(&BeforeMovement::webs) |
-                                          std::views::join) {
+  std::vector<std::pair<core::EntityId, const EntityProfile*>> all_webs;
+  all_webs.reserve(web_count);
+  for (const auto& block : blocks) {
+    all_webs.insert(all_webs.end(), block.webs.begin(), block.webs.end());
+  }
+  struct WebSlowUpdate {
+    EntityProfile* target;
+    double factor;
+    Rarity rarity;
+    bool electric;
+  };
+  struct WebSlowBlock {
+    std::vector<std::size_t> candidates;
+    std::vector<WebSlowUpdate> updates;
+  };
+  const auto process_web = [&](const std::pair<core::EntityId, const EntityProfile*>& item,
+                               WebSlowBlock& out) {
     // Lifetime expiry is settled after movement in update_ground_petals. The
     // recording's expiry frame still contains the final slowed interval;
     // its next movement frame accelerates without a residual Web timer.
+    const auto [entity, source] = item;
     const auto& web = *source;
     const auto* body = store_.find(entity);
     if (!body || !body->alive) {
-      continue;
+      return;
     }
     const double radius = std::max(web.effect_radius, web.radius);
     const auto area = core::aabb_around(body->position, radius);
-    if (dense && (!wild_only || web.hostile)) {
-      snapshot_grid_.query(area, candidates);
-    } else {
-      live_index().query_if(area, candidates, [&](std::size_t slot) {
-        const auto* entry = profiles_.find_slot(slot);
-        return entry && InteractionRules::in_contact_index(entry->second, true);
-      });
-    }
-    for (const auto slot : candidates) {
+    const bool electric = web.petal == Petal::electric_web;
+    const auto attack_source = AttackSource::effect(web);
+    const auto check_slot = [&](std::size_t slot) {
       const auto* other = store_.find_slot(slot);
       if (!other || !other->alive) {
-        continue;
+        return;
       }
       auto* part = profile(other->id);
-      if (!part || part->health <= 0 ||
-          (other->position - body->position).length() > radius + part->radius) {
-        continue;
+      if (!part || part->health <= 0) {
+        return;
+      }
+      const double sum = radius + part->radius;
+      if ((other->position - body->position).squared_length() > sum * sum) {
+        return;
       }
       auto* target = &health_owner(*part);
-      if (!interactions.can_target(AttackSource::effect(web), *target, Attack::ground)) {
-        continue;
+      if (!interactions.can_target(attack_source, *target, Attack::ground)) {
+        return;
       }
       if (target->kind == EntityKind::mob) {
         const auto& rules = behavior(target->mob);
-        if (rules.mechanic("immuneMobEffects", 0) != 0 ||
-            rules.defends(MobDefenseKind::immune_web)) {
-          continue;
+        if (rules.immune_to_mob_effects() || rules.immune_to_web()) {
+          return;
         }
       }
-      const bool electric = web.petal == Petal::electric_web;
       const double factor = web_slow_factor(web.rarity, target->rarity, electric, web.hostile);
-      if (factor < target->status.web_slow_factor) {
-        target->status.web_slow_factor = factor;
-        target->status.web_slow_rarity = web.rarity;
-        target->status.web_slow_electric = electric;
+      out.updates.push_back({target, factor, web.rarity, electric});
+    };
+    if (dense && (!wild_only || web.hostile)) {
+      snapshot_grid_.for_each(area, [&](std::uint32_t slot) { check_slot(slot); });
+    } else {
+      live_index().query_if(area, out.candidates, [&](std::size_t slot) {
+        const auto* entry = profiles_.find_slot(slot);
+        return entry && InteractionRules::in_contact_index(entry->second, true);
+      });
+      for (const auto slot : out.candidates) {
+        check_slot(slot);
+      }
+    }
+  };
+  if (all_webs.size() >= 16) {
+    if (!(dense && !wild_only)) (void)live_index();
+    auto slow_blocks = tasks.collect<WebSlowBlock>(
+        all_webs.size(), 16, [&](std::size_t idx, WebSlowBlock& block) {
+          process_web(all_webs[idx], block);
+        });
+    for (const auto& block : slow_blocks) {
+      for (const auto& upd : block.updates) {
+        if (upd.factor < upd.target->status.web_slow_factor) {
+          upd.target->status.web_slow_factor = upd.factor;
+          upd.target->status.web_slow_rarity = upd.rarity;
+          upd.target->status.web_slow_electric = upd.electric;
+        }
+      }
+    }
+  } else if (!all_webs.empty()) {
+    WebSlowBlock serial;
+    for (const auto& item : all_webs) {
+      process_web(item, serial);
+    }
+    for (const auto& upd : serial.updates) {
+      if (upd.factor < upd.target->status.web_slow_factor) {
+        upd.target->status.web_slow_factor = upd.factor;
+        upd.target->status.web_slow_rarity = upd.rarity;
+        upd.target->status.web_slow_electric = upd.electric;
       }
     }
   }
@@ -717,7 +760,11 @@ void WorldInstance::update_ground_petals(double dt, const TickTasks& tasks) {
   };
   std::vector<Source> sources;
   std::vector<core::EntityId> expired;
-  std::map<std::tuple<core::EntityId, core::LifeId, core::EntityId>, DamageEvent> electric_damage;
+  struct ElectricHit {
+    std::tuple<core::EntityId, core::LifeId, core::EntityId> key;
+    DamageEvent event;
+  };
+  std::vector<ElectricHit> electric_hits;
   for (const auto entity : active_ground_petals_) {
     const auto* found = profile(entity);
     if (!found || found->kind != EntityKind::petal || found->orbit) {
@@ -764,11 +811,8 @@ void WorldInstance::update_ground_petals(double dt, const TickTasks& tasks) {
         return;
       }
       if (target->kind == EntityKind::mob) {
-        if (behavior(target->mob).mechanic("immuneMobEffects", 0) != 0) {
-          return;
-        }
-        auto* found = mob_brains_.find(other.id);
-        if (found && found->behavior && found->behavior->defends(MobDefenseKind::immune_web)) {
+        const auto& rules = behavior(target->mob);
+        if (rules.immune_to_mob_effects() || rules.immune_to_web()) {
           return;
         }
       }
@@ -815,16 +859,29 @@ void WorldInstance::update_ground_petals(double dt, const TickTasks& tasks) {
           apply_damage(event);
           continue;
         }
-        const auto key = std::tuple{event.target, value.owner_life,
-                                    value.owner_life.valid() ? core::EntityId{} : event.attacker};
-        auto [entry, inserted] = electric_damage.try_emplace(key, event);
-        if (!inserted && event.amount < entry->second.amount) entry->second = event;
+        electric_hits.push_back(
+            {std::tuple{event.target, value.owner_life,
+                        value.owner_life.valid() ? core::EntityId{} : event.attacker},
+             event});
       }
     }
   }
-  for (const auto& [key, event] : electric_damage) {
-    (void)key;
-    apply_damage(event);
+  if (!electric_hits.empty()) {
+    std::stable_sort(electric_hits.begin(), electric_hits.end(),
+                     [](const ElectricHit& a, const ElectricHit& b) { return a.key < b.key; });
+    std::size_t i = 0;
+    while (i < electric_hits.size()) {
+      std::size_t best = i;
+      std::size_t j = i + 1;
+      while (j < electric_hits.size() && electric_hits[j].key == electric_hits[i].key) {
+        if (electric_hits[j].event.amount < electric_hits[best].event.amount) {
+          best = j;
+        }
+        ++j;
+      }
+      apply_damage(electric_hits[best].event);
+      i = j;
+    }
   }
   for (const auto entity : expired) {
     erase_entity(entity);

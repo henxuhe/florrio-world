@@ -330,6 +330,9 @@ MobBehavior parse_mob_behavior(const core::JsonValue& object) {
         throw core::JsonError("Unknown mob defense: " + name);
       }
       behavior.defenses.push_back(found->second);
+      if (found->second == MobDefenseKind::immune_web) {
+        behavior.immune_web_cached = true;
+      }
     }
   }
   if (const auto* mechanics = object.find("mechanics");
@@ -343,6 +346,9 @@ MobBehavior parse_mob_behavior(const core::JsonValue& object) {
         throw core::JsonError("Mob mechanic must be a finite number: " + key);
       }
       behavior.mechanics.set(key, value.as_number());
+      if (key == "immuneMobEffects" && value.as_number() != 0) {
+        behavior.immune_mob_effects_cached = true;
+      }
     }
   }
   if (const auto* carry = object.find("carry"); carry != nullptr && !carry->is_null()) {
