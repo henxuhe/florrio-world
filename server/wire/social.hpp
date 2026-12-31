@@ -87,6 +87,28 @@ inline void flags(SparseEntity& entity, std::uint32_t field, const Values& value
     indexed(writer, values, [](Writer& out, std::uint8_t value) { out.u8(value); });
   });
 }
+template <class Values, class WriteValue>
+inline void indexed_diff(SparseEntity& entity, std::uint32_t field, const Values& previous,
+                         const Values& current, WriteValue write) {
+  bool any{};
+  for (std::size_t i = 0; i < current.size(); ++i) {
+    if (previous[i] != current[i]) {
+      any = true;
+      break;
+    }
+  }
+  if (!any) return;
+  entity.field(field, [&](Writer& writer) {
+    std::uint32_t last{};
+    for (std::uint32_t i = 0; i < current.size(); ++i) {
+      if (previous[i] == current[i]) continue;
+      writer.varuint((i + 1 - last) ^ protocol::tags::xor_mask);
+      write(writer, current[i]);
+      last = i + 1;
+    }
+    writer.varuint(protocol::tags::end);
+  });
+}
 }  // namespace social_detail
 
 // Dedicated private entities can be removed on leave, which also removes their
@@ -131,6 +153,56 @@ inline std::vector<std::uint8_t> social_guild_delta(
   entity.field(protocol::entity_field::guild_leader, [&](Writer& writer) { social_detail::string(writer, value.leader); });
   social_detail::strings(entity, protocol::entity_field::guild_member_accounts, value.member_accounts);
   return entity.finish();
+}
+
+inline std::vector<std::uint8_t> social_guild_diff_delta(
+    std::uint32_t handle, const SocialGuildProjection& previous,
+    const SocialGuildProjection& value) {
+  SparseEntity entity(handle);
+  social_detail::indexed_diff(
+      entity, protocol::entity_field::guild_member_names, previous.member_names, value.member_names,
+      [](Writer& out, const std::string& item) { social_detail::string(out, item); });
+  social_detail::indexed_diff(
+      entity, protocol::entity_field::guild_member_ids, previous.member_ids, value.member_ids,
+      [](Writer& out, std::uint32_t item) { out.u32(item); });
+  social_detail::indexed_diff(
+      entity, protocol::entity_field::guild_member_flags, previous.member_flags, value.member_flags,
+      [](Writer& out, std::uint8_t item) { out.u8(item); });
+  if (previous.name != value.name) {
+    entity.field(protocol::entity_field::guild_name, [&](Writer& writer) {
+      social_detail::string(writer, value.name, limits::maximum_display_name_bytes);
+    });
+  }
+  if (previous.motd != value.motd) {
+    entity.field(protocol::entity_field::guild_motd, [&](Writer& writer) {
+      social_detail::string(writer, value.motd, limits::maximum_guild_motd_bytes);
+    });
+  }
+  if (previous.tag != value.tag) {
+    entity.field(protocol::entity_field::guild_tag, [&](Writer& writer) {
+      social_detail::string(writer, value.tag, limits::maximum_guild_tag_bytes);
+    });
+  }
+  social_detail::indexed_diff(
+      entity, protocol::entity_field::guild_member_maps, previous.member_maps, value.member_maps,
+      [](Writer& out, std::uint16_t map) {
+        if (map >= limits::maximum_guild_map_index) {
+          throw std::runtime_error("Invalid guild member map");
+        }
+        out.varuint(map);
+      });
+  social_detail::indexed_diff(
+      entity, protocol::entity_field::guild_member_flowers, previous.member_flowers,
+      value.member_flowers, [](Writer& out, std::uint32_t item) { out.u32(item); });
+  if (previous.leader != value.leader) {
+    entity.field(protocol::entity_field::guild_leader,
+                 [&](Writer& writer) { social_detail::string(writer, value.leader); });
+  }
+  social_detail::indexed_diff(
+      entity, protocol::entity_field::guild_member_accounts, previous.member_accounts,
+      value.member_accounts,
+      [](Writer& out, const std::string& item) { social_detail::string(out, item); });
+  return entity.empty() ? std::vector<std::uint8_t>{} : entity.finish();
 }
 
 inline std::vector<std::uint8_t> social_invites_delta(

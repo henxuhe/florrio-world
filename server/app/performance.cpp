@@ -86,4 +86,53 @@ LoopTimingSummary LoopTimings::summarize(std::chrono::nanoseconds interval,
           delays_.summarize(interval, now), slowest};
 }
 
+void BandwidthWindow::record(const BandwidthCounters& sample, Clock::time_point now) {
+  while (!entries_.empty() &&
+         (entries_.front().at <= now - window || entries_.size() >= sample_limit)) {
+    entries_.pop_front();
+  }
+  entries_.push_back({now, sample});
+}
+
+BandwidthSummary BandwidthWindow::summarize(std::size_t connections, std::size_t playing_sessions,
+                                            Clock::time_point now) const {
+  BandwidthSummary result;
+  result.connections = connections;
+  result.playing_sessions = playing_sessions;
+  BandwidthCounters sum;
+  Clock::time_point earliest = now;
+  bool any{};
+  for (const auto& entry : entries_) {
+    if (entry.at <= now - window || entry.at > now) continue;
+    if (!any || entry.at < earliest) earliest = entry.at;
+    any = true;
+    sum += entry.counters;
+  }
+  if (!any) return result;
+  const double observed_sec = std::chrono::duration<double>(now - earliest).count();
+  const double span_sec = std::max(1.0, std::min(10.0, observed_sec));
+  result.window_seconds = span_sec;
+  const auto to_mbps = [span_sec](std::uint64_t bytes) {
+    return static_cast<double>(bytes) * 8.0 / (span_sec * 1e6);
+  };
+  result.total_mbps = to_mbps(sum.total_bytes);
+  result.world_delta_mbps = to_mbps(sum.world_delta_bytes);
+  result.world_baseline_mbps = to_mbps(sum.world_baseline_bytes);
+  result.profile_mbps = to_mbps(sum.profile_bytes);
+  result.guild_mbps = to_mbps(sum.guild_bytes);
+  result.social_other_mbps = to_mbps(sum.social_other_bytes);
+  result.combat_cmd_mbps = to_mbps(sum.combat_cmd_bytes);
+  result.resume_mbps = to_mbps(sum.resume_bytes);
+  const std::uint64_t categorized = sum.world_delta_bytes + sum.world_baseline_bytes +
+                                    sum.profile_bytes + sum.guild_bytes + sum.social_other_bytes +
+                                    sum.resume_bytes;
+  result.other_mbps =
+      sum.total_bytes > categorized ? to_mbps(sum.total_bytes - categorized) : 0.0;
+  result.frames_per_sec = static_cast<double>(sum.total_frames) / span_sec;
+  result.avg_frame_bytes =
+      sum.total_frames ? static_cast<double>(sum.total_bytes) / static_cast<double>(sum.total_frames)
+                       : 0.0;
+  return result;
+}
+
 }  // namespace florr::app

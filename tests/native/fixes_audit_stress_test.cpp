@@ -4,6 +4,7 @@
 #include "app/world_router.hpp"
 #include "core/activity_log.hpp"
 #include "core/json.hpp"
+#include "sparse_reader.hpp"
 #include "core/level_stats.hpp"
 #include "store/guests.hpp"
 #include "wire/codec.hpp"
@@ -1231,48 +1232,41 @@ void test_guild_sort_kick_bits_squad_policy_and_alliance_notices(
     std::string name;
     std::uint8_t flags{};
   };
-  const auto decode_guild_projection = [](MiniClient& client) {
-    std::vector<GuildRow> rows;
-    const auto parse_frame = [&](const app::Bytes& decoded) {
-      if (decoded.empty() || decoded[0] != transport::world_snapshot) return;
-      wire::Reader r(decoded);
-      (void)r.u8();
-      (void)r.varuint();
-      (void)r.varuint();
-      (void)r.varuint();
-      const auto payload = r.take(r.varuint());
-      // Locate social_guild_delta: field 72 (guild_member_names) starts with
-      // varuint(72 ^ xor_mask) followed by varuint(1 ^ xor_mask) + "LeaderA\0".
-      const auto prefix = wire::Writer{}
-                              .varuint(wire::protocol::entity_field::guild_member_names ^
-                                       wire::protocol::tags::xor_mask)
-                              .varuint(1 ^ wire::protocol::tags::xor_mask)
-                              .cstring("LeaderA")
-                              .bytes;
-      const auto it = std::search(payload.begin(), payload.end(), prefix.begin(), prefix.end());
-      if (it == payload.end()) return;
-      wire::Reader gr(payload.subspan(static_cast<std::size_t>(it - payload.begin())));
-      // Field 72: guild_member_names (100 indexed strings)
-      (void)gr.varuint();
-      std::vector<std::string> names;
-      while (gr.varuint() != wire::protocol::tags::end) names.push_back(gr.cstring());
-      // Field 73 (delta 1): guild_member_ids (100 indexed u32)
-      require((gr.varuint() ^ wire::protocol::tags::xor_mask) == 1, "expected guild_member_ids");
-      while (gr.varuint() != wire::protocol::tags::end) (void)gr.u32();
-      // Field 74 (delta 1): guild_name (cstring)
-      require((gr.varuint() ^ wire::protocol::tags::xor_mask) == 1, "expected guild_name");
-      (void)gr.cstring();
-      // Field 75 (delta 1): guild_member_flags (100 indexed u8)
-      require((gr.varuint() ^ wire::protocol::tags::xor_mask) == 1, "expected guild_member_flags");
-      std::vector<std::uint8_t> flags;
-      while (gr.varuint() != wire::protocol::tags::end) flags.push_back(gr.u8());
-      rows.clear();
-      for (std::size_t i = 0; i < names.size() && i < flags.size(); ++i) {
-        if (!names[i].empty()) rows.push_back({names[i], flags[i]});
-      }
-    };
+  std::map<MiniClient*, std::array<GuildRow, wire::limits::guild_capacity>> guild_client_state;
+  const auto decode_guild_projection = [&](MiniClient& client) {
+    auto& slots = guild_client_state[&client];
     const auto res = client.session.tick();
-    for (const auto& frame : res.frames) parse_frame(client.codec.decode_server(frame));
+    namespace ef = wire::protocol::entity_field;
+    namespace tags = wire::protocol::tags;
+    for (const auto& frame : res.frames) {
+      const auto decoded = client.codec.decode_server(frame);
+      for (const auto& rec : florr::test::parse_snapshot_sparse_records(decoded)) {
+        if (const auto it = rec.fields.find(ef::guild_member_names); it != rec.fields.end()) {
+          wire::Reader gr(it->second);
+          std::uint32_t slot{};
+          for (;;) {
+            const auto enc = gr.varuint();
+            if (enc == tags::end) break;
+            slot += enc ^ tags::xor_mask;
+            if (slot >= 1 && slot <= slots.size()) slots[slot - 1].name = gr.cstring();
+          }
+        }
+        if (const auto it = rec.fields.find(ef::guild_member_flags); it != rec.fields.end()) {
+          wire::Reader gr(it->second);
+          std::uint32_t slot{};
+          for (;;) {
+            const auto enc = gr.varuint();
+            if (enc == tags::end) break;
+            slot += enc ^ tags::xor_mask;
+            if (slot >= 1 && slot <= slots.size()) slots[slot - 1].flags = gr.u8();
+          }
+        }
+      }
+    }
+    std::vector<GuildRow> rows;
+    for (const auto& slot : slots) {
+      if (!slot.name.empty()) rows.push_back(slot);
+    }
     return rows;
   };
 

@@ -135,6 +135,8 @@ struct Host {
   florr::app::TimingWindow snapshot_release_timings;
   florr::app::TimingWindow boundary_wait_timings;
   florr::app::TimingWindow social_finish_timings, boundary_drain_timings;
+  florr::app::BandwidthWindow bandwidth_window;
+  std::uint64_t pending_delivered_bytes{}, pending_delivered_frames{};
   std::deque<florr::app::OverBudgetSpike> recent_spikes;
   double last_drain_ms{}, last_max_boundary_wait_ms{};
   std::size_t last_drain_actions{};
@@ -183,6 +185,7 @@ struct Host {
         world_timer(io), cpu_timer(io), lifecycle_timer(io), startup(startup),
         intervals(startup.intervals), origin(std::move(origin)) {
     pipeline_enabled = pipeline;
+    sessions.set_passive_profile_interval(std::chrono::milliseconds(1000));
     if (!startup.rift && !database.empty() && database != ":memory:") {
       florr::core::ActivityLog::Config log_cfg;
       log_cfg.directory = database.parent_path() / "activity-logs";
@@ -412,6 +415,11 @@ struct Host {
     snapshot_release_timings.record(sessions.phases.snapshot_release, publish_end);
     social_finish_timings.record(sessions.phases.social_finish, publish_end);
     control_timings.record(sessions.phases.publish_control, publish_end);
+    auto bw = sessions.phases.bandwidth;
+    bw.total_bytes = std::exchange(pending_delivered_bytes, 0);
+    bw.total_frames = std::exchange(pending_delivered_frames, 0);
+    sessions.phases.bandwidth = {};
+    bandwidth_window.record(bw, publish_end);
     last_publish_ms = std::chrono::duration<double, std::milli>(publish_end - publish_start).count();
     last_control_ms = std::chrono::duration<double, std::milli>(sessions.phases.publish_control).count();
     last_freeze_ms = std::chrono::duration<double, std::milli>(sessions.phases.freeze).count();
@@ -1194,15 +1202,19 @@ void Connection::dispatch_request(std::chrono::steady_clock::time_point retry_un
             phases.snapshot_entities = host.sessions.snapshot_storage.entities;
             phases.snapshot_bytes = host.sessions.snapshot_storage.bytes;
             phases.boundary_queue_peak = host.boundary_queue_peak;
+            std::size_t playing_sessions = 0;
             for (const auto& [route, instance] : host.router.worlds()) {
               if (!instance) continue;
               if (route.starts_with("mound-")) ++phases.active_mounds;
               const auto& bd = instance->last_step_breakdown();
+              playing_sessions += bd.players;
               phases.map_diagnostics.push_back(
                   {route, bd.inputs_ms, bd.petals_ms, bd.mobs_ms, bd.projectiles_ms,
                    bd.contacts_ms, bd.drops_ms, bd.spawning_ms, bd.total_ms, bd.players,
                    bd.wild_mobs, bd.drops, bd.projectiles, bd.entities});
             }
+            phases.bandwidth =
+                host.bandwidth_window.summarize(host.connections.size(), playing_sessions, now);
             phases.recent_spikes.assign(host.recent_spikes.rbegin(), host.recent_spikes.rend());
             return florr::app::performance_record(
                 {host.router.simulation_threads(), host.router.worker_threads(),
@@ -1397,6 +1409,8 @@ void Connection::deliver(florr::app::Result result) {
     total += frame.size();
   }
   for (auto& frame : result.frames) {
+    host.pending_delivered_bytes += frame.size();
+    ++host.pending_delivered_frames;
     outgoing.push_back(std::move(frame));
   }
   queued_bytes = total;

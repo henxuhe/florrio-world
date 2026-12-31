@@ -86,7 +86,6 @@ inline void skip_sparse_field(std::uint32_t field, wire::Reader& reader) {
     case ef::scoreboard_count:
     case 67U:  // rift_timer_duration
     case ef::scoreboard_alive:
-    case ef::guild_leader:
     case ef::projectile_type:
       (void)reader.varuint();
       break;
@@ -94,6 +93,7 @@ inline void skip_sparse_field(std::uint32_t field, wire::Reader& reader) {
     case ef::name_metadata:
     case ef::guild_name:
     case ef::guild_motd:
+    case ef::guild_leader:
     case ef::guild_tag:
       (void)reader.cstring();
       break;

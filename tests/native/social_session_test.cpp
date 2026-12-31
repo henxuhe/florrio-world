@@ -1930,54 +1930,99 @@ void squad_return_capacity_and_maps(const std::filesystem::path& path) {
   }
 }
 
-std::optional<wire::SocialGuildProjection> guild_update(const std::vector<Bytes>& frames) {
+std::optional<wire::SocialGuildProjection> guild_update(
+    const std::vector<Bytes>& frames,
+    const std::optional<wire::SocialGuildProjection>& base = std::nullopt,
+    std::size_t* record_bytes = nullptr) {
   std::optional<wire::SocialGuildProjection> result;
+  namespace ef = wire::protocol::entity_field;
+  namespace tags = wire::protocol::tags;
   for (const auto& frame : frames) {
     wire::Reader reader(frame);
     if (reader.u8() != transport::world_snapshot) continue;
     (void)reader.varuint();
     (void)reader.varuint();
     (void)reader.varuint();
-    wire::Reader projection(reader.take(reader.varuint()));
+    const auto block = reader.take(reader.varuint());
+    wire::Reader projection(block);
     const auto deleted = projection.varuint();
     (void)projection.take(transport::snapshot_deletion_prefix_bytes + deleted * 4 +
                           transport::snapshot_entity_prefix_bytes);
+    const auto start_remaining = projection.remaining();
     const auto entity = projection.u32();
     if (!entity || projection.u8() != wire::protocol::entity_header::xor_mask ||
-        projection.varuint() != wire::protocol::tags::end ||
-        (projection.varuint() ^ wire::protocol::tags::xor_mask) !=
-            wire::protocol::entity_field::guild_member_names) continue;
-    wire::SocialGuildProjection value;
-    const auto indexed = [&](auto& values, auto read) {
-      for (auto& item : values) {
-        require((projection.varuint() ^ wire::protocol::tags::xor_mask) == 1,
-                "Guild projection skipped an indexed member");
-        item = read();
+        projection.varuint() != tags::end) {
+      continue;
+    }
+    wire::SocialGuildProjection value = result ? *result : base.value_or(wire::SocialGuildProjection{});
+    const auto indexed_sparse = [&](auto& values, auto read) {
+      std::uint32_t slot{};
+      for (;;) {
+        const auto encoded = projection.varuint();
+        if (encoded == tags::end) break;
+        slot += encoded ^ tags::xor_mask;
+        require(slot >= 1 && slot <= values.size(),
+                "Guild projection exceeded its native member capacity");
+        values[slot - 1] = read();
       }
-      require(projection.varuint() == wire::protocol::tags::end,
-              "Guild projection exceeded its native member capacity");
     };
-    indexed(value.member_names, [&] { return projection.cstring(); });
-    require((projection.varuint() ^ wire::protocol::tags::xor_mask) == 1, "Guild IDs out of order");
-    indexed(value.member_ids, [&] { return projection.u32(); });
-    require((projection.varuint() ^ wire::protocol::tags::xor_mask) == 1, "Guild name out of order");
-    value.name = projection.cstring();
-    require((projection.varuint() ^ wire::protocol::tags::xor_mask) == 1, "Guild flags out of order");
-    indexed(value.member_flags, [&] { return projection.u8(); });
-    require((projection.varuint() ^ wire::protocol::tags::xor_mask) == 1, "Guild MOTD out of order");
-    value.motd = projection.cstring();
-    require((projection.varuint() ^ wire::protocol::tags::xor_mask) == 1, "Guild maps out of order");
-    indexed(value.member_maps, [&] { return static_cast<std::uint16_t>(projection.varuint()); });
-    require((projection.varuint() ^ wire::protocol::tags::xor_mask) == 1, "Guild leader out of order");
-    value.leader = projection.cstring();
-    require((projection.varuint() ^ wire::protocol::tags::xor_mask) == 1, "Guild flowers out of order");
-    indexed(value.member_flowers, [&] { return projection.u32(); });
-    require((projection.varuint() ^ wire::protocol::tags::xor_mask) == 1, "Guild tag out of order");
-    value.tag = projection.cstring();
-    require((projection.varuint() ^ wire::protocol::tags::xor_mask) == 1, "Guild accounts out of order");
-    indexed(value.member_accounts, [&] { return projection.cstring(); });
-    require(projection.varuint() == wire::protocol::tags::end,
-            "Guild projection contained an unexpected field");
+    std::uint32_t field{};
+    bool saw_guild_field = false;
+    bool valid_guild_record = true;
+    for (;;) {
+      const auto encoded = projection.varuint();
+      if (encoded == tags::end) break;
+      field += encoded ^ tags::xor_mask;
+      switch (field) {
+        case ef::guild_member_names:
+          saw_guild_field = true;
+          indexed_sparse(value.member_names, [&] { return projection.cstring(); });
+          break;
+        case ef::guild_member_ids:
+          saw_guild_field = true;
+          indexed_sparse(value.member_ids, [&] { return projection.u32(); });
+          break;
+        case ef::guild_name:
+          saw_guild_field = true;
+          value.name = projection.cstring();
+          break;
+        case ef::guild_member_flags:
+          saw_guild_field = true;
+          indexed_sparse(value.member_flags, [&] { return projection.u8(); });
+          break;
+        case ef::guild_motd:
+          saw_guild_field = true;
+          value.motd = projection.cstring();
+          break;
+        case ef::guild_member_maps:
+          saw_guild_field = true;
+          indexed_sparse(value.member_maps,
+                         [&] { return static_cast<std::uint16_t>(projection.varuint()); });
+          break;
+        case ef::guild_leader:
+          saw_guild_field = true;
+          value.leader = projection.cstring();
+          break;
+        case ef::guild_member_flowers:
+          saw_guild_field = true;
+          indexed_sparse(value.member_flowers, [&] { return projection.u32(); });
+          break;
+        case ef::guild_tag:
+          saw_guild_field = true;
+          value.tag = projection.cstring();
+          break;
+        case ef::guild_member_accounts:
+          saw_guild_field = true;
+          indexed_sparse(value.member_accounts, [&] { return projection.cstring(); });
+          break;
+        default:
+          valid_guild_record = false;
+          break;
+      }
+      if (!valid_guild_record) break;
+    }
+    if (!valid_guild_record || !saw_guild_field) continue;
+    if (record_bytes) *record_bytes = start_remaining - projection.remaining();
     result = std::move(value);
   }
   return result;
@@ -2167,7 +2212,8 @@ void pending_invites_and_disconnect_presence(const std::filesystem::path& path) 
       }
       throw std::runtime_error("Missing GuildBobby in guild roster");
     };
-    const auto initial_guild = guild_update(alice->poll());
+    std::size_t initial_bytes{}, expired_bytes{};
+    const auto initial_guild = guild_update(alice->poll(), std::nullopt, &initial_bytes);
     require(initial_guild.has_value(), "Initial guild roster missing");
     const auto initial_bob = find_bob(*initial_guild);
     require((initial_guild->member_flags[initial_bob] & 4) != 0 &&
@@ -2175,12 +2221,14 @@ void pending_invites_and_disconnect_presence(const std::filesystem::path& path) 
                 initial_guild->member_flowers[initial_bob] != 0,
             "Connected guild member did not appear online on the same map");
     bob->session.disconnect();
-    require(!guild_update(alice->poll()).has_value(),
+    require(!guild_update(alice->poll(), initial_guild).has_value(),
             "Transient disconnect unexpectedly changed the guild roster to offline");
     sessions.expire_disconnected();
     world.step(0.05);
-    const auto expired_guild = guild_update(alice->poll());
+    const auto expired_guild = guild_update(alice->poll(), initial_guild, &expired_bytes);
     require(expired_guild.has_value(), "Expiring a guild member did not update the guild roster");
+    require(expired_bytes > 0 && expired_bytes < 64 && expired_bytes * 10 < initial_bytes,
+            "Incremental guild presence update must emit compact sparse diff bytes");
     const auto expired_bob = find_bob(*expired_guild);
     require((expired_guild->member_flags[expired_bob] & 4) == 0 &&
                 (expired_guild->member_flags[expired_bob] & 32) == 0 &&

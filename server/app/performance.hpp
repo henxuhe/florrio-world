@@ -39,10 +39,69 @@ class TimingWindow {
 
 // The host sums per-map AOI and encoding work after the projection barrier.
 // Overlapping worker durations can add up to more than publish wall time.
+struct BandwidthCounters {
+  std::uint64_t total_bytes{};
+  std::uint64_t total_frames{};
+  std::uint64_t world_delta_bytes{};
+  std::uint64_t world_baseline_bytes{};
+  std::uint64_t profile_bytes{};
+  std::uint64_t guild_bytes{};
+  std::uint64_t social_other_bytes{};
+  std::uint64_t combat_cmd_bytes{};
+  std::uint64_t resume_bytes{};
+  void operator+=(const BandwidthCounters& other) noexcept {
+    total_bytes += other.total_bytes;
+    total_frames += other.total_frames;
+    world_delta_bytes += other.world_delta_bytes;
+    world_baseline_bytes += other.world_baseline_bytes;
+    profile_bytes += other.profile_bytes;
+    guild_bytes += other.guild_bytes;
+    social_other_bytes += other.social_other_bytes;
+    combat_cmd_bytes += other.combat_cmd_bytes;
+    resume_bytes += other.resume_bytes;
+  }
+};
+
+struct BandwidthSummary {
+  double window_seconds{};
+  double total_mbps{};
+  double world_delta_mbps{};
+  double world_baseline_mbps{};
+  double profile_mbps{};
+  double guild_mbps{};
+  double social_other_mbps{};
+  double combat_cmd_mbps{};
+  double resume_mbps{};
+  double other_mbps{};
+  double frames_per_sec{};
+  double avg_frame_bytes{};
+  std::size_t connections{};
+  std::size_t playing_sessions{};
+};
+
+class BandwidthWindow {
+ public:
+  using Clock = TimingWindow::Clock;
+  static constexpr auto window = std::chrono::seconds(10);
+  static constexpr std::size_t sample_limit = 8'192;
+
+  void record(const BandwidthCounters& sample, Clock::time_point now = Clock::now());
+  [[nodiscard]] BandwidthSummary summarize(std::size_t connections, std::size_t playing_sessions,
+                                           Clock::time_point now = Clock::now()) const;
+
+ private:
+  struct Entry {
+    Clock::time_point at;
+    BandwidthCounters counters;
+  };
+  std::deque<Entry> entries_;
+};
+
 struct PhaseDurations {
   using Duration = TimingWindow::Clock::duration;
   Duration database{}, aoi{}, encoding{}, profile_read{}, world_projection{}, publish_control{}, freeze{},
       snapshot_release{}, social_finish{};
+  BandwidthCounters bandwidth;
 };
 
 struct PhaseTimer {
@@ -103,6 +162,7 @@ struct PhaseSummary {
   std::size_t active_mounds{};
   std::vector<MapDiagnostic> map_diagnostics;
   std::vector<OverBudgetSpike> recent_spikes;
+  BandwidthSummary bandwidth;
 };
 
 struct PipelineCycle {

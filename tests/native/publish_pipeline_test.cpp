@@ -740,6 +740,68 @@ void compact_wire_deltas_merge_fields_and_suppress_noise() {
     check(mob_count == 1, "Multi-field delta must merge into a single SparseEntity record");
   }
 }
+
+void passive_profile_coalescing_and_bandwidth_metrics() {
+  Fixture fixture("garden", 1);
+  fixture.sessions.set_passive_profile_interval(std::chrono::milliseconds(120));
+  fixture.publish();
+
+  const auto count_reliable_frames = [&] {
+    std::size_t n{};
+    for (const auto& f : fixture.client.decoded) {
+      if (!f.empty() && f.front() == transport::server_reliable) ++n;
+    }
+    return n;
+  };
+
+  // 1. First pickup after idle sends IMMEDIATELY (leading edge, 0ms delay).
+  check(fixture.guests.pickup(fixture.token, "lead-1", 1, 1, 1).committed, "Seed leading pickup");
+  fixture.publish();
+  check(count_reliable_frames() == 1,
+        "Leading-edge passive profile update must deliver immediately");
+
+  // 2. Rapid subsequent pickups within the 120ms window are coalesced (0 profile frames).
+  check(fixture.guests.pickup(fixture.token, "burst-2", 1, 1, 1).committed, "Seed burst pickup 2");
+  check(fixture.guests.pickup(fixture.token, "burst-3", 1, 1, 2).committed, "Seed burst pickup 3");
+  fixture.publish();
+  check(count_reliable_frames() == 0,
+        "Rapid passive profile updates inside throttle window must be coalesced");
+
+  // 3. After interval elapses, ONE coalesced profile update flushes both pickups together.
+  std::this_thread::sleep_for(std::chrono::milliseconds(140));
+  fixture.publish();
+  check(count_reliable_frames() == 1,
+        "Trailing-edge passive profile update must flush after interval");
+
+  // 4. Death bypasses throttle and flushes pending profile immediately.
+  check(fixture.guests.pickup(fixture.token, "before-death", 1, 1, 1).committed,
+        "Seed pre-death pickup");
+  const auto* player = fixture.primary.players().find_account(fixture.client.session.account());
+  check(player != nullptr, "Expected active player");
+  fixture.primary.enqueue_kill(player->life);
+  fixture.router.step(0.05);
+  fixture.publish();
+  check(count_reliable_frames() == 1,
+        "Death must bypass passive profile throttle and flush immediately");
+
+  // 5. BandwidthWindow summarizes Mbps and frame averages cleanly.
+  app::BandwidthWindow bw_win;
+  const auto t0 = app::BandwidthWindow::Clock::now();
+  app::BandwidthCounters sample;
+  sample.total_bytes = 250'000;
+  sample.total_frames = 500;
+  sample.world_delta_bytes = 200'000;
+  sample.profile_bytes = 25'000;
+  sample.guild_bytes = 5'000;
+  bw_win.record(sample, t0 - std::chrono::seconds(2));
+  bw_win.record(sample, t0);
+  const auto summary = bw_win.summarize(100, 40, t0);
+  check(summary.total_mbps > 1.9 && summary.total_mbps < 2.1 &&
+            summary.world_delta_mbps > 1.5 && summary.profile_mbps > 0.19 &&
+            summary.connections == 100 && summary.playing_sessions == 40 &&
+            summary.avg_frame_bytes == 500.0,
+        "BandwidthWindow Mbps summary mismatch");
+}
 }  // namespace
 
 int main() {
@@ -760,6 +822,7 @@ int main() {
     transfer_waits_for_the_boundary_and_fences_old_receipts();
     respawn_during_departure_keeps_destination_input_fenced();
     compact_wire_deltas_merge_fields_and_suppress_noise();
+    passive_profile_coalescing_and_bandwidth_metrics();
     std::cout << "frozen publication pipeline passed\n";
   } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

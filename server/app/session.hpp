@@ -33,6 +33,7 @@
 
 namespace florr::wire {
 struct ClientRequest;
+struct SocialGuildProjection;
 }
 
 namespace florr::app {
@@ -104,6 +105,7 @@ struct LogicalSession {
   std::uint32_t admin_channels_handle{};
   bool administrator{};
   std::shared_ptr<const GuildRoster> projected_roster;
+  std::shared_ptr<wire::SocialGuildProjection> projected_guild_value;
   std::vector<std::uint32_t> projected_guild_flowers;
   std::vector<std::uint8_t> projected_guild_flags;
   core::WorldInstanceId projected_guild_world;
@@ -258,6 +260,7 @@ struct LogicalSession {
   std::map<core::EntityId, RetiringEntity> retiring_entities;
   std::uint64_t profile_version{}, sent_profile_version{}, event_cursor{};
   bool profile_refresh_pending{};
+  std::chrono::steady_clock::time_point last_profile_sent{};
   // A later profile must not postpone retirement of an earlier, acknowledged one.
   struct ProfileDelivery {
     std::uint32_t tick;
@@ -449,6 +452,12 @@ class Sessions {
   void expire_disconnected();
   void set_stale_publisher_timeout(std::chrono::milliseconds timeout) {
     stale_publisher_timeout_ = timeout;
+  }
+  void set_passive_profile_interval(std::chrono::milliseconds interval) {
+    passive_profile_interval_ = interval;
+  }
+  [[nodiscard]] std::chrono::milliseconds passive_profile_interval() const {
+    return passive_profile_interval_;
   }
   void set_maximum_sessions(std::size_t limit) { maximum_sessions_ = limit; }
   void invalidate_account_sessions(core::AccountId account);
@@ -665,6 +674,7 @@ class Sessions {
   const std::shared_ptr<const GuildRoster>& guild_roster(const store::Guild& guild);
   std::uint64_t next_connection_{1}, next_group_{1};
   std::chrono::milliseconds stale_publisher_timeout_{limits::stale_publisher_timeout};
+  std::chrono::milliseconds passive_profile_interval_{0};
   std::size_t maximum_sessions_{limits::maximum_sessions};
   struct Squad {
     std::uint64_t id{};
@@ -844,7 +854,8 @@ class Session {
   void finish_tick(Result& result, const store::PublishProfiles& profiles);
   Result resume_world();
   bool append_profile_commands(std::vector<wire::ReliableCommand>& commands, std::uint32_t tick);
-  void append_profile_update(std::vector<Bytes>& frames, std::uint32_t tick);
+  void append_profile_update(std::vector<Bytes>& frames, std::uint32_t tick,
+                             bool allow_throttle = false);
   void refresh_equipment();
   std::string select_start_map(std::uint32_t selector);
   void sync_world(bool force_home_reset = false);
