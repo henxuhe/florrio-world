@@ -573,6 +573,22 @@ constexpr const char* migrations[] = {
     "CHECK(guild_id<>allowed_guild_id));"
     "CREATE INDEX IF NOT EXISTS guild_squad_whitelist_allowed "
     "ON guild_squad_whitelist(allowed_guild_id);",
+
+    // Version 54: add guild squad blacklist mode (policy=3) and guild_squad_blacklist table.
+    "CREATE TABLE IF NOT EXISTS guild_squad_policies_new("
+    "guild_id TEXT PRIMARY KEY REFERENCES guilds(id) ON DELETE CASCADE,"
+    "policy INTEGER NOT NULL DEFAULT 0 CHECK(policy IN(0,1,2,3)));"
+    "INSERT INTO guild_squad_policies_new(guild_id,policy) "
+    "SELECT guild_id,policy FROM guild_squad_policies;"
+    "DROP TABLE guild_squad_policies;"
+    "ALTER TABLE guild_squad_policies_new RENAME TO guild_squad_policies;"
+    "CREATE TABLE IF NOT EXISTS guild_squad_blacklist("
+    "guild_id TEXT NOT NULL REFERENCES guilds(id) ON DELETE CASCADE,"
+    "blocked_guild_id TEXT NOT NULL REFERENCES guilds(id) ON DELETE CASCADE,"
+    "PRIMARY KEY(guild_id,blocked_guild_id),"
+    "CHECK(guild_id<>blocked_guild_id));"
+    "CREATE INDEX IF NOT EXISTS guild_squad_blacklist_blocked "
+    "ON guild_squad_blacklist(blocked_guild_id);",
 };
 constexpr int latest_schema = static_cast<int>(std::size(migrations));
 

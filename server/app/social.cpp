@@ -411,6 +411,11 @@ struct GuildRoster {
     if (it == alliance_squad_rules.end()) return true;
     if (it->second.policy == store::GuildSquadPolicy::open) return true;
     if (it->second.policy == store::GuildSquadPolicy::outbound_only) return false;
+    if (it->second.policy == store::GuildSquadPolicy::blacklist) {
+      if (inviter_guild_id.empty()) return true;
+      return std::find(it->second.blacklist_ids.begin(), it->second.blacklist_ids.end(),
+                       inviter_guild_id) == it->second.blacklist_ids.end();
+    }
     if (inviter_guild_id.empty()) return false;
     return std::find(it->second.whitelist_ids.begin(), it->second.whitelist_ids.end(),
                      inviter_guild_id) != it->second.whitelist_ids.end();
@@ -462,21 +467,26 @@ const std::shared_ptr<const GuildRoster>& Sessions::guild_roster(const store::Gu
     if (member.officer && member.guild_id == guild.id) return member.account.valid() ? 2 : 3;
     return member.account.valid() ? 4 : 5;
   };
-  const auto lower_ascii_name = [](std::string_view text) {
-    std::string out(text);
-    for (auto& ch : out) {
-      if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+  const auto compare_ascii_nocase = [](std::string_view a, std::string_view b) -> int {
+    const auto len = std::min(a.size(), b.size());
+    for (std::size_t i = 0; i < len; ++i) {
+      auto ca = static_cast<unsigned char>(a[i]);
+      auto cb = static_cast<unsigned char>(b[i]);
+      if (ca >= 'A' && ca <= 'Z') ca = static_cast<unsigned char>(ca - 'A' + 'a');
+      if (cb >= 'A' && cb <= 'Z') cb = static_cast<unsigned char>(cb - 'A' + 'a');
+      if (ca != cb) return ca < cb ? -1 : 1;
     }
-    return out;
+    if (a.size() != b.size()) return a.size() < b.size() ? -1 : 1;
+    return 0;
   };
   std::sort(roster->members.begin(), roster->members.end(),
             [&](const auto& first, const auto& second) {
               const auto ta = tier_of(first);
               const auto tb = tier_of(second);
               if (ta != tb) return ta < tb;
-              const auto la = lower_ascii_name(first.name);
-              const auto lb = lower_ascii_name(second.name);
-              if (la != lb) return la < lb;
+              if (const int cmp = compare_ascii_nocase(first.name, second.name); cmp != 0) {
+                return cmp < 0;
+              }
               if (first.name != second.name) return first.name < second.name;
               return first.public_id < second.public_id;
             });
@@ -488,9 +498,35 @@ const std::shared_ptr<const GuildRoster>& Sessions::guild_roster(const store::Gu
 std::vector<core::AccountId> Sessions::guild_map_members(const LogicalSession& state,
                                                         const store::Guild* guild) {
   if (!state.playing || !state.world || !guild) return {};
-  const auto& playing = guild_roster(*guild)->playing;
-  const auto found = playing.find(state.world->id());
-  return found == playing.end() ? std::vector<core::AccountId>{} : found->second;
+  const auto& roster = guild_roster(*guild);
+  const auto world_id = state.world->id();
+  const auto total = roster->members.size();
+  if (total <= wire::limits::guild_capacity) {
+    const auto found = roster->playing.find(world_id);
+    return found == roster->playing.end() ? std::vector<core::AccountId>{} : found->second;
+  }
+  // Only project minimap flowers for members on the viewer's current guild page
+  // (max 100 slots in Component 22), avoiding phantom off-page player entities
+  // on 100-200 member guild alliances.
+  const auto page_count = std::max<std::size_t>(
+      1, (total + wire::limits::guild_capacity - 1) / wire::limits::guild_capacity);
+  const auto page = std::min(state.guild_page, page_count - 1);
+  const auto start = page * wire::limits::guild_capacity;
+  const auto end = std::min(total, start + wire::limits::guild_capacity);
+  const auto found = roster->playing.find(world_id);
+  if (found == roster->playing.end() || found->second.empty()) return {};
+  const auto& world_playing = found->second;
+  std::vector<core::AccountId> result;
+  result.reserve(std::min(end - start, world_playing.size()));
+  for (std::size_t i = start; i < end; ++i) {
+    const auto account = roster->members[i].account;
+    if (account.valid() &&
+        std::binary_search(world_playing.begin(), world_playing.end(), account)) {
+      result.push_back(account);
+    }
+  }
+  std::sort(result.begin(), result.end());
+  return result;
 }
 std::optional<std::string> Sessions::social_target(std::string_view target) const {
   target = trim(target);
@@ -1111,16 +1147,34 @@ bool Sessions::handle_guild_chat_command(LogicalSession& state, std::string_view
       queue_social(state, localized_notice("Chat/CommandError/NotInGuild"));
       return true;
     }
+    const bool is_main_with_subs =
+        guild->parent_guild_id.empty() && !guild->sub_guild_names.empty();
     const auto policy_text = [&](store::GuildSquadPolicy p) -> std::string {
       switch (p) {
         case store::GuildSquadPolicy::open:
-          return zh ? "开放（所有公会均可向本公会发起组队）" : "Open (any guild can invite)";
+          return zh ? "开放（所有公会均可向本会发起组队）" : "Open (any guild can invite)";
         case store::GuildSquadPolicy::outbound_only:
-          return zh ? "单向（仅本公会可向外组队，禁止他会向本会发起组队）"
+          return zh ? "单向（仅本会可向外组队，禁止他会向本会发起组队）"
                     : "Outbound-only (other guilds cannot invite us)";
         case store::GuildSquadPolicy::whitelist:
-          return zh ? "白名单（仅白名单公会可向本公会发起组队）"
+          return zh ? "白名单（仅白名单公会可向本会发起组队）"
                     : "Whitelist (only whitelisted guilds can invite us)";
+        case store::GuildSquadPolicy::blacklist:
+          return zh ? "黑名单（禁止黑名单公会向本会发起组队，其余允许）"
+                    : "Blacklist (blocks blacklisted guilds, allows all others)";
+      }
+      return "Open";
+    };
+    const auto policy_short = [&](store::GuildSquadPolicy p, bool lang_zh) -> std::string {
+      switch (p) {
+        case store::GuildSquadPolicy::open:
+          return lang_zh ? "开放" : "Open";
+        case store::GuildSquadPolicy::outbound_only:
+          return lang_zh ? "单向" : "Outbound-only";
+        case store::GuildSquadPolicy::whitelist:
+          return lang_zh ? "白名单" : "Whitelist";
+        case store::GuildSquadPolicy::blacklist:
+          return lang_zh ? "黑名单" : "Blacklist";
       }
       return "Open";
     };
@@ -1133,23 +1187,60 @@ bool Sessions::handle_guild_chat_command(LogicalSession& state, std::string_view
       }
       return out;
     };
+    const auto split_comma_queries = [](std::string_view raw) {
+      std::vector<std::string> out;
+      std::string cur;
+      auto flush = [&] {
+        std::size_t s = 0;
+        while (s < cur.size() && (cur[s] == ' ' || cur[s] == '\t')) ++s;
+        std::size_t e = cur.size();
+        while (e > s && (cur[e - 1] == ' ' || cur[e - 1] == '\t')) --e;
+        if (e > s) out.emplace_back(cur.substr(s, e - s));
+        cur.clear();
+      };
+      for (std::size_t i = 0; i < raw.size();) {
+        if (raw[i] == ',') {
+          flush();
+          ++i;
+        } else if (i + 2 < raw.size() && static_cast<unsigned char>(raw[i]) == 0xEF &&
+                   static_cast<unsigned char>(raw[i + 1]) == 0xBC &&
+                   static_cast<unsigned char>(raw[i + 2]) == 0x8C) {
+          flush();
+          i += 3;
+        } else {
+          cur.push_back(raw[i++]);
+        }
+      }
+      flush();
+      return out;
+    };
+    const auto is_action_token = [&](const std::string& raw) {
+      const auto l = lower_ascii(raw);
+      return l == "status" || l == "list" || l == "open" || l == "off" || l == "only" ||
+             l == "outbound" || l == "outbound_only" || l == "oneway" || l == "whitelist" ||
+             l == "wl" || l == "blacklist" || l == "bl" || l == "allow" || l == "add" ||
+             l == "remove" || l == "rm" || l == "del" || l == "unallow" || l == "block" ||
+             l == "deny" || l == "ban" || l == "unblock" || l == "undeny" || l == "unban" ||
+             l == "clear" || l == "clear-whitelist" || l == "clear-wl" ||
+             l == "clear-blacklist" || l == "clear-bl" || l == "clear-all" || raw == "状态" ||
+             raw == "查看" || raw == "开放" || raw == "关闭" || raw == "单向" || raw == "白名单" ||
+             raw == "黑名单" || raw == "允许" || raw == "添加" || raw == "移除" || raw == "拉黑" ||
+             raw == "禁止" || raw == "取消拉黑" || raw == "解禁" || raw == "清空" ||
+             raw == "清空白名单" || raw == "清空黑名单";
+    };
     const auto usage = [&] {
       social_notice(
           state,
-          zh ? "[公会组队] 用法：/guild-squad <open|only|whitelist|allow 公会名/TAG|remove 公会名/TAG|clear>"
-             : "[Guild Squad] Usage: /guild-squad <open|only|whitelist|allow guild|remove guild|clear>");
+          zh ? "[公会组队] 用法：/guild-squad [all|subs|for 子公会] <open|only|whitelist|blacklist|allow|remove|block|unblock|clear|status> [公会TAG/名]"
+             : "[Guild Squad] Usage: /guild-squad [all|subs|for sub1,sub2] <open|only|whitelist|blacklist|allow|remove|block|unblock|clear|status> [guild]");
+      if (is_main_with_subs) {
+        social_notice(
+            state,
+            zh ? "[公会组队] 主公会批量示例：/guild-squad all block IX | /guild-squad subs block IX | /guild-squad for Tomo,Occ block IX | /guild-squad all status"
+               : "[Guild Squad] Batch examples: /guild-squad all block IX | /guild-squad subs block IX | /guild-squad for Tomo,Occ block IX | /guild-squad all status");
+      }
     };
-    if (tokens.size() == 1 || lower_ascii(tokens[1]) == "status" ||
-        lower_ascii(tokens[1]) == "list") {
-      social_notice(state, (zh ? "[公会组队] 当前策略：" : "[Guild Squad] Policy: ") +
-                               policy_text(guild->squad_policy));
-      social_notice(state, (zh ? "[公会组队] 白名单：" : "[Guild Squad] Whitelist: ") +
-                               join_labels(guild->squad_whitelist_labels));
-      usage();
-      return true;
-    }
-    const auto sub = lower_ascii(tokens[1]);
-    auto report_error = [&](store::SocialError err) {
+    const auto report_error = [&](store::SocialError err, const std::string& unknown_q = {}) {
       switch (err) {
         case store::SocialError::not_in_guild:
           queue_social(state, localized_notice("Chat/CommandError/NotInGuild"));
@@ -1157,96 +1248,361 @@ bool Sessions::handle_guild_chat_command(LogicalSession& state, std::string_view
         case store::SocialError::must_be_leader:
           queue_social(state, localized_notice("Chat/CommandError/MustBeLeaderToDoThat"));
           break;
+        case store::SocialError::main_guild_required:
+          social_notice(
+              state,
+              zh ? "[公会组队] 只有主公会会长才能批量设置附属子公会的组队规则。"
+                 : "[Guild Squad] Only the main guild leader can batch-configure affiliated sub-guilds.");
+          break;
+        case store::SocialError::sub_guild_not_found:
+          if (!unknown_q.empty()) {
+            social_notice(
+                state,
+                (zh ? "[公会组队] 未在本联盟内找到指定子公会："
+                    : "[Guild Squad] Affiliated guild not found: ") +
+                    unknown_q);
+          } else {
+            social_notice(state, zh ? "[公会组队] 当前主公会没有可设置的附属子公会。"
+                                    : "[Guild Squad] No affiliated sub-guilds found.");
+          }
+          break;
         case store::SocialError::guild_not_found:
-          social_notice(state, zh ? "[公会组队] 未找到目标公会（可填公会 TAG、公会名或会长名）。"
-                                  : "[Guild Squad] Guild not found (use guild tag, name, or leader).");
+          social_notice(
+              state,
+              (zh ? "[公会组队] 未找到目标公会（可填公会 TAG、公会名或会长名）"
+                  : "[Guild Squad] Guild not found (use guild tag, name, or leader)") +
+                  (unknown_q.empty() ? std::string(".") : (": " + unknown_q)));
           break;
         case store::SocialError::cannot_whitelist_own_guild:
-          social_notice(state, zh ? "[公会组队] 本公会成员始终可互相组队，无需加入白名单。"
-                                  : "[Guild Squad] Own guild is always allowed; no need to whitelist.");
+          social_notice(
+              state,
+              zh ? "[公会组队] 本公会成员始终可互相组队，不能将自身加入白名单或黑名单。"
+                 : "[Guild Squad] Own guild is always allowed and cannot be whitelisted or blacklisted.");
           break;
         default:
           queue_social(state, localized_notice("Chat/CommandError/InternalError"));
           break;
       }
     };
-    if (sub == "open" || sub == "all" || sub == "off" || tokens[1] == "开放" ||
-        tokens[1] == "关闭") {
-      const auto res = guests_.set_guild_squad_policy(state.identity, store::GuildSquadPolicy::open);
-      if (!res.committed) {
-        report_error(res.error);
-        return true;
+
+    // Parse optional batch scope prefix: all / subs / sub [targets] / for <targets>.
+    store::GuildSquadScope scope = store::GuildSquadScope::self;
+    std::vector<std::string> scope_queries;
+    std::size_t idx = 1;
+    if (idx < tokens.size()) {
+      const auto first_raw = tokens[idx];
+      const auto first_low = lower_ascii(first_raw);
+      if (first_low == "all" || first_low == "alliance" || first_raw == "全部" ||
+          first_raw == "全盟") {
+        scope = store::GuildSquadScope::alliance;
+        ++idx;
+      } else if (first_low == "subs" || first_raw == "附属" || first_raw == "子公会" ||
+                 first_raw == "全部子公会") {
+        scope = store::GuildSquadScope::sub_guilds;
+        ++idx;
+      } else if (first_low == "sub" &&
+                 (idx + 1 >= tokens.size() || is_action_token(tokens[idx + 1]))) {
+        scope = store::GuildSquadScope::sub_guilds;
+        ++idx;
+      } else if (first_low == "for" || first_low == "target" || first_low == "guild" ||
+                 first_low == "sub" || first_raw == "指定") {
+        ++idx;
+        std::string raw_selector;
+        while (idx < tokens.size() && !is_action_token(tokens[idx])) {
+          if (!raw_selector.empty()) raw_selector += ' ';
+          raw_selector += tokens[idx++];
+        }
+        scope_queries = split_comma_queries(raw_selector);
+        if (scope_queries.empty()) {
+          usage();
+          return true;
+        }
+        scope = store::GuildSquadScope::selected;
       }
-      log_activity(state, "guild_squad_policy", "{\"policy\":\"open\"}");
-      social_notice(state, zh ? "[公会组队] 已切换为：开放模式（允许所有公会向本会发起组队）。"
-                              : "[Guild Squad] Policy set to Open.");
-      return true;
     }
-    if (sub == "only" || sub == "outbound" || sub == "outbound_only" || sub == "oneway" ||
-        tokens[1] == "单向") {
-      const auto res =
-          guests_.set_guild_squad_policy(state.identity, store::GuildSquadPolicy::outbound_only);
-      if (!res.committed) {
-        report_error(res.error);
-        return true;
+
+    const auto scope_name = [&]() -> const char* {
+      switch (scope) {
+        case store::GuildSquadScope::self:
+          return "self";
+        case store::GuildSquadScope::alliance:
+          return "alliance";
+        case store::GuildSquadScope::sub_guilds:
+          return "sub_guilds";
+        case store::GuildSquadScope::selected:
+          return "selected";
       }
-      log_activity(state, "guild_squad_policy", "{\"policy\":\"outbound_only\"}");
-      social_notice(state, zh ? "[公会组队] 已切换为：单向模式（仅本会可向外发起组队，他会不可拉本会）。"
-                              : "[Guild Squad] Policy set to Outbound-Only (other guilds cannot invite us).");
-      return true;
-    }
-    if (sub == "whitelist" || sub == "wl" || tokens[1] == "白名单") {
-      const auto res =
-          guests_.set_guild_squad_policy(state.identity, store::GuildSquadPolicy::whitelist);
-      if (!res.committed) {
-        report_error(res.error);
-        return true;
-      }
-      log_activity(state, "guild_squad_policy", "{\"policy\":\"whitelist\"}");
-      social_notice(state, (zh ? "[公会组队] 已切换为：白名单模式。当前白名单："
-                               : "[Guild Squad] Policy set to Whitelist. Allowed: ") +
-                               join_labels(res.whitelist_labels));
-      return true;
-    }
-    if (sub == "clear" || tokens[1] == "清空") {
-      const auto res = guests_.update_guild_squad_whitelist(state.identity, {}, false, true);
-      if (!res.committed) {
-        report_error(res.error);
-        return true;
-      }
-      log_activity(state, "guild_squad_policy", "{\"action\":\"clear_whitelist\"}");
-      social_notice(state, zh ? "[公会组队] 已清空白名单。" : "[Guild Squad] Whitelist cleared.");
-      return true;
-    }
-    if (sub == "allow" || sub == "add" || sub == "remove" || sub == "rm" || sub == "del" ||
-        tokens[1] == "添加" || tokens[1] == "移除") {
-      if (tokens.size() < 3) {
+      return "self";
+    };
+
+    const bool is_status =
+        idx >= tokens.size() || lower_ascii(tokens[idx]) == "status" ||
+        lower_ascii(tokens[idx]) == "list" || tokens[idx] == "状态" || tokens[idx] == "查看";
+    if (is_status) {
+      if (scope == store::GuildSquadScope::self) {
+        social_notice(state, (zh ? "[公会组队] 当前策略：" : "[Guild Squad] Policy: ") +
+                                 policy_text(guild->squad_policy));
+        social_notice(state, (zh ? "[公会组队] 白名单：" : "[Guild Squad] Whitelist: ") +
+                                 join_labels(guild->squad_whitelist_labels));
+        social_notice(state, (zh ? "[公会组队] 黑名单：" : "[Guild Squad] Blacklist: ") +
+                                 join_labels(guild->squad_blacklist_labels));
         usage();
         return true;
       }
-      std::string query;
-      for (std::size_t i = 2; i < tokens.size(); ++i) {
-        if (i > 2) query += ' ';
-        query += tokens[i];
+      const auto ov = guests_.guild_squad_overview(state.identity, scope, scope_queries);
+      if (!ov.ok) {
+        report_error(ov.error, ov.unknown_query);
+        return true;
       }
-      const bool add = (sub == "allow" || sub == "add" || tokens[1] == "添加");
-      const auto res = guests_.update_guild_squad_whitelist(state.identity, query, add, false);
+      social_notice(
+          state,
+          (zh ? "[公会组队] 策略总览（" : "[Guild Squad] Policy overview (") +
+              std::to_string(ov.entries.size()) + (zh ? " 个公会）：" : " guilds):"));
+      for (const auto& entry : ov.entries) {
+        std::string line = "[" + entry.tag + "] " + entry.name +
+                           (!entry.sub_guild ? (zh ? " (主)" : " (Main)") : "") + ": " +
+                           policy_short(entry.policy, zh);
+        if (!entry.whitelist_labels.empty()) {
+          line += (zh ? " | 白: " : " | WL: ") + join_labels(entry.whitelist_labels);
+        }
+        if (!entry.blacklist_labels.empty()) {
+          line += (zh ? " | 黑: " : " | BL: ") + join_labels(entry.blacklist_labels);
+        }
+        social_notice(state, line);
+      }
+      return true;
+    }
+
+    const auto notify_batch_leaders = [&](const store::GuildSquadPolicyResult& res,
+                                          const std::string& zh_detail,
+                                          const std::string& en_detail) {
+      if (res.affected_leader_accounts.empty()) return;
+      const auto actor_name = guests_.name(state.identity);
+      for (const auto& leader_account : res.affected_leader_accounts) {
+        if (auto leader_player = present(leader_account)) {
+          const bool lzh = is_zh_language(leader_player->language);
+          social_notice(
+              *leader_player,
+              lzh ? ("[公会组队] 主公会会长 " + actor_name + " 已批量更新你的公会组队设置：" +
+                     zh_detail)
+                  : ("[Guild Squad] Main guild leader " + actor_name +
+                     " updated your guild's squad policy: " + en_detail));
+        }
+      }
+    };
+    const auto format_batch_prefix = [&](const store::GuildSquadPolicyResult& res) -> std::string {
+      if (scope == store::GuildSquadScope::self) return {};
+      std::string out = (zh ? "已批量更新 " : "Updated ") +
+                        std::to_string(res.affected_guild_labels.size()) +
+                        (zh ? " 个公会（" : " guild(s) (") +
+                        join_labels(res.affected_guild_labels);
+      if (!res.skipped_self_labels.empty()) {
+        out += (zh ? "；已跳过目标自身：" : "; skipped self: ") +
+               join_labels(res.skipped_self_labels);
+      }
+      out += zh ? "）：" : "): ";
+      return out;
+    };
+
+    const auto sub_raw = tokens[idx];
+    const auto sub = lower_ascii(sub_raw);
+
+    if (sub == "open" || sub == "off" || sub_raw == "开放" || sub_raw == "关闭") {
+      const auto res = guests_.set_guild_squad_policy(
+          state.identity, store::GuildSquadPolicy::open, scope, scope_queries);
       if (!res.committed) {
-        report_error(res.error);
+        report_error(res.error, res.unknown_query);
         return true;
       }
       log_activity(state, "guild_squad_policy",
-                   std::string("{\"action\":") + (add ? "\"allow\"" : "\"remove\"") +
-                       ",\"targetTag\":" + core::quote_json(res.target_guild_tag) +
-                       ",\"targetName\":" + core::quote_json(res.target_guild_name) + "}");
+                   std::string("{\"policy\":\"open\",\"scope\":\"") + scope_name() +
+                       "\",\"affected\":" + std::to_string(res.affected_guild_labels.size()) + "}");
       social_notice(
           state,
-          (zh ? (add ? "[公会组队] 已将 [" : "[公会组队] 已从白名单移除 [")
-              : (add ? "[Guild Squad] Whitelisted [" : "[Guild Squad] Removed [")) +
-              res.target_guild_tag + "] " + res.target_guild_name +
-              (zh ? (add ? "] 加入白名单（已启用白名单模式）。当前：" : "]。当前：")
-                  : (add ? "] (whitelist mode active). Allowed: " : "]. Allowed: ")) +
-              join_labels(res.whitelist_labels));
+          (zh ? "[公会组队] " : "[Guild Squad] ") + format_batch_prefix(res) +
+              (zh ? "已切换为开放模式（允许所有公会向本会发起组队）。" : "Policy set to Open."));
+      notify_batch_leaders(res, "开放模式。", "Open.");
+      return true;
+    }
+    if (sub == "only" || sub == "outbound" || sub == "outbound_only" || sub == "oneway" ||
+        sub_raw == "单向") {
+      const auto res = guests_.set_guild_squad_policy(
+          state.identity, store::GuildSquadPolicy::outbound_only, scope, scope_queries);
+      if (!res.committed) {
+        report_error(res.error, res.unknown_query);
+        return true;
+      }
+      log_activity(state, "guild_squad_policy",
+                   std::string("{\"policy\":\"outbound_only\",\"scope\":\"") + scope_name() +
+                       "\",\"affected\":" + std::to_string(res.affected_guild_labels.size()) + "}");
+      social_notice(
+          state,
+          (zh ? "[公会组队] " : "[Guild Squad] ") + format_batch_prefix(res) +
+              (zh ? "已切换为单向模式（仅本会可向外发起组队，他会不可拉本会）。"
+                  : "Policy set to Outbound-Only (other guilds cannot invite us)."));
+      notify_batch_leaders(res, "单向模式（禁止他会向本会发起组队）。", "Outbound-Only.");
+      return true;
+    }
+    if (sub == "whitelist" || sub == "wl" || sub_raw == "白名单") {
+      const auto res = guests_.set_guild_squad_policy(
+          state.identity, store::GuildSquadPolicy::whitelist, scope, scope_queries);
+      if (!res.committed) {
+        report_error(res.error, res.unknown_query);
+        return true;
+      }
+      log_activity(state, "guild_squad_policy",
+                   std::string("{\"policy\":\"whitelist\",\"scope\":\"") + scope_name() +
+                       "\",\"affected\":" + std::to_string(res.affected_guild_labels.size()) + "}");
+      std::string msg = (zh ? "[公会组队] " : "[Guild Squad] ") + format_batch_prefix(res) +
+                        (zh ? "已切换为白名单模式。" : "Policy set to Whitelist.");
+      if (scope == store::GuildSquadScope::self) {
+        msg += (zh ? "当前白名单：" : " Allowed: ") + join_labels(res.whitelist_labels);
+      }
+      social_notice(state, msg);
+      notify_batch_leaders(res, "白名单模式。", "Whitelist.");
+      return true;
+    }
+    if (sub == "blacklist" || sub == "bl" || sub_raw == "黑名单") {
+      const auto res = guests_.set_guild_squad_policy(
+          state.identity, store::GuildSquadPolicy::blacklist, scope, scope_queries);
+      if (!res.committed) {
+        report_error(res.error, res.unknown_query);
+        return true;
+      }
+      log_activity(state, "guild_squad_policy",
+                   std::string("{\"policy\":\"blacklist\",\"scope\":\"") + scope_name() +
+                       "\",\"affected\":" + std::to_string(res.affected_guild_labels.size()) + "}");
+      std::string msg = (zh ? "[公会组队] " : "[Guild Squad] ") + format_batch_prefix(res) +
+                        (zh ? "已切换为黑名单模式。" : "Policy set to Blacklist.");
+      if (scope == store::GuildSquadScope::self) {
+        msg += (zh ? "当前黑名单：" : " Blocked: ") + join_labels(res.blacklist_labels);
+      }
+      social_notice(state, msg);
+      notify_batch_leaders(res, "黑名单模式。", "Blacklist.");
+      return true;
+    }
+    if (sub == "clear" || sub == "clear-whitelist" || sub == "clear-wl" ||
+        sub == "clear-blacklist" || sub == "clear-bl" || sub == "clear-all" ||
+        sub_raw == "清空" || sub_raw == "清空白名单" || sub_raw == "清空黑名单") {
+      store::GuildSquadListKind kind = store::GuildSquadListKind::whitelist;
+      if (sub == "clear-blacklist" || sub == "clear-bl" || sub_raw == "清空黑名单") {
+        kind = store::GuildSquadListKind::blacklist;
+      } else if (sub == "clear-whitelist" || sub == "clear-wl" || sub_raw == "清空白名单") {
+        kind = store::GuildSquadListKind::whitelist;
+      } else if (sub == "clear-all") {
+        kind = store::GuildSquadListKind::both;
+      } else if (idx + 1 < tokens.size()) {
+        const auto arg = lower_ascii(tokens[idx + 1]);
+        const auto& arg_raw = tokens[idx + 1];
+        if (arg == "blacklist" || arg == "bl" || arg == "block" || arg_raw == "黑名单") {
+          kind = store::GuildSquadListKind::blacklist;
+        } else if (arg == "whitelist" || arg == "wl" || arg == "allow" || arg_raw == "白名单") {
+          kind = store::GuildSquadListKind::whitelist;
+        } else if (arg == "all" || arg == "both" || arg_raw == "全部") {
+          kind = store::GuildSquadListKind::both;
+        }
+      } else {
+        if (guild->squad_policy == store::GuildSquadPolicy::blacklist) {
+          kind = store::GuildSquadListKind::blacklist;
+        } else if (guild->squad_policy == store::GuildSquadPolicy::whitelist) {
+          kind = store::GuildSquadListKind::whitelist;
+        } else {
+          kind = store::GuildSquadListKind::both;
+        }
+      }
+      const auto res = guests_.update_guild_squad_list(state.identity, kind, {}, false, true, scope,
+                                                       scope_queries);
+      if (!res.committed) {
+        report_error(res.error, res.unknown_query);
+        return true;
+      }
+      const char* kind_str = kind == store::GuildSquadListKind::blacklist
+                                 ? "blacklist"
+                                 : (kind == store::GuildSquadListKind::both ? "both" : "whitelist");
+      log_activity(state, "guild_squad_policy",
+                   std::string("{\"action\":\"clear\",\"list\":\"") + kind_str + "\",\"scope\":\"" +
+                       scope_name() + "\",\"affected\":" +
+                       std::to_string(res.affected_guild_labels.size()) + "}");
+      const std::string zh_cleared =
+          kind == store::GuildSquadListKind::blacklist
+              ? "已清空黑名单。"
+              : (kind == store::GuildSquadListKind::both ? "已清空白名单与黑名单。" : "已清空白名单。");
+      const std::string en_cleared =
+          kind == store::GuildSquadListKind::blacklist
+              ? "Blacklist cleared."
+              : (kind == store::GuildSquadListKind::both ? "Whitelist & blacklist cleared."
+                                                         : "Whitelist cleared.");
+      social_notice(state, (zh ? "[公会组队] " : "[Guild Squad] ") + format_batch_prefix(res) +
+                               (zh ? zh_cleared : en_cleared));
+      notify_batch_leaders(res, zh_cleared, en_cleared);
+      return true;
+    }
+
+    const bool is_allow = (sub == "allow" || sub == "add" || sub_raw == "允许" || sub_raw == "添加");
+    const bool is_remove =
+        (sub == "remove" || sub == "rm" || sub == "del" || sub == "unallow" || sub_raw == "移除");
+    const bool is_block =
+        (sub == "block" || sub == "deny" || sub == "ban" || sub_raw == "拉黑" || sub_raw == "禁止");
+    const bool is_unblock = (sub == "unblock" || sub == "undeny" || sub == "unban" ||
+                             sub_raw == "取消拉黑" || sub_raw == "解禁");
+    if (is_allow || is_remove || is_block || is_unblock) {
+      if (idx + 1 >= tokens.size()) {
+        usage();
+        return true;
+      }
+      std::string raw_targets;
+      for (std::size_t i = idx + 1; i < tokens.size(); ++i) {
+        if (i > idx + 1) raw_targets += ' ';
+        raw_targets += tokens[i];
+      }
+      const auto target_queries = split_comma_queries(raw_targets);
+      if (target_queries.empty()) {
+        usage();
+        return true;
+      }
+      const bool is_bl = (is_block || is_unblock);
+      const bool add = (is_allow || is_block);
+      const auto list_kind =
+          is_bl ? store::GuildSquadListKind::blacklist : store::GuildSquadListKind::whitelist;
+      const auto res = guests_.update_guild_squad_list(state.identity, list_kind, target_queries,
+                                                       add, false, scope, scope_queries);
+      if (!res.committed) {
+        report_error(res.error, res.unknown_query);
+        return true;
+      }
+      const char* action_str =
+          is_bl ? (add ? "block" : "unblock") : (add ? "allow" : "remove");
+      log_activity(state, "guild_squad_policy",
+                   std::string("{\"action\":\"") + action_str + "\",\"scope\":\"" + scope_name() +
+                       "\",\"affected\":" + std::to_string(res.affected_guild_labels.size()) +
+                       ",\"targetTag\":" + core::quote_json(res.target_guild_tag) +
+                       ",\"targetName\":" + core::quote_json(res.target_guild_name) + "}");
+      const auto targets_joined = join_labels(res.target_guild_labels);
+      std::string zh_detail;
+      std::string en_detail;
+      if (is_bl) {
+        zh_detail = add ? ("已将 " + targets_joined + " 加入黑名单（已启用黑名单模式）。")
+                        : ("已将 " + targets_joined + " 移出黑名单。");
+        en_detail = add ? ("Blacklisted " + targets_joined + " (blacklist mode active).")
+                        : ("Unblocked " + targets_joined + ".");
+      } else {
+        zh_detail = add ? ("已将 " + targets_joined + " 加入白名单（已启用白名单模式）。")
+                        : ("已将 " + targets_joined + " 移出白名单。");
+        en_detail = add ? ("Whitelisted " + targets_joined + " (whitelist mode active).")
+                        : ("Removed " + targets_joined + " from whitelist.");
+      }
+      std::string msg =
+          (zh ? "[公会组队] " : "[Guild Squad] ") + format_batch_prefix(res) +
+          (zh ? zh_detail : en_detail);
+      if (scope == store::GuildSquadScope::self) {
+        if (is_bl) {
+          msg += (zh ? "当前黑名单：" : " Blocked: ") + join_labels(res.blacklist_labels);
+        } else {
+          msg += (zh ? "当前白名单：" : " Allowed: ") + join_labels(res.whitelist_labels);
+        }
+      }
+      social_notice(state, msg);
+      notify_batch_leaders(res, zh_detail, en_detail);
       return true;
     }
     usage();
@@ -1603,12 +1959,17 @@ bool Sessions::handle_guild_chat_command(LogicalSession& state, std::string_view
     if (guild->squad_policy != store::GuildSquadPolicy::open) {
       std::string sq_line = guild->squad_policy == store::GuildSquadPolicy::outbound_only
                                 ? "跨会组队: 单向（仅本会可向外发起）"
-                                : "跨会组队: 白名单";
-      if (!guild->squad_whitelist_labels.empty()) {
+                                : (guild->squad_policy == store::GuildSquadPolicy::blacklist
+                                       ? "跨会组队: 黑名单"
+                                       : "跨会组队: 白名单");
+      const auto& active_labels = guild->squad_policy == store::GuildSquadPolicy::blacklist
+                                      ? guild->squad_blacklist_labels
+                                      : guild->squad_whitelist_labels;
+      if (!active_labels.empty()) {
         sq_line += " [";
-        for (std::size_t i = 0; i < guild->squad_whitelist_labels.size(); ++i) {
+        for (std::size_t i = 0; i < active_labels.size(); ++i) {
           if (i > 0) sq_line += ", ";
-          sq_line += guild->squad_whitelist_labels[i];
+          sq_line += active_labels[i];
         }
         sq_line += "]";
       }
@@ -1934,7 +2295,7 @@ bool Sessions::invite_squad(LogicalSession& state, const std::string& target) {
     queue_social(
         state,
         wire::notice_command(
-            zh ? "[公会组队] 对方公会已开启单向组队或白名单限制，无法向其发起组队。"
+            zh ? "[公会组队] 对方公会已设置组队限制（单向/白名单/黑名单），无法向其发起组队。"
                : "[Guild Squad] Target guild's squad policy does not allow invites from your guild.",
             squad_error_color));
     return false;
@@ -2558,12 +2919,32 @@ LogicalSession::PendingProjection Sessions::project_social(
           1 | ((is_leader || show_officer) ? 2 : 0) | (member.account.valid() ? 4 : 0) |
           (show_officer ? 8 : 0) | (can_squad ? 32 : 0) | (!can_kick ? 64 : 0));
     }
-    if (!state.social_projection.contains(22) || !state.projected_roster ||
-        state.projected_guild_world != world || state.projected_guild_flowers != flowers ||
-        state.projected_guild_flags != member_flags || state.projected_guild_page != page ||
-        state.projected_guild_officer != viewer_is_officer ||
-        state.projected_guild_leader != viewer_is_leader ||
-        *state.projected_roster != *roster) {
+    const auto same_projected_page = [&]() -> bool {
+      if (!state.social_projection.contains(22) || !state.projected_roster) return false;
+      if (state.projected_guild_page != page || state.projected_guild_flowers != flowers ||
+          state.projected_guild_flags != member_flags) {
+        return false;
+      }
+      const auto& prev = *state.projected_roster;
+      const auto& prev_leader = state.projected_guild_officer ? state.public_id : prev.leader;
+      const auto& cur_leader = viewer_is_officer ? state.public_id : roster->leader;
+      if (prev.name != roster->name || prev.tag != roster->tag || prev.motd != roster->motd ||
+          prev_leader != cur_leader) {
+        return false;
+      }
+      const auto prev_count =
+          start < prev.members.size()
+              ? std::min(prev.members.size() - start, wire::limits::guild_capacity)
+              : std::size_t{};
+      if (prev_count != count) return false;
+      for (std::size_t i = 0; i < count; ++i) {
+        const auto& a = prev.members[start + i];
+        const auto& b = roster->members[start + i];
+        if (a.name != b.name || a.public_id != b.public_id || a.map != b.map) return false;
+      }
+      return true;
+    };
+    if (!same_projected_page()) {
       wire::SocialGuildProjection value;
       value.name = roster->name;
       value.tag = roster->tag;
