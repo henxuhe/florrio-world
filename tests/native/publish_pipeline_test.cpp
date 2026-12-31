@@ -973,6 +973,145 @@ void split_checkpoint_commits_to_owner_without_retry_stall() {
   check(saved != nullptr && saved->checkpoint_id == cp1.id,
         "Owner checkpoint progress must remain stably on cp-1");
 }
+
+void very_crowded_aoi_tiers_and_private_drop_visibility() {
+  auto instance = world::WorldInstance(core::WorldInstanceId(1), map("garden"), 88, catalog());
+  const auto account1 = core::AccountId(1);
+  const auto account2 = core::AccountId(2);
+  world::Loadout loadout{};
+  loadout[0] = {world::Petal::basic, world::Rarity::common};
+  instance.enqueue_loadout(account1, loadout);
+  instance.enqueue_loadout(account2, loadout);
+  instance.enqueue_join(account1, core::ConnectionId(1));
+  instance.enqueue_join(account2, core::ConnectionId(2));
+  for (int i = 0; i < 60; ++i) instance.step(.05);
+  const auto player1 = *instance.players().find_account(account1);
+  const auto player2 = *instance.players().find_account(account2);
+  const auto center = instance.bodies().find(player1.body)->position;
+
+  // Verify private drops stay visible to their owner (and unfiltered observers)
+  // even after excluding private drops from InterestGrid cells.
+  const auto drop1 = instance.spawn_drop(
+      world::Petal::basic, world::Rarity::common, center + core::Vec2{40.0, 0.0}, account1, 1);
+  const auto drop2 = instance.spawn_drop(
+      world::Petal::basic, world::Rarity::common, center + core::Vec2{-40.0, 0.0}, account2, 1);
+  instance.prepare_visibility();
+  const auto seen_by_1 = instance.interest_ids(center, {600.0, 600.0}, account1);
+  const auto seen_all = instance.interest_ids(center, {600.0, 600.0}, {});
+  check(std::ranges::find(seen_by_1, drop1) != seen_by_1.end(),
+        "Owner must still see own private drop after InterestGrid separation");
+  check(std::ranges::find(seen_by_1, drop2) == seen_by_1.end(),
+        "Other player's private drop must stay hidden from account1");
+  check(std::ranges::find(seen_all, drop1) != seen_all.end() &&
+            std::ranges::find(seen_all, drop2) != seen_all.end(),
+        "Unfiltered interest query must still include all private drops in bounds");
+
+  core::EntityId own_petal;
+  core::EntityId other_petal;
+  for (const auto& ps : instance.petal_states()) {
+    if (!ps.entity.valid()) continue;
+    if (ps.owner_life == player1.life && !own_petal.valid()) own_petal = ps.entity;
+    if (ps.owner_life == player2.life && !other_petal.valid()) other_petal = ps.entity;
+  }
+  check(own_petal.valid() && other_petal.valid(), "Expected both own and other petals");
+
+  // Populate >240 entities inside AOI for very_crowded_aoi tier.
+  for (int i = 0; i < 255; ++i) {
+    const double dx = -600.0 + (i % 20) * 60.0;
+    const double dy = -380.0 + (i / 20) * 55.0;
+    (void)instance.spawn_mob(world::Mob::rock, {center.x + dx, center.y + dy}, 12, 500);
+  }
+
+  app::LogicalSession state;
+  state.account = account1;
+  state.world = &instance;
+  state.playing = true;
+  state.life = player1.life;
+  state.body = player1.body;
+  state.entity_handle = app::limits::first_player_entity_handle;
+  state.event_cursor = instance.event_cursor();
+  app::PhaseDurations phases;
+  std::vector<app::Bytes> commands;
+
+  {
+    app::PublishViews views(instance);
+    (void)app::world_baseline_records(state, phases, true, views);
+  }
+  const auto own_handle = state.wire_handles.at(own_petal);
+  const auto other_handle = state.wire_handles.at(other_petal);
+  const auto has_handle = [](const std::vector<app::Bytes>& recs, std::uint32_t handle) {
+    for (const auto& rec : recs) {
+      wire::Reader r(rec);
+      if (r.u32() == handle) return true;
+    }
+    return false;
+  };
+
+  auto* own_body = instance.bodies().find(own_petal);
+  auto* other_body = instance.bodies().find(other_petal);
+  std::size_t own_emits = 0;
+  std::size_t other_emits = 0;
+  for (int tick = 0; tick < 8; ++tick) {
+    own_body->position.x += 10.0;
+    other_body->position.x += 10.0;
+    ++state.world_tick;
+    app::PublishViews views(instance);
+    const auto d = app::world_delta_records(state, phases, views, commands);
+    if (has_handle(d, own_handle)) ++own_emits;
+    if (has_handle(d, other_handle)) ++other_emits;
+  }
+  check(own_emits == 8, "Own petals must stay full-rate in very_crowded_aoi (>240)");
+  check(other_emits == 2,
+        "Other players' decorative petals must stagger to 1/4 rate in very_crowded_aoi (>240)");
+
+  // Push above >400 entities inside AOI for extreme_crowded_aoi tier.
+  for (int i = 0; i < 165; ++i) {
+    const double dx = -580.0 + (i % 20) * 60.0;
+    const double dy = -350.0 + (i / 20) * 55.0;
+    (void)instance.spawn_mob(world::Mob::rock, {center.x + dx, center.y + dy}, 12, 500);
+  }
+  {
+    ++state.world_tick;
+    app::PublishViews views(instance);
+    (void)app::world_delta_records(state, phases, views, commands);
+  }
+  own_emits = 0;
+  other_emits = 0;
+  for (int tick = 0; tick < 8; ++tick) {
+    own_body->position.x += 10.0;
+    other_body->position.x += 10.0;
+    ++state.world_tick;
+    app::PublishViews views(instance);
+    const auto d = app::world_delta_records(state, phases, views, commands);
+    if (has_handle(d, own_handle)) ++own_emits;
+    if (has_handle(d, other_handle)) ++other_emits;
+  }
+  check(own_emits == 8, "Own petals must stay full-rate in extreme_crowded_aoi (>400)");
+  check(other_emits == 1,
+        "Other players' decorative petals must stagger to 1/8 rate in extreme_crowded_aoi (>400)");
+
+  // Verify PublishEvents intrusive slot chains index impacts accurately.
+  const auto cursor = instance.event_cursor();
+  const auto target_mob = instance.spawn_mob(world::Mob::rock, center + core::Vec2{5.0, 0.0}, 20, 500);
+  instance.step(.05);
+  instance.step(.05);
+  const app::PublishEvents events(world::WorldRead(&instance), cursor);
+  std::size_t indexed_total = 0;
+  for (std::size_t slot = 0; slot < events.impact_head_by_slot.size(); ++slot) {
+    std::uint64_t prev_seq = std::numeric_limits<std::uint64_t>::max();
+    for (std::uint32_t idx = events.impact_head_by_slot[slot];
+         idx != app::PublishEvents::invalid_impact; idx = events.impact_next[idx]) {
+      check(events.impacts[idx].entity.slot == slot, "Impact slot chain must match entity slot");
+      check(events.impacts[idx].sequence <= prev_seq,
+            "Impact slot chain must be ordered newest-first");
+      prev_seq = events.impacts[idx].sequence;
+      ++indexed_total;
+    }
+  }
+  check(indexed_total == events.impacts.size(),
+        "PublishEvents slot chains must cover every recorded impact");
+  (void)target_mob;
+}
 }  // namespace
 
 int main() {
@@ -996,6 +1135,7 @@ int main() {
     passive_profile_coalescing_and_bandwidth_metrics();
     offscreen_margin_and_crowded_other_petal_throttling();
     split_checkpoint_commits_to_owner_without_retry_stall();
+    very_crowded_aoi_tiers_and_private_drop_visibility();
     std::cout << "frozen publication pipeline passed\n";
   } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

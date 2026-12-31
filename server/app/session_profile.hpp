@@ -10,7 +10,8 @@ core::AccountId account_from_token(std::string_view token);
 world::Loadout world_loadout(const wire::Equipment& equipment);
 wire::GuestProfile stored_profile(store::Guests& guests, const LogicalSession& state,
                                   const world::WorldCatalog& catalog, const WorldRouter* router, double now = -1,
-                                  std::uint64_t* read_version = nullptr);
+                                  std::uint64_t* read_version = nullptr,
+                                  std::optional<std::uint64_t> known_version = std::nullopt);
 wire::PlayerSettings stored_settings(store::Guests& guests, const LogicalSession& state);
 void enqueue_progression(const LogicalSession& state, store::Guests& guests);
 

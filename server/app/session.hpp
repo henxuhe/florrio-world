@@ -860,9 +860,11 @@ class Session {
   void finish_tick(Result& result, const store::PublishProfiles& profiles,
                    PhaseDurations& phases, bool parallel = false);
   Result resume_world();
-  bool append_profile_commands(std::vector<wire::ReliableCommand>& commands, std::uint32_t tick);
+  bool append_profile_commands(std::vector<wire::ReliableCommand>& commands, std::uint32_t tick,
+                               std::optional<std::uint64_t> known_version = std::nullopt);
   void append_profile_update(std::vector<Bytes>& frames, std::uint32_t tick,
-                             bool allow_throttle = false);
+                             bool allow_throttle = false,
+                             std::optional<std::uint64_t> known_version = std::nullopt);
   void refresh_equipment();
   std::string select_start_map(std::uint32_t selector);
   void sync_world(bool force_home_reset = false);

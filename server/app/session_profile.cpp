@@ -199,12 +199,14 @@ void apply_change(wire::GuestProfile& profile, const store::ProfileChange& chang
 }  // namespace
 
 bool Session::append_profile_commands(std::vector<wire::ReliableCommand>& commands,
-                                      std::uint32_t tick) {
+                                      std::uint32_t tick,
+                                      std::optional<std::uint64_t> known_version) {
   // A reward can commit after the batch read or while a request is deferred.
   // Use the version actually encoded to bound both notices and their receipt.
   auto& state = *state_;
-  const auto profile = stored_profile(sessions_.guests_, state, *sessions_.world_->catalog(), sessions_.router_,
-                                      sessions_.unix_seconds(), &state.profile_version);
+  const auto profile =
+      stored_profile(sessions_.guests_, state, *sessions_.world_->catalog(), sessions_.router_,
+                     sessions_.unix_seconds(), &state.profile_version, known_version);
   if (state.sent_profile_version < state.profile_version) {
     const auto pickups = sessions_.guests_.try_pickup_range(
         state.identity, state.sent_profile_version, state.profile_version);
@@ -226,12 +228,15 @@ bool Session::append_profile_commands(std::vector<wire::ReliableCommand>& comman
 
 wire::GuestProfile stored_profile(store::Guests& guests, const LogicalSession& state,
                                   const world::WorldCatalog& catalog,
-                                  const WorldRouter* router, double now, std::uint64_t* read_version) {
-  auto version = guests.profile_version(state.identity);
+                                  const WorldRouter* router, double now, std::uint64_t* read_version,
+                                  std::optional<std::uint64_t> known_version) {
   auto cached = state.cached_profile;
   if (cached && cached->identity != state.identity) {
     cached.reset();
   }
+  auto version = (known_version && (!cached || *known_version >= cached->version))
+                     ? *known_version
+                     : guests.profile_version(state.identity);
   if (!cached || cached->version != version) {
     std::vector<store::ProfileChange> changes;
     const bool complete = guests.profile_changes(

@@ -38,6 +38,19 @@ PublishEvents::PublishEvents(world::WorldRead world, std::uint64_t cursor) : flo
   std::sort(drops.begin(), drops.end(), [](const auto* a, const auto* b) {
     return a->entity != b->entity ? a->entity < b->entity : a->sequence < b->sequence;
   });
+  std::size_t max_slot = 0;
+  for (const auto& item : impacts) {
+    if (static_cast<std::size_t>(item.entity.slot) >= max_slot) {
+      max_slot = static_cast<std::size_t>(item.entity.slot) + 1;
+    }
+  }
+  impact_head_by_slot.assign(max_slot, invalid_impact);
+  impact_next.assign(impacts.size(), invalid_impact);
+  for (std::uint32_t idx = 0; idx < static_cast<std::uint32_t>(impacts.size()); ++idx) {
+    const auto slot = impacts[idx].entity.slot;
+    impact_next[idx] = impact_head_by_slot[slot];
+    impact_head_by_slot[slot] = idx;
+  }
 }
 
 std::span<const PublishEvents::Impact> PublishEvents::feedback_after(std::uint64_t cursor) const {
@@ -1301,6 +1314,8 @@ std::vector<Bytes> world_delta_records(LogicalSession& state, PhaseDurations& ph
       std::clamp(player ? player->camera_zoom : 1.0, 1.0, std::max(1.0, 1.2 * vision));
   const core::Vec2 visible_half{1040.0 * vision / camera_zoom, 590.0 * vision / camera_zoom};
   const bool crowded_aoi = entities.size() > 120;
+  const bool very_crowded_aoi = entities.size() > 240;
+  const bool extreme_crowded_aoi = entities.size() > 400;
   wire::SparseEntity delta(1);
   for (std::size_t i = 0; i < entities.size(); ++i) {
     const auto& entity = *entities[i].entity;
@@ -1493,6 +1508,8 @@ std::vector<Bytes> world_delta_records(LogicalSession& state, PhaseDurations& ph
     const bool is_other_decor_petal = entity.kind == world::EntityKind::petal && !is_own &&
                                       entity.owner.valid() &&
                                       !always_visible_other_petal(entity.petal);
+    const bool is_other_projectile = entity.kind == world::EntityKind::projectile && !is_own &&
+                                     !entity.projectile_attached;
     const bool is_squad_flower =
         entity.kind == world::EntityKind::player &&
         std::ranges::find(state.squad_accounts, entity.owner) != state.squad_accounts.end();
@@ -1500,14 +1517,36 @@ std::vector<Bytes> world_delta_records(LogicalSession& state, PhaseDurations& ph
         !exact_transform && !is_own && !is_squad_flower && !entity.projectile_attached &&
         (std::abs(entity.position.x - interest_center.x) > visible_half.x + entity.radius ||
          std::abs(entity.position.y - interest_center.y) > visible_half.y + entity.radius);
-    const bool stagger_skip = crowded_aoi && is_other_decor_petal && !teleported &&
-                              !attach_changed && (((state.world_tick + entity.id.slot) & 1u) != 0);
-    const float pos_deadzone = offscreen_margin       ? 16.0f
-                               : is_other_decor_petal ? 1.5f
-                                                      : 0.25f;
-    const std::uint16_t angle_deadzone = offscreen_margin       ? 2048u
-                                         : is_other_decor_petal ? 512u
-                                                                : 64u;
+    const std::uint64_t decor_stagger_mask = extreme_crowded_aoi ? 7u
+                                             : very_crowded_aoi  ? 3u
+                                                                 : 1u;
+    const bool stagger_skip =
+        !teleported && !attach_changed &&
+        ((crowded_aoi && is_other_decor_petal &&
+          (((state.world_tick + entity.id.slot) & decor_stagger_mask) != 0)) ||
+         (very_crowded_aoi && is_other_projectile &&
+          (((state.world_tick + entity.id.slot) & 1u) != 0)) ||
+         (extreme_crowded_aoi && offscreen_margin &&
+          (((state.world_tick + entity.id.slot) & 3u) != 0)));
+    const float pos_deadzone = offscreen_margin
+                                   ? (very_crowded_aoi ? 32.0f : 16.0f)
+                               : is_other_decor_petal
+                                   ? (extreme_crowded_aoi ? 5.0f : very_crowded_aoi ? 3.5f : 1.5f)
+                               : (very_crowded_aoi && is_other_projectile)
+                                   ? 3.0f
+                               : (extreme_crowded_aoi && !is_own && !is_squad_flower && !exact_transform)
+                                   ? 2.0f
+                                   : 0.25f;
+    const std::uint16_t angle_deadzone =
+        offscreen_margin
+            ? (very_crowded_aoi ? 4096u : 2048u)
+        : is_other_decor_petal
+            ? (extreme_crowded_aoi ? 2048u : very_crowded_aoi ? 1024u : 512u)
+        : (very_crowded_aoi && is_other_projectile)
+            ? 1024u
+        : (extreme_crowded_aoi && !is_own && !is_squad_flower && !exact_transform)
+            ? 512u
+            : 64u;
     const bool send_x =
         !stagger_skip &&
         (teleported || attach_changed ||
