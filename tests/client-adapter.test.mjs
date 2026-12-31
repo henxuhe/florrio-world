@@ -59,8 +59,22 @@ test('local frames suppress the Passkey reminder after account resets and heap g
 
 test('only the frozen JS can produce an auditable network adaptation', () => {
   const { source, audit } = adaptClient();
-  assert.equal(audit.changes.length, 3);
+  assert.equal(audit.changes.length, 5);
+  assert.deepEqual(
+    audit.changes.map((c) => c.id),
+    [
+      'http-discovery-url',
+      'websocket-url-before-validation',
+      'startup-hostname',
+      'pooled-offscreen-canvases',
+      'pooled-layer-canvases',
+    ],
+  );
   assert.match(source, /new URL\(a\)\)\.hostname!=\s*\(new URL\(b.url\)\)\.hostname/);
+  assert.ok(source.includes('window.__worldLocal.acquireCanvas(I,S,B)'));
+  assert.ok(source.includes('window.__worldLocal.releaseCanvas(x[ha])'));
+  assert.ok(source.includes('window.__worldLocal.beginLayer(x[wc],xc,yc,Rh,Sh)'));
+  assert.ok(source.includes('window.__worldLocal.endLayer(x[zc])'));
   const original = readFileSync(
     new URL(`../reference/${buildHash.slice(0, 8)}/client.js`, import.meta.url),
   );
@@ -1520,4 +1534,296 @@ test('Guild UI pager resists stale GET overwrites, per-frame fetch spam, and rap
   pendingPosts.shift().resolve({ ok: true, json: async () => guildPayload(2) });
   await Promise.all([p1, p2]);
   assert.equal(window.__worldGuildUi.getState().page, 2, 'Final page must settle cleanly on 2');
+});
+
+test('GPU canvas pools reuse case 75/76 layers and case 0/1 offscreens with strict state, clip, and eviction safety', () => {
+  for (const withNativeReset of [true, false]) {
+    let createdCanvases = 0;
+    let createdOffscreens = 0;
+    const drawImageCalls = [];
+    const mainCanvas = { id: 'canvas', width: 1280, height: 720 };
+
+    class MockCtx {
+      constructor(canvas, opts = {}) {
+        this.canvas = canvas;
+        this.opts = opts;
+        this.direction = 'ltr';
+        this.fillStyle = '#000000';
+        this.strokeStyle = '#000000';
+        this.lineWidth = 1;
+        this.lineCap = 'butt';
+        this.lineJoin = 'miter';
+        this.miterLimit = 10;
+        this.font = '10px sans-serif';
+        this.textAlign = 'start';
+        this.textBaseline = 'alphabetic';
+        this.globalAlpha = 1;
+        this.globalCompositeOperation = 'source-over';
+        this.lineDashOffset = 0;
+        this.imageSmoothingEnabled = true;
+        this._dash = [];
+        this._m = { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
+        this._stack = [];
+        this._pathOps = [];
+        this._clips = [];
+        this._clearRects = [];
+        this._resets = 0;
+        this._lost = false;
+      }
+      save() {
+        this._stack.push({
+          m: { ...this._m },
+          globalAlpha: this.globalAlpha,
+          globalCompositeOperation: this.globalCompositeOperation,
+          fillStyle: this.fillStyle,
+          strokeStyle: this.strokeStyle,
+          clipCount: this._clips.length,
+        });
+      }
+      restore() {
+        const s = this._stack.pop();
+        if (!s) return;
+        this._m = s.m;
+        this.globalAlpha = s.globalAlpha;
+        this.globalCompositeOperation = s.globalCompositeOperation;
+        this.fillStyle = s.fillStyle;
+        this.strokeStyle = s.strokeStyle;
+        this._clips.length = s.clipCount;
+      }
+      beginPath() { this._pathOps = []; }
+      rect(x, y, w, h) { this._pathOps.push({ op: 'rect', x, y, w, h }); }
+      clip() { this._clips.push([...this._pathOps]); }
+      setTransform(a, b, c, d, e, f) { this._m = { a, b, c, d, e, f }; }
+      getTransform() { return { ...this._m }; }
+      setLineDash(arr) { this._dash = [...arr]; }
+      getLineDash() { return [...this._dash]; }
+      clearRect(x, y, w, h) { this._clearRects.push({ x, y, w, h }); }
+      fillText() {}
+      strokeText() {}
+      drawImage(...args) {
+        if (this.canvas === mainCanvas) drawImageCalls.push({ alpha: this.globalAlpha, m: { ...this._m }, args });
+      }
+      isContextLost() { return this._lost; }
+    }
+    if (withNativeReset) {
+      MockCtx.prototype.reset = function () {
+        this._resets += 1;
+        this._stack.length = 0;
+        this._clips.length = 0;
+        this._pathOps.length = 0;
+        this._m = { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
+        this.globalAlpha = 1;
+        this.globalCompositeOperation = 'source-over';
+        this.direction = 'inherit';
+        this.fillStyle = '#000000';
+        this.strokeStyle = '#000000';
+        this.lineWidth = 1;
+        this.lineCap = 'butt';
+        this.lineJoin = 'miter';
+        this.miterLimit = 10;
+        this.font = '10px sans-serif';
+        this.textAlign = 'start';
+        this.textBaseline = 'alphabetic';
+        this._dash = [];
+        this.lineDashOffset = 0;
+        this.imageSmoothingEnabled = true;
+      };
+    }
+
+    class MockOffscreenCanvas {
+      constructor(w, h) {
+        createdOffscreens += 1;
+        this.width = w;
+        this.height = h;
+        this._ctx = null;
+      }
+      getContext(type, opts) {
+        if (!this._ctx) this._ctx = new MockCtx(this, opts);
+        return this._ctx;
+      }
+    }
+
+    const document = {
+      getElementById: (id) => (id === 'canvas' ? mainCanvas : null),
+      createElement: (tag) => {
+        assert.equal(tag, 'canvas');
+        createdCanvases += 1;
+        const c = {
+          width: 0,
+          height: 0,
+          _ctx: null,
+          getContext(type, opts) {
+            assert.equal(type, '2d');
+            if (!this._ctx) this._ctx = new MockCtx(c, opts);
+            return this._ctx;
+          },
+        };
+        return c;
+      },
+    };
+    const window = {
+      location: { href: 'http://localhost:8490/' },
+      localStorage: { getItem: () => null, setItem: () => {} },
+      Module: {},
+    };
+    vm.runInNewContext(localSource, {
+      window,
+      URL,
+      performance,
+      CanvasRenderingContext2D: MockCtx,
+      OffscreenCanvas: MockOffscreenCanvas,
+      document,
+    });
+
+    const api = window.__worldLocal;
+    const mainCtx = new MockCtx(mainCanvas);
+    mainCtx.direction = 'rtl';
+    mainCtx.fillStyle = '#ff00aa';
+    mainCtx.strokeStyle = '#112233';
+    mainCtx.lineWidth = 4;
+    mainCtx.lineCap = 'round';
+    mainCtx.lineJoin = 'bevel';
+    mainCtx.miterLimit = 6;
+    mainCtx.font = '700 18px Ubuntu';
+    mainCtx.textAlign = 'center';
+    mainCtx.setLineDash([5, 3]);
+    mainCtx.lineDashOffset = 2;
+    mainCtx.imageSmoothingEnabled = false;
+    mainCtx.globalAlpha = 0.45;
+    mainCtx.setTransform(2, 0, 0, 2, 310, 420);
+
+    // 1. beginLayer / endLayer: 64px bucketing, clip + empty path hygiene, 9-arg blit,
+    //    parent alpha preserved while layer alpha stays 1, and 0 extra allocations on reuse.
+    const l1 = api.beginLayer(mainCtx, 100, 120, 205, 205);
+    assert.equal(createdCanvases, 1);
+    assert.equal(l1.canvas.width, 256);
+    assert.equal(l1.canvas.height, 256);
+    assert.equal(l1.globalAlpha, 1, 'Layer must keep globalAlpha=1 so parent alpha applies once on blit');
+    assert.equal(l1.direction, 'rtl');
+    assert.equal(l1.fillStyle, '#ff00aa');
+    assert.equal(l1.strokeStyle, '#112233');
+    assert.equal(l1.lineWidth, 4);
+    assert.equal(l1.lineCap, 'round');
+    assert.equal(l1.lineJoin, 'bevel');
+    assert.equal(l1.miterLimit, 6);
+    assert.equal(l1.font, '700 18px Ubuntu');
+    assert.equal(l1.textAlign, 'center');
+    assert.deepEqual(l1.getLineDash(), [5, 3]);
+    assert.equal(l1.lineDashOffset, 2);
+    assert.equal(l1.imageSmoothingEnabled, false);
+    assert.deepEqual(l1.getTransform(), { a: 2, b: 0, c: 0, d: 2, e: 210, f: 300 });
+    assert.deepEqual(l1._clips, [[{ op: 'rect', x: 0, y: 0, w: 205, h: 205 }]]);
+    assert.equal(l1._pathOps.length, 0, 'beginPath() must clear clip rect before user drawing');
+
+    // Nested depth-2 layer while l1 is checked out allocates a second surface, then returns cleanly to l1.
+    const l2 = api.beginLayer(l1, 10, 20, 203, 207);
+    assert.notEqual(l2, l1);
+    assert.equal(createdCanvases, 2);
+    assert.equal(l2.canvas.width, 256);
+    assert.equal(l2.canvas.height, 256);
+    assert.equal(api.endLayer(l2), l1);
+    assert.equal(api.endLayer(l1), mainCtx);
+
+    assert.equal(drawImageCalls.length, 1);
+    assert.equal(drawImageCalls[0].alpha, 0.45);
+    assert.deepEqual(drawImageCalls[0].m, { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 });
+    assert.deepEqual(drawImageCalls[0].args, [l1.canvas, 0, 0, 205, 205, 100, 120, 205, 205]);
+    // Main ctx transform was restored by endLayer.
+    assert.deepEqual(mainCtx.getTransform(), { a: 2, b: 0, c: 0, d: 2, e: 310, f: 420 });
+
+    // Reusing slightly varying sizes (201x209 -> still 256x256 bucket) allocates ZERO new canvases!
+    for (let i = 0; i < 10; ++i) {
+      const reused = api.beginLayer(mainCtx, 50, 60, 200 + (i % 8), 200 + (i % 7));
+      assert.equal(api.endLayer(reused), mainCtx);
+    }
+    assert.equal(createdCanvases, 2, 'Bucketed layer reuse must not allocate new canvases');
+    assert.equal(api.getCanvasPoolStats().layerHits, 10);
+
+    // Oversized (>1024) and zero-sized layers are NOT pooled and free backing store immediately.
+    const big = api.beginLayer(mainCtx, 0, 0, 1200, 300);
+    assert.equal(big.canvas.width, 1200);
+    assert.equal(big.canvas.height, 300);
+    api.endLayer(big);
+    assert.equal(big.canvas.width, 0);
+    assert.equal(big.canvas.height, 0);
+
+    const drawCountBeforeZero = drawImageCalls.length;
+    const zero = api.beginLayer(mainCtx, 0, 0, 0, 50);
+    api.endLayer(zero);
+    assert.equal(drawImageCalls.length, drawCountBeforeZero, '0-width layer must skip drawImage');
+    assert.equal(zero.canvas.width, 0);
+    assert.equal(zero.canvas.height, 0);
+
+    // Context-lost pooled layer is discarded instead of returned.
+    const lostLayer = api.beginLayer(mainCtx, 0, 0, 200, 200);
+    lostLayer._lost = true;
+    api.endLayer(lostLayer);
+    assert.equal(lostLayer.canvas.width, 0);
+
+    // 2. acquireCanvas / releaseCanvas: exact size + flags key, OffscreenCanvas bypass,
+    //    case 7 resize re-keying, context-lost discard, and LRU eviction cap (96).
+    const beforeOff = createdCanvases;
+    const cA = api.acquireCanvas(66, 88, 2); // persistent, alpha=true
+    assert.equal(createdCanvases, beforeOff + 1);
+    assert.equal(cA.canvas.width, 66);
+    assert.equal(cA.canvas.height, 88);
+    assert.deepEqual({ ...cA.opts }, { storage: 'persistent', alpha: true, willReadFrequently: false });
+    cA.canvas.oncontextlost = () => {};
+    cA.canvas.oncontextrestored = () => {};
+    cA.globalAlpha = 0.2;
+    cA.fillStyle = '#123456';
+    api.releaseCanvas(cA);
+    assert.equal(cA.canvas.oncontextlost, null);
+    assert.equal(cA.canvas.oncontextrestored, null);
+    assert.equal(cA.canvas.width, 66, 'Pooled offscreen canvas must NOT tear down backing store');
+
+    // Different flags (alpha=false) must NOT reuse alpha=true canvas.
+    const cNoAlpha = api.acquireCanvas(66, 88, 0);
+    assert.notEqual(cNoAlpha, cA);
+    assert.equal(cNoAlpha.opts.alpha, false);
+    api.releaseCanvas(cNoAlpha);
+
+    // Matching size + flags reuses cA with clean reset state and zero DOM allocation!
+    const cA2 = api.acquireCanvas(66, 88, 2);
+    assert.equal(cA2, cA);
+    assert.equal(cA2.globalAlpha, 1);
+    assert.equal(cA2.fillStyle, '#000000');
+
+    // Simulate case 7 resizing checked-out canvas to 44x44 -> releases into 44x44:2 bucket!
+    cA2.canvas.width = 44;
+    cA2.canvas.height = 44;
+    api.releaseCanvas(cA2);
+    const cResized = api.acquireCanvas(44, 44, 2);
+    assert.equal(cResized, cA2);
+    api.releaseCanvas(cResized);
+
+    // flags & 4 uses OffscreenCanvas untouched and frees on release.
+    const off = api.acquireCanvas(64, 64, 6);
+    assert.equal(createdOffscreens, 1);
+    assert.ok(off.canvas instanceof MockOffscreenCanvas);
+    api.releaseCanvas(off);
+    assert.equal(off.canvas.width, 0);
+    assert.equal(off.canvas.height, 0);
+
+    // LRU cap: pooling > 96 distinct offscreen sizes evicts oldest and frees their backing store.
+    const batch = [];
+    for (let i = 1; i <= 105; ++i) {
+      batch.push(api.acquireCanvas(10 + i, 20, 2));
+    }
+    for (const item of batch) api.releaseCanvas(item);
+    const st = api.getCanvasPoolStats();
+    assert.equal(st.offscreenPooled, 96);
+    assert.ok(st.offscreenEvictions >= 9);
+    assert.equal(batch[0].canvas.width, 0, 'Oldest evicted offscreen canvas must be freed');
+    assert.equal(batch[104].canvas.width, 115, 'Newest pooled offscreen canvas must stay warm');
+
+    // 3. Guild/SuperCraft offscreen text cache must survive through endLayer's drawImage blit
+    //    and be cleared immediately afterward so reused pooled layers never leak stale text.
+    const layerText = api.beginLayer(mainCtx, 20, 30, 120, 28);
+    layerText.fillText('Super Craft', 4, 16);
+    api.endLayer(layerText);
+    const layerText2 = api.beginLayer(mainCtx, 20, 30, 120, 28);
+    assert.equal(layerText2, layerText, 'Pooled text layer should be reused');
+    api.endLayer(layerText2);
+  }
 });
