@@ -26,6 +26,12 @@ std::uint64_t first_life(core::WorldInstanceId id) {
   return ((id.value() - 1) << 32) + 1;
 }
 
+// Width of one drop merge topology cell. A search radius fits in at most two
+// cells per axis on either side of the drop's own cell.
+constexpr double drop_merge_cell_size = 3 * limits::drop_merge_radius;
+// The grid is a fast-path hint; beyond this many cells it stays disabled.
+constexpr double maximum_drop_merge_cells = 1'000'000;
+
 }  // namespace
 
 void WorldInstance::enable_event_diagnostics() {
@@ -48,6 +54,7 @@ WorldInstance::WorldInstance(core::WorldInstanceId id, std::shared_ptr<const Gar
   if (!id_.valid() || !map_ || !catalog_) {
     throw std::invalid_argument("WorldInstance requires an identity, map and content catalog");
   }
+  init_drop_merge_grid();
   if (trace_new_worlds) trace_.emplace();
   store_.set_erase_handler([this](core::EntityId entity) {
     orphaned_entities_.push_back(entity);
@@ -61,6 +68,112 @@ WorldInstance::WorldInstance(core::WorldInstanceId id, std::shared_ptr<const Gar
     const double radius = profile_value ? profile_value->radius : player_radius;
     return map_->resolve_move(from, target - from, radius);
   });
+}
+
+void WorldInstance::init_drop_merge_grid() {
+  drop_merge_grid_ready_ = false;
+  drop_cell_epoch_.clear();
+  drop_merge_grid_min_cell_x_ = 0;
+  drop_merge_grid_min_cell_y_ = 0;
+  drop_merge_grid_width_ = 0;
+  drop_merge_grid_height_ = 0;
+  drop_topology_epoch_ = 1;
+  drop_out_of_grid_epoch_ = 0;
+  const auto bounds = map_->bounds();
+  if (bounds.valid()) {
+    const double cells_x = std::ceil((bounds.max_x - bounds.min_x) / drop_merge_cell_size);
+    const double cells_y = std::ceil((bounds.max_y - bounds.min_y) / drop_merge_cell_size);
+    if (std::isfinite(cells_x) && std::isfinite(cells_y) && cells_x >= 1 && cells_y >= 1 &&
+        cells_x * cells_y <= maximum_drop_merge_cells) {
+      const auto width = static_cast<std::size_t>(cells_x);
+      const auto height = static_cast<std::size_t>(cells_y);
+      drop_merge_grid_min_cell_x_ = bounds.min_x;
+      drop_merge_grid_min_cell_y_ = bounds.min_y;
+      drop_merge_grid_width_ = static_cast<double>(width);
+      drop_merge_grid_height_ = static_cast<double>(height);
+      drop_cell_epoch_.assign(width * height, std::uint64_t{0});
+      drop_merge_grid_ready_ = true;
+    }
+  }
+  // Every existing drop starts unchecked. Registering their current cells
+  // leaves only the cells of drops that move later marked with the new epoch.
+  for (auto& drop : drops_) drop.merge_checked_epoch = 0;
+  for (const auto& drop : drops_) note_drop_position_change(drop.position);
+}
+
+void WorldInstance::note_drop_position_change(core::Vec2 position) {
+  if (drop_topology_epoch_ == std::numeric_limits<std::uint64_t>::max()) {
+    // Wraparound restarts the epoch log; every cached merge check is stale.
+    drop_topology_epoch_ = 1;
+    for (auto& drop : drops_) drop.merge_checked_epoch = 0;
+    std::fill(drop_cell_epoch_.begin(), drop_cell_epoch_.end(), std::uint64_t{0});
+    drop_out_of_grid_epoch_ = 0;
+  } else {
+    ++drop_topology_epoch_;
+  }
+  if (drop_merge_grid_ready_ && position.finite()) {
+    const double cell_x =
+        std::floor((position.x - drop_merge_grid_min_cell_x_) / drop_merge_cell_size);
+    const double cell_y =
+        std::floor((position.y - drop_merge_grid_min_cell_y_) / drop_merge_cell_size);
+    if (cell_x >= 0 && cell_y >= 0 && cell_x < drop_merge_grid_width_ &&
+        cell_y < drop_merge_grid_height_) {
+      const auto x = static_cast<std::size_t>(cell_x);
+      const auto y = static_cast<std::size_t>(cell_y);
+      drop_cell_epoch_[y * static_cast<std::size_t>(drop_merge_grid_width_) + x] =
+          drop_topology_epoch_;
+      return;
+    }
+  }
+  // A move the grid cannot pin invalidates every pending merge check.
+  drop_out_of_grid_epoch_ = drop_topology_epoch_;
+}
+
+bool WorldInstance::drop_merge_neighborhood_dirty(const DroppedItem& drop) const {
+  if (drop.merge_checked_epoch == drop_topology_epoch_) return false;
+  if (!drop_merge_grid_ready_) return true;
+  if (drop_out_of_grid_epoch_ > drop.merge_checked_epoch) return true;
+  if (!drop.position.finite()) return true;
+  const double own_x =
+      std::floor((drop.position.x - drop_merge_grid_min_cell_x_) / drop_merge_cell_size);
+  const double own_y =
+      std::floor((drop.position.y - drop_merge_grid_min_cell_y_) / drop_merge_cell_size);
+  if (!(own_x >= 0) || !(own_y >= 0) || !(own_x < drop_merge_grid_width_) ||
+      !(own_y < drop_merge_grid_height_)) {
+    return true;
+  }
+  const double radius = limits::drop_merge_radius;
+  const double first_x =
+      std::floor((drop.position.x - radius - drop_merge_grid_min_cell_x_) / drop_merge_cell_size);
+  const double last_x =
+      std::floor((drop.position.x + radius - drop_merge_grid_min_cell_x_) / drop_merge_cell_size);
+  const double first_y =
+      std::floor((drop.position.y - radius - drop_merge_grid_min_cell_y_) / drop_merge_cell_size);
+  const double last_y =
+      std::floor((drop.position.y + radius - drop_merge_grid_min_cell_y_) / drop_merge_cell_size);
+  if (!std::isfinite(first_x) || !std::isfinite(last_x) || !std::isfinite(first_y) ||
+      !std::isfinite(last_y)) {
+    return true;
+  }
+  // A cell is three radii wide, so the search spans at most two cells per
+  // axis. A wider span is an anomaly; fall back to a full check.
+  if (last_x - first_x > 2 || last_y - first_y > 2) return true;
+  const auto width = static_cast<std::size_t>(drop_merge_grid_width_);
+  const auto minimum_x = static_cast<std::size_t>(std::max(0.0, first_x));
+  const auto maximum_x = static_cast<std::size_t>(
+      std::min(last_x, drop_merge_grid_width_ - 1));
+  const auto minimum_y = static_cast<std::size_t>(std::max(0.0, first_y));
+  const auto maximum_y = static_cast<std::size_t>(
+      std::min(last_y, drop_merge_grid_height_ - 1));
+  if (minimum_x > maximum_x || minimum_y > maximum_y) return true;
+  std::uint64_t latest = 0;
+  for (auto y = minimum_y; y <= maximum_y; ++y) {
+    const auto row = y * width;
+    for (auto x = minimum_x; x <= maximum_x; ++x) {
+      latest = std::max(latest, drop_cell_epoch_[row + x]);
+    }
+  }
+  return latest > drop.merge_checked_epoch;
 }
 
 void WorldInstance::rebuild_spawn_slots() {
@@ -299,9 +412,10 @@ void WorldInstance::rebuild_snapshot() {
   snapshot_grid_.clear();
   friendly_effect_grid_.clear();
   friendly_psionic_mobs_.clear();
-  for (const auto& [id, value] : profiles_) {
+  for_each_non_drop_profile([&](const auto& entry) {
+    const auto& [id, value] = entry;
     if (!InteractionRules::in_contact_index(value, false)) {
-      continue;
+      return;
     }
     if (const auto* body = store_.find(id); body && body->alive) {
       if (value.kind == EntityKind::mob && value.owner.valid() && is_psionic_mob(value.mob)) {
@@ -310,7 +424,7 @@ void WorldInstance::rebuild_snapshot() {
       auto& grid = InteractionRules::friendly_effect(value) ? friendly_effect_grid_ : snapshot_grid_;
       grid.insert(id.slot, core::aabb_around(body->position, value.radius));
     }
-  }
+  });
 }
 
 void WorldInstance::step(double dt, const TickTasks& tasks) {

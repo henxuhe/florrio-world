@@ -122,7 +122,8 @@ void Sessions::end_rift(std::optional<core::AccountId> winner) {
                                             {1536, 3072}, account);
       const auto crown = target->spawn_drop(world::Petal::champion_crown, world::Rarity::unique,
                                             {2560, 3072}, account);
-      target->profile(basic)->lifetime = target->profile(crown)->lifetime = 0;
+      target->set_drop_lifetime(basic, 0);
+      target->set_drop_lifetime(crown, 0);
     }
   }
 }

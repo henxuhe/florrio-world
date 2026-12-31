@@ -17,6 +17,25 @@ EntityProfile* WorldInstance::profile(core::EntityId id) {
   return profiles_.find(id);
 }
 
+void WorldInstance::mark_profile_slot(core::EntityId id, bool non_drop) {
+  if (!id.valid()) return;
+  const auto slot = static_cast<std::size_t>(id.slot);
+  if (profile_non_drop_.size() <= slot) profile_non_drop_.resize(slot + 1, 1);
+  profile_non_drop_[slot] = non_drop ? 1 : 0;
+}
+
+void WorldInstance::clear_profile_slot(core::EntityId id) {
+  if (!id.valid()) return;
+  const auto slot = static_cast<std::size_t>(id.slot);
+  // A retired slot may be reused by a profile installed outside spawn_entity,
+  // so clearing returns it to the conservative non-drop default.
+  if (slot < profile_non_drop_.size()) profile_non_drop_[slot] = 1;
+}
+
+bool WorldInstance::profile_slot_is_non_drop(std::size_t slot) const {
+  return slot >= profile_non_drop_.size() || profile_non_drop_[slot] != 0;
+}
+
 core::EntityId WorldInstance::spawn_entity(EntityKind kind, std::string name, core::Vec2 position,
                                            double radius, double health, core::AccountId owner,
                                            core::LifeId owner_life) {
@@ -38,6 +57,7 @@ core::EntityId WorldInstance::spawn_entity(EntityKind kind, std::string name, co
   value.owner_life = owner_life;
   value.previous_position = position;
   profiles_[entity] = std::move(value);
+  mark_profile_slot(entity, kind != EntityKind::drop);
   if (kind == EntityKind::projectile) {
     track_projectile(entity);
   }
@@ -179,6 +199,7 @@ bool WorldInstance::erase_entity_impl(core::EntityId entity, bool compact_drops)
       }
     }
     profiles_.erase(entity);
+    clear_profile_slot(entity);
   }
   return true;
 }

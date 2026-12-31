@@ -92,7 +92,8 @@ void WorldInstance::update_mobs(double dt, const TickTasks& tasks) {
   MobTargets candidates(*this);
   auto& targets = candidates.targets;
   std::vector<core::EntityId> expired_summons;
-  for (const auto& [entity, value] : profiles_) {
+  for_each_non_drop_profile([&](const auto& entry) {
+    const auto& [entity, value] = entry;
     if (value.kind == EntityKind::mob &&
         (value.owner.valid() || value.mob == Mob::termite_mound ||
          (value.mob == Mob::tomb && value.health <= 0)) &&
@@ -100,7 +101,7 @@ void WorldInstance::update_mobs(double dt, const TickTasks& tasks) {
         elapsed_ + 1e-9 >= value.lifetime) {
       expired_summons.push_back(entity);
     }
-  }
+  });
   for (const auto entity : expired_summons) {
     const auto* value = profile(entity);
     const auto* body = store_.find(entity);
@@ -135,13 +136,14 @@ void WorldInstance::update_mobs(double dt, const TickTasks& tasks) {
   };
   std::vector<std::vector<core::EntityId>> segments;
   std::vector<std::pair<core::EntityId, double>> carried_attacks;
-  for (auto& [entity, mob] : profiles_) {
+  for_each_non_drop_profile([&](auto& entry) {
+    auto& [entity, mob] = entry;
     if (mob.kind != EntityKind::mob || mob.map_object != MapObjectKind::none || mob.health <= 0) {
-      continue;
+      return;
     }
     auto* body = store_.find(entity);
     if (!body || !body->alive) {
-      continue;
+      return;
     }
 
     if (mob.mob == Mob::gambler && elapsed_ >= mob.npc_next_chat) update_npc_chat(entity);
@@ -153,7 +155,7 @@ void WorldInstance::update_mobs(double dt, const TickTasks& tasks) {
         segments.resize(brain.segment_index + 1);
       }
       segments[brain.segment_index].push_back(entity);
-      continue;
+      return;
     }
     if (!brain.behavior) {
       brain.behavior = &catalog_->mob_behavior(mob.mob);
@@ -188,7 +190,7 @@ void WorldInstance::update_mobs(double dt, const TickTasks& tasks) {
       brain.follow_distance = mob.radius * 2.2;
     }
     if (brain.hatch_time == elapsed_) {
-      continue;
+      return;
     }
 
     // Combat timers and follower chains (including the Centipede burial
@@ -206,7 +208,7 @@ void WorldInstance::update_mobs(double dt, const TickTasks& tasks) {
                            mob.status.undead(elapsed_) || mob.mob == Mob::beetle_pharaoh;
     if (!full_rate && !due(*body)) {
       brain.lod_pending_dt += dt;
-      continue;
+      return;
     }
     const double mob_dt = brain.lod_pending_dt + dt;
     brain.lod_pending_dt = 0;
@@ -392,13 +394,13 @@ void WorldInstance::update_mobs(double dt, const TickTasks& tasks) {
         }
         mob.knockback = {};
         carried_attacks.emplace_back(entity, mob_dt);
-        continue;
+        return;
       }
     }
     if (mob.mob == Mob::gambler) update_npc_equipment(entity, mob_dt);
     if (mob.status.shocked(elapsed_)) {
       brain.movement_velocity = {};
-      continue;
+      return;
     }
 
     const auto previous_target = brain.target;
@@ -425,7 +427,7 @@ void WorldInstance::update_mobs(double dt, const TickTasks& tasks) {
       }
     }
     move_mob(candidates, entity, mob, brain, body, target, mob_dt);
-  }
+  });
   for (const auto& layer : segments) {
     for (const auto entity : layer) {
       auto& brain = mob_brains_[entity];

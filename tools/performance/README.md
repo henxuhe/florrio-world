@@ -77,7 +77,7 @@ JSON 的 `budgetMs` 为实际测试步长，`publishMs` 和 `publishes` 记录�
 - 各分布包含平均值、P50/P95/P99、最大值和超过规则中模拟间隔的 tick 数。
 - `firstStepMs`：导航预先准备好后的第一次模拟，包含首次生态填充；不包含地图加载与导航构建。
 - `slowestTicks`：最慢五个 tick 的模拟、投影、进程 CPU 耗时及同 tick 世界事件计数；
-  摘要整理在计时区间外。`begin/end/maxEntities` 用于识别生态规模变化。
+  摘要整理在计时区间外。`begin/end/maxEntities` 与 `begin/endDrops` 用于识别生态与掉落规模变化。
   多线程时进程 CPU 为各线程累计，可能大于该 tick 的墙钟耗时。
 - `aliveFraction` 和 `respawns` 校验玩家负载。死亡后通过普通重生队列继续，
   不增加生命值或修改战斗规则；默认原地攻击，`--moving` 改为连续转向移动。
@@ -106,8 +106,12 @@ JSON 的 `budgetMs` 为实际测试步长，`publishMs` 和 `publishes` 记录�
 `--random-moving` 每 10..49 tick 随机改变方向和鼠标距离，沿途持续攻击；
 每个玩家的移动随机流独立于世界模拟。`--loadout starter` 使用初始配装，
 `mixed` 使用 Common Basic、Light、Missile、Pollen、Rose，经过正式库存与装备接口写入临时存档。
-`--drops-per-player 0..80` 默认关闭，启用时至少预热 5 步，在预热最后 4 步前一次性放置
-玩家专属的 Basic 掉落，间距 165。之后仍按普通规则拾取、过期和死亡结算，不持续补足。
+`--drops-per-player 0..2000` 与 `--drops-per-map 0..102400` 默认关闭，启用时均至少预热 5 步。
+`--drops-per-player` 在预热最后 4 步前一次性放置玩家专属的 Basic 掉落（最多 80 个时保持
+10 列、间距 165 的原始布局；超过 80 个时按 ceil(sqrt(n)) 列居中排布，间距仍为 165）。
+`--drops-per-map` 在预热最后 4 步前按地图边界网格一次性放置图内掉落，优先归属该图玩家，
+否则使用 64 个合成账户；相邻格交替类型与归属以避免合并。之后仍按普通规则拾取、过期和
+死亡结算，不持续补足。
 这是放大快照的合成负载，不是对线上实体构成的推断。对比时同时检查 `frozenEntitiesMean`、
 `snapshotBytesMean`、发布次数及玩家存活比例，不要只按入场人数换算。
 死亡和重生按会话当前所在地图处理。每个逻辑玩家使用一个物理会话并及时确认，

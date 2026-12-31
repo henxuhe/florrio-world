@@ -438,6 +438,15 @@ struct DroppedItem {
   // Keep the original collector for retries after the corpse has left the map.
   core::LifeId death_pickup_life{};
   core::EntityId death_pickup_body{};
+  // Caches mirrored from the authoritative EntityProfile state: expires_at
+  // mirrors EntityProfile::lifetime, map_pickup mirrors
+  // EntityProfile::map_pickup, merge_checked_epoch is the drop topology epoch
+  // of the last merge check, and moving marks a drop still settling toward its
+  // destination. They never replace the authoritative profile fields.
+  double expires_at{};
+  std::uint64_t merge_checked_epoch{};
+  bool map_pickup{};
+  bool moving{};
 };
 
 // One queued damage application. Mitigation (armor, evasion, shield, status)

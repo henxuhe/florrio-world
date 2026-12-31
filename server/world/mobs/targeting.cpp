@@ -112,7 +112,8 @@ void WorldInstance::collect_mob_targets(MobTargets& candidates) {
     }
   }
   bool has_mecha_flower = false;
-  for (const auto& [entity, candidate] : profiles_) {
+  for_each_non_drop_profile([&](const auto& entry) {
+    const auto& [entity, candidate] = entry;
     has_mecha_flower |= candidate.mob == Mob::mecha_flower;
     if (candidate.kind == EntityKind::mob && is_friendly_body(candidate)) {
       candidates.summoned_targets.push_back(entity);
@@ -121,7 +122,7 @@ void WorldInstance::collect_mob_targets(MobTargets& candidates) {
         !candidate.orbit) {
       candidates.honey_targets.push_back(entity);
     }
-  }
+  });
   // Membership is frozen, positions are live. A recycled slot must not inherit
   // the eligibility of a retired target during this same AI pass.
   if (candidates.summoned_targets.size() > 16) {
@@ -131,13 +132,14 @@ void WorldInstance::collect_mob_targets(MobTargets& candidates) {
     }
   }
   if (has_mecha_flower) {
-    for (const auto& [id, candidate] : profiles_) {
-      if (is_mecha_mob(candidate.mob) || !candidates.interactions.combat_mob(candidate)) continue;
+    for_each_non_drop_profile([&](const auto& entry) {
+      const auto& [id, candidate] = entry;
+      if (is_mecha_mob(candidate.mob) || !candidates.interactions.combat_mob(candidate)) return;
       if (candidates.non_mecha_generations.empty()) {
         candidates.non_mecha_generations.resize(profiles_.slot_count());
       }
       candidates.non_mecha_generations[id.slot] = id.generation;
-    }
+    });
   }
 }
 

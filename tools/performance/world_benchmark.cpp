@@ -7,6 +7,7 @@
 #include "wire/identity.hpp"
 #include "wire/protocol.hpp"
 #include "world/world_event_debug.hpp"
+#include "world/world_limits.hpp"
 
 #include <algorithm>
 #include <array>
@@ -41,7 +42,7 @@ struct Options {
   std::string map = "all";
   std::size_t players = 0, ticks = 1000, warmup = 200;
   std::size_t world_threads = 0;
-  std::size_t drops_per_player = 0;
+  std::size_t drops_per_player = 0, drops_per_map = 0;
   std::uint64_t seed = 1;
   std::uint64_t step_ms = 0, publish_ms = 0;
   double minimum_seconds = 0;
@@ -96,7 +97,12 @@ Options options(int argc, char** argv) {
         result.players = integer(value);
       } else if (arg == "--drops-per-player") {
         result.drops_per_player = integer(value);
-        if (result.drops_per_player > 80) throw std::invalid_argument("Expected 0..80 drops per player");
+        if (result.drops_per_player > 2000) throw std::invalid_argument("Expected 0..2000 drops per player");
+      } else if (arg == "--drops-per-map") {
+        result.drops_per_map = integer(value);
+        if (result.drops_per_map > world::limits::maximum_drops) {
+          throw std::invalid_argument("Expected 0..102400 drops per map");
+        }
       } else if (arg == "--ticks") {
         result.ticks = integer(value);
       } else if (arg == "--warmup") {
@@ -128,7 +134,7 @@ Options options(int argc, char** argv) {
     }
   }
   if (result.players > 1024 || result.ticks == 0 || result.ticks > 10'000'000 ||
-      (result.drops_per_player && result.warmup < 5) ||
+      ((result.drops_per_player || result.drops_per_map) && result.warmup < 5) ||
       result.warmup > 1'000'000 || result.minimum_seconds > 3600 || result.world_threads > 64 ||
       (result.all_worlds && result.map == "all") || (result.distribute && !result.all_worlds) ||
       (result.clustered && result.spread) ||
@@ -136,8 +142,8 @@ Options options(int argc, char** argv) {
       (result.loadout != "starter" && result.loadout != "mixed")) {
     throw std::invalid_argument(
         "Invalid workload bounds; --all-worlds requires one --map, "
-        "--distribute requires --all-worlds, --drops-per-player requires at least 5 warmup ticks, "
-        "--loadout is starter|mixed");
+        "--distribute requires --all-worlds, --drops-per-player and --drops-per-map require "
+        "at least 5 warmup ticks, --loadout is starter|mixed");
   }
   return result;
 }
@@ -448,7 +454,15 @@ void run(const Options& opts, const app::StartupIdentity& identity, const core::
     }
     return count;
   };
-  std::size_t begin_entities{}, max_entities{}, measured{};
+  const auto drop_count = [&] {
+    std::size_t count{};
+    for (const auto& [name, instance] : router.worlds()) {
+      (void)name;
+      count += std::as_const(*instance).drops().size();
+    }
+    return count;
+  };
+  std::size_t begin_entities{}, max_entities{}, measured{}, begin_drops{};
   Clock::time_point measurement_start;
   for (std::size_t step = 0;; ++step) {
     if (opts.drops_per_player && step + 4 == opts.warmup) {
@@ -460,17 +474,72 @@ void run(const Options& opts, const app::StartupIdentity& identity, const core::
         const auto* player = instance->players().find_account(account);
         const auto* body = player ? std::as_const(*instance).bodies().find(player->body) : nullptr;
         if (!body) throw std::runtime_error("Benchmark drop owner has not joined");
+        // Up to 80 drops keep the original 10-column layout; larger workloads
+        // use a ceil(sqrt(n)) column grid centered on the owner. The 165
+        // spacing keeps every card outside merge range.
+        const auto columns = opts.drops_per_player > 80
+            ? static_cast<std::size_t>(std::ceil(std::sqrt(static_cast<double>(opts.drops_per_player))))
+            : std::size_t{10};
+        const auto rows = opts.drops_per_player > 80
+            ? (opts.drops_per_player + columns - 1) / columns : std::size_t{8};
         for (std::size_t i = 0; i < opts.drops_per_player; ++i) {
-          const core::Vec2 offset{(static_cast<double>(i % 10) - 4.5) * 165,
-                                  (static_cast<double>(i / 10) - 3.5) * 165};
+          const core::Vec2 offset{
+              (static_cast<double>(i % columns) - static_cast<double>(columns - 1) / 2.0) * 165,
+              (static_cast<double>(i / columns) - static_cast<double>(rows - 1) / 2.0) * 165};
           instance->spawn_drop(world::Petal::basic, world::Rarity::common,
                                body->position + offset, account);
+        }
+      }
+    }
+    if (opts.drops_per_map && step + 4 == opts.warmup) {
+      // Seed once, outside the timed interval. Spread map-wide cards uniformly
+      // over the map bounds, one per grid cell, so neighbours differ in owner
+      // and type and stay non-merging; normal pickup, motion and expiry continue
+      // afterwards. Owners prefer the players of the map and fall back to 64
+      // synthetic accounts.
+      const std::array kinds{world::Petal::basic, world::Petal::rose,
+                             world::Petal::light, world::Petal::missile};
+      constexpr std::size_t synthetic_owners = 64;
+      for (const auto& [name, instance] : router.worlds()) {
+        (void)name;
+        std::vector<core::AccountId> owners;
+        for (const auto& client : clients) {
+          const auto account = client->session.account();
+          if (router.world_for(account) == instance.get()) owners.push_back(account);
+        }
+        if (owners.empty()) {
+          owners.reserve(synthetic_owners);
+          for (std::size_t i = 0; i < synthetic_owners; ++i) {
+            owners.push_back(core::AccountId(2'000'000 + i));
+          }
+        }
+        const auto& bounds = instance->map().bounds();
+        const auto width = bounds.max_x - bounds.min_x;
+        const auto height = bounds.max_y - bounds.min_y;
+        // Columns follow the map aspect ratio so cells stay roughly square.
+        const auto columns = std::max<std::size_t>(1, static_cast<std::size_t>(
+            std::ceil(std::sqrt(static_cast<double>(opts.drops_per_map) * width / height))));
+        const auto rows = (opts.drops_per_map + columns - 1) / columns;
+        for (std::size_t i = 0; i < opts.drops_per_map; ++i) {
+          const auto column = i % columns;
+          const auto row = i / columns;
+          // Neighbouring cells differ in both owner and type, so cards within
+          // merge range never share the (owner, type, rarity) merge key.
+          const core::Vec2 position{
+              bounds.min_x + (static_cast<double>(column) + 0.5) * width /
+                                 static_cast<double>(columns),
+              bounds.min_y + (static_cast<double>(row) + 0.5) * height /
+                                 static_cast<double>(rows)};
+          instance->spawn_drop(kinds[(column + 2 * row) % kinds.size()],
+                               world::Rarity::common, position,
+                               owners[(column + 3 * row) % owners.size()]);
         }
       }
     }
     if (step == opts.warmup) {
       measurement_start = Clock::now();
       begin_entities = entity_count();
+      begin_drops = drop_count();
       for (auto& client : clients) {
         client->bytes = client->frames = 0;
         client->distance = 0;
@@ -675,6 +744,7 @@ void run(const Options& opts, const app::StartupIdentity& identity, const core::
             << ",\"randomMoving\":" << (opts.random_moving ? "true" : "false")
             << ",\"loadout\":" << std::quoted(opts.loadout)
             << ",\"dropsPerPlayer\":" << opts.drops_per_player
+            << ",\"dropsPerMap\":" << opts.drops_per_map
             << ",\"worlds\":" << router.worlds().size() << ",\"players\":" << opts.players
             << ",\"worldThreads\":" << router.simulation_threads()
             << ",\"workerThreads\":" << router.worker_threads()
@@ -686,6 +756,7 @@ void run(const Options& opts, const app::StartupIdentity& identity, const core::
             << ",\"publishMs\":" << static_cast<double>(publish_ns) / 1e6
             << ",\"publishes\":" << publishes << ",\"firstStepMs\":" << first_ms
             << ",\"beginEntities\":" << begin_entities << ",\"endEntities\":" << entity_count()
+            << ",\"beginDrops\":" << begin_drops << ",\"endDrops\":" << drop_count()
             << ",\"maxEntities\":" << max_entities << ",\"respawns\":" << respawns
             << ",\"admissionRetries\":" << admission_retries << ",\"movedClients\":" << moved_clients
             << ",\"aliveFraction\":"
@@ -812,7 +883,8 @@ int main(int argc, char** argv) {
   try {
     if (argc == 2 && std::string(argv[1]) == "--help") {
       std::cout << "world_benchmark [--map all|MAP] [--players 0..1024] [--ticks N] "
-                   "[--warmup N] [--seed N] [--world-threads 0..64] [--drops-per-player 0..80] "
+                   "[--warmup N] [--seed N] [--world-threads 0..64] [--drops-per-player 0..2000] "
+                   "[--drops-per-map 0..102400] "
                    "[--step-ms 1..1000] [--publish-ms 1..1000] [--min-seconds N] "
                    "[--all-worlds] [--distribute] [--clustered|--spread] [--loadout starter|mixed] "
                    "[--moving|--random-moving] [--pipeline serial|frozen|overlap] [--paced]\n";

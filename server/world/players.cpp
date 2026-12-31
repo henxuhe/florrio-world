@@ -186,12 +186,13 @@ void WorldInstance::apply_join(const JoinQueueEntry& entry) {
 
 void WorldInstance::remove_owned_entities(core::LifeId life) {
   std::vector<core::EntityId> removed;
-  for (const auto& [entity, value] : profiles_) {
+  for_each_non_drop_profile([&](const auto& entry) {
+    const auto& [entity, value] = entry;
     if (value.owner_life == life && value.kind != EntityKind::player &&
         value.kind != EntityKind::drop) {
       removed.push_back(entity);
     }
-  }
+  });
   for (const auto i : petal_indices(life)) {
     const auto& slot = petal_slots_[i];
     if (slot.crown_source.valid()) removed.push_back(slot.entity);
@@ -781,7 +782,7 @@ void WorldInstance::update_knockback(double dt, const TickTasks& tasks) {
   const auto moved = tasks.collect<Moved>(profiles_.slot_count(), 2048, [&](std::size_t slot,
                                                                            Moved& changes) {
     auto* entry = profiles_.find_slot(slot);
-    if (!entry) return;
+    if (!entry || !profile_slot_is_non_drop(slot)) return;
     auto& [entity, value] = *entry;
     value.knockback_displacement = {};
     const bool ground_uranium = value.kind == EntityKind::petal &&

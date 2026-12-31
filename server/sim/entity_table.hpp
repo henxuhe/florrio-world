@@ -53,6 +53,9 @@ class EntityTable {
   [[nodiscard]] Entry* find_slot(std::size_t slot) {
     return slot < slots_.size() ? slots_[slot].get() : nullptr;
   }
+  [[nodiscard]] const Entry* find_slot(std::size_t slot) const {
+    return slot < slots_.size() ? slots_[slot].get() : nullptr;
+  }
 
   [[nodiscard]] const T* find(core::EntityId id) const {
     if (id.slot >= slots_.size()) return nullptr;

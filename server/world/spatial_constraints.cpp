@@ -236,7 +236,7 @@ void WorldInstance::resolve_body_collisions(double dt, const TickTasks& tasks) {
   auto blocks = tasks.collect<Preparation>(profiles_.slot_count(), 512,
                                            [&](std::size_t slot, Preparation& block) {
     auto* entry = profiles_.find_slot(slot);
-    if (!entry) return;
+    if (!entry || !profile_slot_is_non_drop(slot)) return;
     auto& [id, value] = *entry;
     auto* body = store_.find(id);
     if (!body || !body->alive) return;

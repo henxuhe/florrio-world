@@ -360,16 +360,24 @@ void WorldInstance::InterestGrid::rebuild(const WorldInstance& world) {
     bucket.clear();
   }
   padding = 0;
-  for (const auto& [id, value] : world.profiles_) {
-    const auto* body = world.store_.find(id);
-    if (!body) {
-      continue;
-    }
-    const auto x = cell(body->position.x, bounds.min_x, bounds.max_x);
-    const auto y = cell(body->position.y, bounds.min_y, bounds.max_y);
+  const auto insert = [&](core::EntityId id, const EntityProfile& value, const auto& body) {
+    const auto x = cell(body.position.x, bounds.min_x, bounds.max_x);
+    const auto y = cell(body.position.y, bounds.min_y, bounds.max_y);
     cells[y * width + x].push_back(
         {id, &value, value.kind == EntityKind::drop ? value.owner : core::AccountId{}});
     padding = std::max(padding, value.display_radius);
+  };
+  world.for_each_non_drop_profile([&](const auto& entry) {
+    const auto* body = world.store_.find(entry.first);
+    if (!body) return;
+    insert(entry.first, entry.second, *body);
+  });
+  for (const auto& drop : world.drops_) {
+    const auto* entry = world.profiles_.find_slot(drop.entity.slot);
+    if (!entry || entry->first != drop.entity) continue;
+    const auto* body = world.store_.find(drop.entity);
+    if (!body) continue;
+    insert(drop.entity, entry->second, *body);
   }
 }
 

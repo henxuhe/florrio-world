@@ -234,6 +234,10 @@ void WorldInstance::update_hel_daily_sacrifice() {
   if (auto* value = profile(entity)) {
     value->lifetime = 0;
   }
+  // The dense drop cache mirrors the profile lifetime; the daily offering is permanent.
+  if (!drops_.empty() && drops_.back().entity == entity) {
+    drops_.back().expires_at = 0;
+  }
 }
 
 void WorldInstance::update_spawn_areas() {

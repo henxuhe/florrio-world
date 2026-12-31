@@ -466,7 +466,7 @@ void WorldInstance::update_statuses(double dt, const TickTasks& tasks) {
   auto blocks = tasks.collect<Effects>(profiles_.slot_count(), 1024, [&](std::size_t slot,
                                                                        Effects& effects) {
     auto* entry = profiles_.find_slot(slot);
-    if (!entry) return;
+    if (!entry || !profile_slot_is_non_drop(slot)) return;
     auto& [entity, value] = *entry;
     auto* body = store_.find(entity);
     if (!body || !body->alive) {

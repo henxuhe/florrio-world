@@ -201,12 +201,14 @@ bool WorldInstance::evacuate_termite_mound(
       pending = true;
       continue;
     }
+    const auto lifetime = remap_time(original->lifetime);
     const auto spawned = destination.spawn_drop(
         drop.kind, drop.rarity, *point, drop.owner, drop.count);
     // A pending pickup may already reference this key; moving it must not mint
     // a second economy operation.
     destination.drops_.back().key = drop.key;
-    destination.profile(spawned)->lifetime = remap_time(original->lifetime);
+    destination.drops_.back().expires_at = lifetime;
+    destination.profile(spawned)->lifetime = lifetime;
     erase_entity(drop.entity);
   }
   return !pending;

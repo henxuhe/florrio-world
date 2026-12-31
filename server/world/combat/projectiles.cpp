@@ -594,7 +594,7 @@ void WorldInstance::refresh_web_slow(const TickTasks& tasks) {
   auto blocks = tasks.collect<BeforeMovement>(profiles_.slot_count(), 2048,
                                               [&](std::size_t slot, BeforeMovement& block) {
     auto* entry = profiles_.find_slot(slot);
-    if (!entry) return;
+    if (!entry || !profile_slot_is_non_drop(slot)) return;
     auto& [entity, value] = *entry;
     if (const auto* body = store_.find(entity)) value.previous_position = body->position;
     value.status.web_slow_factor = 1;
@@ -620,14 +620,15 @@ void WorldInstance::refresh_web_slow(const TickTasks& tasks) {
   const bool wild_only = player_webs < grid_threshold && web_count - player_webs >= grid_threshold;
   if (dense) {
     snapshot_grid_.clear();
-    for (auto& [id, part] : profiles_) {
-      if (!InteractionRules::in_contact_index(part, true) || part.health <= 0) continue;
+    for_each_non_drop_profile([&](auto& entry) {
+      auto& [id, part] = entry;
+      if (!InteractionRules::in_contact_index(part, true) || part.health <= 0) return;
       if (wild_only && !interactions.can_target({AttackSource::Side::wild, {}},
-                                                health_owner(part), Attack::ground)) continue;
+                                                health_owner(part), Attack::ground)) return;
       if (const auto* body = store_.find(id); body && body->alive) {
         snapshot_grid_.insert(id.slot, core::aabb_around(body->position, part.radius));
       }
-    }
+    });
   }
   std::vector<std::size_t> candidates;
   for (const auto& [entity, source] : blocks | std::views::transform(&BeforeMovement::webs) |

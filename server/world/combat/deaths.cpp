@@ -42,7 +42,8 @@ void WorldInstance::settle_deaths(const TickTasks& tasks) {
   const auto depleted = tasks.collect<Entities>(profiles_.slot_count(), 2048,
                                                 [&](std::size_t slot, Entities& ids) {
     const auto* entry = profiles_.find_slot(slot);
-    if (entry && entry->second.health <= 0) ids.push_back(entry->first);
+    if (!entry || !profile_slot_is_non_drop(slot)) return;
+    if (entry->second.health <= 0) ids.push_back(entry->first);
   });
   if (std::ranges::all_of(depleted, [](const auto& ids) { return ids.empty(); })) return;
   std::map<core::EntityId, core::EntityId> depleted_petal_source;
@@ -235,7 +236,7 @@ void WorldInstance::settle_deaths(const TickTasks& tasks) {
       const auto links = tasks.collect<Relationships>(profiles_.slot_count(), 1024,
           [&](std::size_t slot, Relationships& found) {
         const auto* entry = profiles_.find_slot(slot);
-        if (!entry) return;
+        if (!entry || !profile_slot_is_non_drop(slot)) return;
         const auto& [other, part] = *entry;
         if (dying(part.health_owner)) found.shared.emplace_back(part.health_owner, other);
         const auto* brain = mob_brains_.find(other);

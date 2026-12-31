@@ -32,23 +32,33 @@ void WorldInstance::rebuild_pyramid_lights() const {
   } else {
     pyramid_light_index_->clear();
   }
-  for (const auto& [entity, value] : profiles_) {
+  for_each_non_drop_profile([&](const auto& entry) {
+    const auto& [entity, value] = entry;
     const auto* body = store_.find(entity);
     if (!body || !body->alive) {
-      continue;
+      return;
     }
     double radius{};
     if (value.kind == EntityKind::player) {
       radius = flower_light;
     } else if (value.kind == EntityKind::mob && value.owner.valid()) {
       radius = summon_light;
-    } else if (value.kind == EntityKind::drop && !value.map_pickup) {
-      // Native f2421/f2371 skips the drop light circle for Map pickups (drop+36 == 1).
-      radius = drop_light;
     }
     if (radius > 0) {
       pyramid_light_radii_[entity] = radius + value.display_radius + light_fringe;
     }
+  });
+  for (const auto& drop : drops_) {
+    // Native f2421/f2371 skips the drop light circle for Map pickups (drop+36 == 1).
+    if (drop.map_pickup) {
+      continue;
+    }
+    const auto* body = store_.find(drop.entity);
+    const auto* value = profile(drop.entity);
+    if (!body || !body->alive || !value) {
+      continue;
+    }
+    pyramid_light_radii_[drop.entity] = drop_light + value->display_radius + light_fringe;
   }
   for (const auto& slot : petal_slots_) {
     if (slot.kind != Petal::bulb || slot.disabled || slot.reload_remaining > 0 ||
@@ -123,8 +133,7 @@ bool WorldInstance::try_spawn_pyramid_map() {
   }
   std::vector<core::Vec2> existing_maps;
   for (const auto& drop : drops_) {
-    const auto* value = profile(drop.entity);
-    const auto* body = value && value->map_pickup ? store_.find(drop.entity) : nullptr;
+    const auto* body = drop.map_pickup ? store_.find(drop.entity) : nullptr;
     if (body && body->alive) {
       existing_maps.push_back(body->position);
     }
@@ -198,10 +207,8 @@ void WorldInstance::update_pyramid() {
   if (elapsed_ < pyramid_next_map_) {
     return;
   }
-  const auto count = std::ranges::count_if(drops_, [this](const auto& drop) {
-    const auto* value = profile(drop.entity);
-    return value && value->map_pickup;
-  });
+  const auto count =
+      std::ranges::count_if(drops_, [](const auto& drop) { return drop.map_pickup; });
   if (count >= static_cast<std::ptrdiff_t>(limits::pyramid_map_limit)) {
     pyramid_next_map_ =
         elapsed_ + rng_.unit(core::RngStream::ecology) * limits::pyramid_map_spawn_interval;
@@ -220,10 +227,11 @@ void WorldInstance::reset_pyramid() {
   const auto next = std::make_shared<const GardenMap>(
       GardenMap::generate_pyramid(seed, catalog_->rift_mode()));
   std::vector<core::EntityId> removed, survivors;
-  for (const auto& [entity, value] : profiles_) {
+  for_each_non_drop_profile([&](const auto& entry) {
+    const auto& [entity, value] = entry;
     if (value.kind == EntityKind::player ||
         (value.owner_life.valid() && value.kind == EntityKind::petal && value.orbit)) {
-      continue;
+      return;
     }
     if (value.kind == EntityKind::mob && !value.owner.valid() &&
         value.rarity == Rarity::super && value.health > 0 &&
@@ -232,7 +240,15 @@ void WorldInstance::reset_pyramid() {
     } else {
       removed.push_back(entity);
     }
+  });
+  for (const auto& drop : drops_) {
+    removed.push_back(drop.entity);
   }
+  // Restore slot order across the two sources so erasures follow the original
+  // profile scan order.
+  std::ranges::sort(removed, [](core::EntityId left, core::EntityId right) {
+    return left.slot < right.slot;
+  });
   // Spawn-slot pointers still refer to the old map while its mobs are erased.
   for (const auto entity : removed) {
     erase_entity(entity);
@@ -253,6 +269,8 @@ void WorldInstance::reset_pyramid() {
   pyramid_light_index_.reset();
   pyramid_light_dirty_ = true;
   interest_index_state_ = InterestIndex::unavailable;
+  // The map bounds changed and every drop of the previous layout is gone.
+  init_drop_merge_grid();
   pyramid_maps_.clear();
   reentry_points_.clear();
   checkpoints_.clear();
@@ -269,7 +287,8 @@ void WorldInstance::reset_pyramid() {
     const auto destination = point.value_or(spawn_point());
     const auto offset = destination - body->position;
     (void)players_.relocate(player.life, destination);
-    for (auto& [entity, value] : profiles_) {
+    for_each_non_drop_profile([&](auto& entry) {
+      auto& [entity, value] = entry;
       if (entity != body->id && value.owner_life == player.life) {
         if (auto* owned = store_.find(entity)) {
           owned->position += offset;
@@ -283,7 +302,7 @@ void WorldInstance::reset_pyramid() {
         value.portal_charging = false;
         value.portal_center.reset();
       }
-    }
+    });
     if (auto* value = profile(body->id)) {
       value->previous_position = destination;
     }

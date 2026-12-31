@@ -618,6 +618,10 @@ class WorldInstance {
                             std::uint64_t count = 1);
   void spread_drops(std::size_t first_drop, core::Vec2 center);
   bool erase_entity(core::EntityId entity);
+  // Keep the dense drop cache in sync with the authoritative profile lifetime.
+  // Callers outside the world (for example the rift reward path) must use
+  // this instead of writing EntityProfile::lifetime directly.
+  void set_drop_lifetime(core::EntityId entity, double lifetime);
 
   [[nodiscard]] core::Vec2 spawn_point() const { return map_->spawn_point(); }
   [[nodiscard]] std::string digest() const;
@@ -876,6 +880,37 @@ class WorldInstance {
   void erase_drops(std::span<const core::EntityId> entities);
   void collect_drops(const TickTasks& tasks);
   void commit_pickups();
+  // Non-drop profile classification (one byte per profile slot) lets body
+  // scans skip drop profiles. Unmarked or cleared slots read as non-drop so
+  // player profiles created outside spawn_entity remain visible.
+  void mark_profile_slot(core::EntityId id, bool non_drop);
+  void clear_profile_slot(core::EntityId id);
+  [[nodiscard]] bool profile_slot_is_non_drop(std::size_t slot) const;
+  // Visits non-drop profiles in ascending slot order, re-reading the slot
+  // count each step so profiles spawned by the visitor are visited too.
+  template <class Visitor>
+  void for_each_non_drop_profile(Visitor&& visit) {
+    for (std::size_t slot = 0; slot < profiles_.slot_count(); ++slot) {
+      auto* entry = profiles_.find_slot(slot);
+      if (!entry || !profile_slot_is_non_drop(slot)) continue;
+      visit(*entry);
+    }
+  }
+  template <class Visitor>
+  void for_each_non_drop_profile(Visitor&& visit) const {
+    for (std::size_t slot = 0; slot < profiles_.slot_count(); ++slot) {
+      const auto* entry = profiles_.find_slot(slot);
+      if (!entry || !profile_slot_is_non_drop(slot)) continue;
+      visit(*entry);
+    }
+  }
+  // Drop merge topology grid over map_->bounds(); a cell is
+  // 3 * limits::drop_merge_radius wide. Cell epochs record the latest
+  // topology epoch that touched a cell, so a merge check can skip an
+  // unchanged neighborhood.
+  void init_drop_merge_grid();
+  void note_drop_position_change(core::Vec2 position);
+  [[nodiscard]] bool drop_merge_neighborhood_dirty(const DroppedItem& drop) const;
   void update_spawn_areas();
   void update_hel_daily_sacrifice();
   void update_checkpoints();
@@ -1086,6 +1121,17 @@ class WorldInstance {
   std::map<core::ConnectionId, core::LifeId> respawn_queue_;
   std::deque<core::AccountId> expire_queue_;
   std::vector<DroppedItem> drops_;
+  // One byte per profile slot: nonzero marks a non-drop profile.
+  std::vector<std::uint8_t> profile_non_drop_;
+  // Drop merge topology grid state; see init_drop_merge_grid().
+  double drop_merge_grid_min_cell_x_{};
+  double drop_merge_grid_min_cell_y_{};
+  double drop_merge_grid_width_{};
+  double drop_merge_grid_height_{};
+  bool drop_merge_grid_ready_{};
+  std::uint64_t drop_topology_epoch_{1};
+  std::uint64_t drop_out_of_grid_epoch_{};
+  std::vector<std::uint64_t> drop_cell_epoch_;
   std::deque<WorldEvent> events_;
   std::optional<std::deque<WorldEvent>> trace_;
   std::uint64_t publication_ticks_{1}, feedback_overflows_{};

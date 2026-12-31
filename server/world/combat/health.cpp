@@ -24,15 +24,16 @@ void WorldInstance::apply_health_changes() {
     auto changes = std::exchange(pending_health_, {});
     HealthPass(*this).resolve(changes, recipients);
   }
-  for (auto& [id, segment] : profiles_) {
+  for_each_non_drop_profile([&](auto& entry) {
+    auto& [id, segment] = entry;
     (void)id;
-    if (!segment.health_owner.valid()) continue;
+    if (!segment.health_owner.valid()) return;
     if (const auto* head = profile(segment.health_owner)) {
       segment.health = head->health;
       segment.max_health = head->max_health;
       segment.status = head->status;
     }
-  }
+  });
 }
 
 void WorldInstance::HealthPass::resolve(std::span<DamageEvent> changes,

@@ -84,12 +84,13 @@ void WorldInstance::apply_monstera_healing(std::vector<core::EntityId>& monstera
   // Ground Monsteras continue healing without occupying their slot, just like
   // ground Uranium. Across all orbiting and ground copies, each player receives
   // only the strongest single distance-scaled heal.
-  for (const auto& [entity, value] : profiles_) {
+  for_each_non_drop_profile([&](const auto& entry) {
+    const auto& [entity, value] = entry;
     if (value.kind == EntityKind::petal && value.petal == Petal::monstera && !value.orbit &&
         value.lifetime > elapsed_ && value.health > 0) {
       monstera_sources.push_back(entity);
     }
-  }
+  });
   if (monstera_sources.empty()) {
     return;
   }
@@ -160,12 +161,13 @@ void WorldInstance::apply_radiation(std::vector<core::EntityId>& radiation_sourc
   // Ground Uranium must continue radiating without an equipped slot. Select
   // one nearest source per owner/target across both orbiting and ground copies;
   // independent flowers still contribute independent radiation damage.
-  for (const auto& [entity, value] : profiles_) {
+  for_each_non_drop_profile([&](const auto& entry) {
+    const auto& [entity, value] = entry;
     if (value.kind == EntityKind::petal && value.petal == Petal::uranium && !value.orbit &&
         value.lifetime > elapsed_ && value.health > 0) {
       radiation_sources.push_back(entity);
     }
-  }
+  });
   struct RadiationHit {
     double distance{};
     DamageEvent event;
