@@ -438,3 +438,126 @@ test('native guild leave predicate f2162 enables native Leave button for non-lea
   native.Pf(guildEntity);
   native.Pf(guildPtrHolder);
 });
+
+test('Wasm guild kick disable, alliance root-tag comparator, and split minimap dot buffer execute cleanly', async () => {
+  // Temporarily export our internal Wasm helper functions in this test VM so we
+  // execute the real compiled WebAssembly helpers on live linear memory.
+  const exportedSource = source
+    .replace(
+      '    const canKickFn = imported + functions.length;\n    functions.push(ensureType([0x7f], [0x7f]));',
+      '    const canKickFn = imported + functions.length;\n    functions.push(ensureType([0x7f], [0x7f]));\n    window.__testKickFn = canKickFn;',
+    )
+    .replace(
+      '    const sameStdFn = imported + functions.length;\n    functions.push(ensureType([0x7f, 0x7f], [0x7f]));',
+      '    const sameStdFn = imported + functions.length;\n    functions.push(ensureType([0x7f, 0x7f], [0x7f]));\n    window.__testSameTagFn = sameTagFn;\n    window.__testSameStdFn = sameStdFn;',
+    )
+    .replace(
+      '    applySplitTeammateMinimapDots(bodies, functions, imports.length, ensureType, exports, sections);',
+      '    applySplitTeammateMinimapDots(bodies, functions, imports.length, ensureType, exports, sections);\n' +
+      '    exports.push({ name: "__test_can_kick_row", kind: 0, index: window.__testKickFn });\n' +
+      '    exports.push({ name: "__test_same_tag", kind: 0, index: window.__testSameTagFn });\n' +
+      '    exports.push({ name: "__test_same_std", kind: 0, index: window.__testSameStdFn });',
+    );
+  let native;
+  const heap = () => new Uint8Array(native.Nf.buffer);
+  const view = () => new DataView(native.Nf.buffer);
+  const runtime = {};
+  const window = {
+    __worldPolicy: { catalog: catalog('catalog') },
+    async fetch() {
+      return { ok: true, arrayBuffer: async () => new Uint8Array(wasm).buffer };
+    },
+  };
+  vm.runInNewContext(exportedSource, { window, WebAssembly, TextEncoder, TextDecoder, performance });
+  window.__worldInstallCatalog(runtime);
+  const imports = { a: {} };
+  const module = new WebAssembly.Module(wasm);
+  for (const entry of WebAssembly.Module.imports(module)) imports.a[entry.name] = (...args) => {
+    const [a, b, c] = args, role = provenance.allowlist.imports[entry.name];
+    if (role === 'environSizesGet') { view().setUint32(a, 0, true); view().setUint32(b, 0, true); return 0; }
+    if (role === 'environGet') { view().setUint32(a, 0, true); return 0; }
+    if (role === 'memoryCopy') return void heap().copyWithin(a, b, b + c);
+    if (role === 'entropyFill') { heap().fill(7, a, a + b); return 0; }
+    if (role === 'selectorDispatch') {
+      const behavior = provenance.allowlist.selectors[a];
+      if (behavior === 'preferredLanguages') {
+        const bytes = Buffer.from('en-US\0'), at = native.Qf(bytes.length);
+        heap().set(bytes, at); return at;
+      }
+      if (behavior === 'dateNow') return provenance.environment.fixedUnixMilliseconds;
+      if (['performanceClockAvailable', 'localStorageGet', 'localStorageUnavailable',
+        'setDocumentLanguage', 'registerCustomLanguageUpload'].includes(behavior)) return 0;
+    }
+    throw new Error(`Unexpected import ${entry.name}: ${args}`);
+  };
+  native = (await new Promise((resolve, reject) => {
+    runtime.onAbort = reject;
+    runtime.instantiateWasm(imports, resolve);
+  })).exports;
+  native.Of();
+  runtime.onRuntimeInitialized();
+
+  // 1. Split minimap scratch buffer allocated & exported setter wired cleanly.
+  assert.equal(typeof native.__world_set_split_dots_buf, 'function');
+  assert.ok(window.__worldSplitMinimapBuf > 0);
+  assert.equal(view().getUint32(window.__worldSplitMinimapBuf, true), 0);
+
+  // 2. Guild kick disable predicate ($canKickGuildRow): bit 64 disables Kick button.
+  const guildPtrHolder = native.Qf(16);
+  const guildEntity = native.Qf(4096);
+  heap().fill(0, guildEntity, guildEntity + 4096);
+  view().setUint32(guildPtrHolder, guildEntity, true);
+  heap()[5440332] = 1;
+  view().setUint32(5440336 + 1036, 1, true);
+  view().setUint32(5440336 + 1044, guildPtrHolder, true);
+  heap()[guildEntity + 2444 + 0] = 1 | 64; // self/unkickable
+  heap()[guildEntity + 2444 + 1] = 1;      // kickable
+  heap()[guildEntity + 2444 + 2] = 1 | 32 | 64; // sub-guild member (squadable, unkickable)
+  assert.equal(native.__test_can_kick_row(0), 0);
+  assert.equal(native.__test_can_kick_row(1), 1);
+  assert.equal(native.__test_can_kick_row(2), 0);
+  assert.equal(native.__test_can_kick_row(100), 1);
+
+  // 3. Alliance root-tag comparator (SSO short strings + heap long strings + raw slices).
+  const strA = native.Qf(16);
+  const strB = native.Qf(16);
+  const longBufA = native.Qf(64);
+  const longBufB = native.Qf(64);
+  const writeStdString = (addr, text, heapBuf) => {
+    heap().fill(0, addr, addr + 12);
+    const enc = Buffer.from(text, 'utf8');
+    if (enc.length <= 10) {
+      heap().set(enc, addr);
+      heap()[addr + 11] = enc.length;
+    } else {
+      heap().set(enc, heapBuf);
+      heap()[heapBuf + enc.length] = 0;
+      view().setUint32(addr, heapBuf, true);
+      view().setUint32(addr + 4, enc.length, true);
+      view().setUint32(addr + 8, (64 | 0x80000000) >>> 0, true);
+    }
+  };
+  const checkStd = (a, b, expected) => {
+    writeStdString(strA, a, longBufA);
+    writeStdString(strB, b, longBufB);
+    assert.equal(native.__test_same_std(strA, strB), expected, `${a} vs ${b}`);
+  };
+  checkStd('osc', 'osc', 1);
+  checkStd('osc', 'osc/ost', 1);
+  checkStd('osc/ost', 'osc', 1);
+  checkStd('osc/ost', 'osc/sub2', 1);
+  checkStd('osc', 'os2', 0);
+  checkStd('osc', 'osc2', 0);
+  checkStd('', '', 0);
+  checkStd('/ost', '/ost', 0);
+  checkStd('LONGMAIN/LONGSUB', 'LONGMAIN', 1);
+  checkStd('LONGMAIN/LONGSUB', 'LONGMAIN/OTHER', 1);
+  checkStd('LONGMAIN/LONGSUB', 'DIFFMAIN/LONGSUB', 0);
+
+  native.Pf(longBufB);
+  native.Pf(longBufA);
+  native.Pf(strB);
+  native.Pf(strA);
+  native.Pf(guildEntity);
+  native.Pf(guildPtrHolder);
+});

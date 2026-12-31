@@ -70,7 +70,9 @@
       window.cp6 = {};
       window.Module = {
         canvas: document.getElementById('canvas'),
-        locateFile: (name) => window.__worldCdn ? new URL(name, window.__worldCdn).href : '/' + name,
+        locateFile: (name) => window.__worldAssetUrl
+          ? window.__worldAssetUrl(name)
+          : (window.__worldCdn ? new URL(name, window.__worldCdn).href : '/' + name),
         onRuntimeInitialized: () => { document.getElementById('loading').style.display='none'; },
         onAbort: () => {
           document.getElementById('loading').style.display='none';

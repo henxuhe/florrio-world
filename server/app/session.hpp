@@ -104,10 +104,12 @@ struct LogicalSession {
   bool administrator{};
   std::shared_ptr<const GuildRoster> projected_roster;
   std::vector<std::uint32_t> projected_guild_flowers;
+  std::vector<std::uint8_t> projected_guild_flags;
   core::WorldInstanceId projected_guild_world;
   std::size_t guild_page{};
   std::size_t projected_guild_page{};
   bool projected_guild_officer{};
+  bool projected_guild_leader{};
   std::vector<core::AccountId> squad_accounts, guild_accounts;
   store::SocialSettings social_settings;
   store::PlayerUiPreferences ui_preferences;
@@ -490,6 +492,10 @@ class Sessions {
                        int rarity, std::uint32_t xp) const;
   void log_pickup_activity(core::AccountId account, std::string_view map_id,
                            std::uint32_t petal_type, int rarity, std::int64_t count) const;
+  void log_equipment_activity(const LogicalSession& state, std::uint32_t op, std::size_t items,
+                              std::optional<std::size_t> loadout) const;
+  void log_talents_activity(const LogicalSession& state, std::string_view action,
+                            std::optional<std::uint32_t> talent) const;
   void log_raw_activity(std::string_view event, std::string_view account_pub, std::string_view name,
                         std::string_view ip, std::string_view ua, std::string_view map,
                         std::string detail_json) const;

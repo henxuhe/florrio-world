@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 #include <utility>
 
@@ -37,6 +38,9 @@ core::EntityId WorldInstance::spawn_entity(EntityKind kind, std::string name, co
   value.owner_life = owner_life;
   value.previous_position = position;
   profiles_[entity] = std::move(value);
+  if (kind == EntityKind::projectile) {
+    track_projectile(entity);
+  }
   refresh_entity_query(entity);
   if (owner_life.valid()) {
     lives_.observe(owner_life);
@@ -149,9 +153,29 @@ bool WorldInstance::erase_entity_impl(core::EntityId entity, bool compact_drops)
           if (it->second <= 1) owner_drop_counts_.erase(it);
           else --it->second;
         }
+        if (const auto list_it = owner_drop_entities_.find(value.owner);
+            list_it != owner_drop_entities_.end()) {
+          std::erase(list_it->second, entity);
+          if (list_it->second.empty()) owner_drop_entities_.erase(list_it);
+        }
       }
       if (compact_drops) {
-        std::erase_if(drops_, [entity](const auto& drop) { return drop.entity == entity; });
+        if (const auto pos = find_drop_index(entity)) {
+          if (entity.slot < drop_index_by_slot_.size()) {
+            drop_index_by_slot_[entity.slot] = std::numeric_limits<std::uint32_t>::max();
+          }
+          drops_.erase(drops_.begin() + static_cast<std::ptrdiff_t>(*pos));
+          rebuild_drop_index_from(*pos);
+        } else {
+          if (entity.slot < drop_index_by_slot_.size()) {
+            drop_index_by_slot_[entity.slot] = std::numeric_limits<std::uint32_t>::max();
+          }
+          const auto erased =
+              std::erase_if(drops_, [entity](const auto& drop) { return drop.entity == entity; });
+          if (erased > 0) rebuild_drop_index_from(0);
+        }
+      } else if (entity.slot < drop_index_by_slot_.size()) {
+        drop_index_by_slot_[entity.slot] = std::numeric_limits<std::uint32_t>::max();
       }
     }
     profiles_.erase(entity);

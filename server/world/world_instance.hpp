@@ -975,6 +975,26 @@ class WorldInstance {
   sim::PlayerRegistry players_;
   std::vector<core::EntityId> orphaned_entities_;
   std::map<core::AccountId, std::size_t> owner_drop_counts_;
+  std::map<core::AccountId, std::vector<core::EntityId>> owner_drop_entities_;
+  std::vector<std::uint32_t> drop_index_by_slot_;
+  std::vector<std::uint32_t> drop_merge_heads_;
+  std::vector<std::uint32_t> drop_merge_next_;
+  double next_drop_merge_sweep_{};
+  double next_crowded_lifetime_sweep_{};
+  std::vector<core::EntityId> active_projectiles_;
+  bool projectiles_order_dirty_{};
+  std::vector<core::EntityId> active_ground_petals_;
+  bool ground_petals_order_dirty_{};
+  void track_projectile(core::EntityId id) {
+    active_projectiles_.push_back(id);
+    projectiles_order_dirty_ = true;
+  }
+  void track_ground_petal(core::EntityId id) {
+    active_ground_petals_.push_back(id);
+    ground_petals_order_dirty_ = true;
+  }
+  [[nodiscard]] std::optional<std::size_t> find_drop_index(core::EntityId id) const;
+  void rebuild_drop_index_from(std::size_t start);
   bool try_merge_or_evict_owner_drop(Petal kind, Rarity rarity, core::Vec2 position,
                                      core::AccountId owner, std::uint64_t count,
                                      bool& skip_spawn);

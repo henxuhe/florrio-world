@@ -68,6 +68,7 @@ void WorldInstance::apply_ability(PetalAction& action) {
         value->velocity += outward * behavior_value.param("launchImpulse", 2200);
       }
       value->web_flight = true;
+      track_projectile(slot.entity);
       value->orbit = false;
       record(event::WebLaunched{value->velocity.length()},
              slot.entity, slot.owner_life, body->position);
@@ -116,6 +117,7 @@ void WorldInstance::apply_ability(PetalAction& action) {
           value->orbit_velocity = {};
           value->lifetime =
               elapsed_ + behavior_value.param("groundLifetime", local_uranium_ground_seconds);
+          track_ground_petal(slot.entity);
           record(event::GroundPetal{Petal::uranium, value->effect_radius},
                  slot.entity, slot.owner_life, body->position);
           slot.placed = {};
@@ -146,6 +148,7 @@ void WorldInstance::apply_ability(PetalAction& action) {
           value->effect_radius = behavior_value.param("radius", 260);
           value->lifetime =
               elapsed_ + behavior_value.param("groundLifetime", local_monstera_ground_seconds);
+          track_ground_petal(slot.entity);
           record(event::GroundPetal{Petal::monstera, value->effect_radius}, slot.entity,
                  slot.owner_life, body->position);
           slot.placed = {};
@@ -641,6 +644,7 @@ void WorldInstance::update_contact_petal(PetalAction& action) {
       value->orbit_velocity = {};
       value->previous_position = body->position;
       value->lifetime = elapsed_ + behavior_value.param("groundLifetime", 5);
+      track_ground_petal(slot.entity);
       record(event::GroundPetal{Petal::pollen, value->radius},
              slot.entity, slot.owner_life, body->position);
       slot.placed = {};

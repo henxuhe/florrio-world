@@ -1083,16 +1083,341 @@ void test_performance_record_diagnostics() {
           "recentSpikes serialized");
 }
 
+void test_guild_sort_kick_bits_squad_policy_and_alliance_notices(
+    const std::filesystem::path& tmp_dir) {
+  store::Guests guests(tmp_dir / "guild_policy.sqlite");
+  world::WorldInstance garden(core::WorldInstanceId(2), open_map("garden"), 11, shared_catalog());
+  app::Sessions sessions(guests, &garden);
+
+  const auto mk = [&](const std::string& name) {
+    auto c = std::make_unique<MiniClient>(sessions);
+    c->identify();
+    require(guests.set_name(c->identity, name).committed, "set_name " + name);
+    guests.record_mob_defeat(c->identity, "lvl:" + name, 1, 0,
+                             static_cast<std::uint32_t>(core::level_experience_thresholds[30]));
+    c->session.disconnect();
+    c = std::make_unique<MiniClient>(sessions);
+    c->identify(guests.account_by_name(name).value());
+    c->send_cmd(client_command::ready, {1});
+    return c;
+  };
+  auto leader_a = mk("LeaderA");
+  auto officer_a = mk("OfficerA");
+  auto member_a = mk("MemberA");
+  auto leader_b = mk("LeaderB");
+  auto officer_b = mk("OfficerB");
+  auto member_b = mk("MemberB");
+  auto leader_c = mk("LeaderC");
+  garden.step(0.05);
+
+  require(guests.create_guild(leader_a->identity, "AlphaGuild", "AL").committed &&
+              guests.invite_guild(leader_a->identity, officer_a->identity).committed &&
+              guests.accept_guild(officer_a->identity).committed &&
+              guests.set_guild_officer(leader_a->identity, officer_a->identity, true).committed &&
+              guests.invite_guild(leader_a->identity, member_a->identity).committed &&
+              guests.accept_guild(member_a->identity).committed,
+          "setup AlphaGuild");
+  require(guests.create_guild(leader_b->identity, "BetaGuild", "BT").committed &&
+              guests.invite_guild(leader_b->identity, officer_b->identity).committed &&
+              guests.accept_guild(officer_b->identity).committed &&
+              guests.set_guild_officer(leader_b->identity, officer_b->identity, true).committed &&
+              guests.invite_guild(leader_b->identity, member_b->identity).committed &&
+              guests.accept_guild(member_b->identity).committed,
+          "setup BetaGuild");
+  require(guests.create_guild(leader_c->identity, "GammaGuild", "GM").committed,
+          "setup GammaGuild");
+  require(guests.merge_guilds(leader_a->identity, leader_b->identity).committed,
+          "affiliate BetaGuild under AlphaGuild");
+
+  // 1. Roster sort & kick/squad flag bits directly decoded from native wire social_guild_delta!
+  const auto ui_a = sessions.guild_ui_state(leader_a->identity);
+  const auto ui_b = sessions.guild_ui_state(leader_b->identity);
+  require(ui_a.total_members == 6 && ui_b.total_members == 6, "6 alliance members");
+
+  struct GuildRow {
+    std::string name;
+    std::uint8_t flags{};
+  };
+  const auto decode_guild_projection = [](MiniClient& client) {
+    std::vector<GuildRow> rows;
+    const auto parse_frame = [&](const app::Bytes& decoded) {
+      if (decoded.empty() || decoded[0] != transport::world_snapshot) return;
+      wire::Reader r(decoded);
+      (void)r.u8();
+      (void)r.varuint();
+      (void)r.varuint();
+      (void)r.varuint();
+      const auto payload = r.take(r.varuint());
+      // Locate social_guild_delta: field 72 (guild_member_names) starts with
+      // varuint(72 ^ xor_mask) followed by varuint(1 ^ xor_mask) + "LeaderA\0".
+      const auto prefix = wire::Writer{}
+                              .varuint(wire::protocol::entity_field::guild_member_names ^
+                                       wire::protocol::tags::xor_mask)
+                              .varuint(1 ^ wire::protocol::tags::xor_mask)
+                              .cstring("LeaderA")
+                              .bytes;
+      const auto it = std::search(payload.begin(), payload.end(), prefix.begin(), prefix.end());
+      if (it == payload.end()) return;
+      wire::Reader gr(payload.subspan(static_cast<std::size_t>(it - payload.begin())));
+      // Field 72: guild_member_names (100 indexed strings)
+      (void)gr.varuint();
+      std::vector<std::string> names;
+      while (gr.varuint() != wire::protocol::tags::end) names.push_back(gr.cstring());
+      // Field 73 (delta 1): guild_member_ids (100 indexed u32)
+      require((gr.varuint() ^ wire::protocol::tags::xor_mask) == 1, "expected guild_member_ids");
+      while (gr.varuint() != wire::protocol::tags::end) (void)gr.u32();
+      // Field 74 (delta 1): guild_name (cstring)
+      require((gr.varuint() ^ wire::protocol::tags::xor_mask) == 1, "expected guild_name");
+      (void)gr.cstring();
+      // Field 75 (delta 1): guild_member_flags (100 indexed u8)
+      require((gr.varuint() ^ wire::protocol::tags::xor_mask) == 1, "expected guild_member_flags");
+      std::vector<std::uint8_t> flags;
+      while (gr.varuint() != wire::protocol::tags::end) flags.push_back(gr.u8());
+      rows.clear();
+      for (std::size_t i = 0; i < names.size() && i < flags.size(); ++i) {
+        if (!names[i].empty()) rows.push_back({names[i], flags[i]});
+      }
+    };
+    const auto res = client.session.tick();
+    for (const auto& frame : res.frames) parse_frame(client.codec.decode_server(frame));
+    return rows;
+  };
+
+  // Clear auto-squad so squad buttons (bit 32) appear cleanly.
+  for (auto* c : {leader_a.get(), officer_a.get(), member_a.get(), leader_b.get(),
+                  officer_b.get(), member_b.get(), leader_c.get()}) {
+    c->send_cmd(client_command::squad_leave, {});
+  }
+  garden.step(0.05);
+
+  const auto rows_a = decode_guild_projection(*leader_a);
+  const auto rows_off_a = decode_guild_projection(*officer_a);
+  const auto rows_b = decode_guild_projection(*leader_b);
+  require(rows_a.size() == 6 && rows_off_a.size() == 6 && rows_b.size() == 6,
+          "All 6 rows projected");
+  // For AlphaGuild viewer: LeaderA, LeaderB (BT), OfficerA (own officer),
+  // then alphabetical: MemberA, MemberB (BT), OfficerB (BT)!
+  require(rows_a[0].name == "LeaderA" && rows_a[1].name == "LeaderB (BT)" &&
+              rows_a[2].name == "OfficerA" && rows_a[3].name == "MemberA" &&
+              rows_a[4].name == "MemberB (BT)" && rows_a[5].name == "OfficerB (BT)",
+          "AlphaGuild roster must place own officer above members and sort Beta officer with members");
+  // For BetaGuild viewer: LeaderA, LeaderB (BT), OfficerB (BT) (own officer!),
+  // then alphabetical: MemberA, MemberB (BT), OfficerA!
+  require(rows_b[0].name == "LeaderA" && rows_b[1].name == "LeaderB (BT)" &&
+              rows_b[2].name == "OfficerB (BT)" && rows_b[3].name == "MemberA" &&
+              rows_b[4].name == "MemberB (BT)" && rows_b[5].name == "OfficerA",
+          "BetaGuild roster must place Beta officer above members and sort Alpha officer with members");
+
+  // 2. Kick disable bit 64 (0x40):
+  // LeaderA can kick ONLY OfficerA (row 2) and MemberA (row 3); self & Beta rows have bit 64 set!
+  require((rows_a[0].flags & 64) != 0 && (rows_a[1].flags & 64) != 0 &&
+              (rows_a[2].flags & 64) == 0 && (rows_a[3].flags & 64) == 0 &&
+              (rows_a[4].flags & 64) != 0 && (rows_a[5].flags & 64) != 0,
+          "LeaderA kick bit 64 must allow only own OfficerA/MemberA and disable self/Beta rows");
+  // OfficerA can kick ONLY MemberA (row 3); LeaderA, OfficerA (self), and Beta rows have bit 64 set!
+  require((rows_off_a[0].flags & 64) != 0 && (rows_off_a[1].flags & 64) != 0 &&
+              (rows_off_a[2].flags & 64) != 0 && (rows_off_a[3].flags & 64) == 0 &&
+              (rows_off_a[4].flags & 64) != 0 && (rows_off_a[5].flags & 64) != 0,
+          "OfficerA kick bit 64 must allow only own regular MemberA");
+
+  // 3. One-way & Whitelist cross-guild Squad policy:
+  // Default open: Beta viewer sees Squad button (bit 32) on Alpha rows.
+  require((rows_b[0].flags & 32) != 0 && (rows_b[5].flags & 32) != 0,
+          "Open policy must show Squad button (bit 32) on Alpha rows for Beta viewer");
+  leader_a->send_local_chat("/guild-squad only");
+  leader_a->poll();
+  require(guests.guild(leader_a->identity)->squad_policy == store::GuildSquadPolicy::outbound_only,
+          "/guild-squad only must persist outbound_only in SQLite");
+  // Beta viewer must NO LONGER see bit 32 on Alpha rows!
+  const auto rows_b_only = decode_guild_projection(*leader_b);
+  require(rows_b_only.size() == 6 && (rows_b_only[0].flags & 32) == 0 &&
+              (rows_b_only[3].flags & 32) == 0 && (rows_b_only[5].flags & 32) == 0 &&
+              (rows_b_only[2].flags & 32) != 0,
+          "outbound_only must hide Squad bit 32 on Alpha rows for Beta viewer while keeping Beta rows squadable");
+  // Beta -> Alpha invite MUST be rejected!
+  member_b->send_cmd(client_command::squad_invite, wire::Writer{}.cstring("OfficerA").bytes);
+  officer_a->send_cmd(client_command::squad_accept, {});
+  member_b->poll();
+  officer_a->poll();
+  require(sessions.reward_squad(officer_a->session.account()).empty(),
+          "Beta must be blocked from inviting Alpha when Alpha is outbound_only");
+  // Alpha -> Beta outbound invite MUST STILL SUCCEED!
+  officer_a->send_cmd(client_command::squad_invite, wire::Writer{}.cstring("MemberB (BT)").bytes);
+  member_b->send_cmd(client_command::squad_accept, {});
+  officer_a->poll();
+  member_b->poll();
+  require(sessions.reward_squad(officer_a->session.account()).size() == 2,
+          "Alpha outbound invite to Beta must still succeed under outbound_only");
+  member_b->send_cmd(client_command::squad_leave, {});
+  officer_a->poll();
+  member_b->poll();
+
+  // Whitelist mode: allow BT, block GM!
+  leader_a->send_local_chat("/guild-squad allow BT");
+  leader_a->poll();
+  require(guests.guild(leader_a->identity)->squad_policy == store::GuildSquadPolicy::whitelist &&
+              guests.guild_allows_incoming_squad(officer_a->identity, member_b->identity) &&
+              !guests.guild_allows_incoming_squad(officer_a->identity, leader_c->identity),
+          "Whitelist must allow BT and block non-whitelisted GM");
+  const auto rows_b_wl = decode_guild_projection(*leader_b);
+  require(rows_b_wl.size() == 6 && (rows_b_wl[0].flags & 32) != 0 &&
+              (rows_b_wl[5].flags & 32) != 0,
+          "Whitelisted Beta viewer must see Squad bit 32 on Alpha rows again");
+  // Beta can now invite Alpha!
+  member_b->send_cmd(client_command::squad_invite, wire::Writer{}.cstring("OfficerA").bytes);
+  officer_a->send_cmd(client_command::squad_accept, {});
+  member_b->poll();
+  officer_a->poll();
+  require(sessions.reward_squad(officer_a->session.account()).size() == 2,
+          "Whitelisted Beta must be allowed to invite Alpha");
+  member_b->send_cmd(client_command::squad_leave, {});
+  officer_a->poll();
+  member_b->poll();
+  // Gamma (not whitelisted) is rejected!
+  leader_c->send_cmd(client_command::squad_invite, wire::Writer{}.cstring("OfficerA").bytes);
+  officer_a->send_cmd(client_command::squad_accept, {});
+  leader_c->poll();
+  officer_a->poll();
+  require(sessions.reward_squad(officer_a->session.account()).empty(),
+          "Non-whitelisted Gamma must be blocked from inviting Alpha");
+  // Remove BT from whitelist -> Beta blocked again.
+  leader_a->send_local_chat("/guild-squad remove BT");
+  leader_a->poll();
+  require(!guests.guild_allows_incoming_squad(officer_a->identity, member_b->identity),
+          "Removing BT from whitelist must block Beta again");
+
+  // 4. Alliance-wide join & leave notices: new member joins Alpha -> LeaderB in Beta receives notice!
+  auto joiner = mk("JoinerAlpha");
+  garden.step(0.05);
+  leader_b->poll();
+  leader_a->send_cmd(client_command::guild_invite, wire::Writer{}.cstring("JoinerAlpha").bytes);
+  leader_a->poll();
+  joiner->send_cmd(client_command::guild_accept, {});
+  joiner->poll();
+  auto has_notice = [](MiniClient& client, std::string_view needle) {
+    const auto res = client.session.tick();
+    for (const auto& frame : res.frames) {
+      const auto decoded = client.codec.decode_server(frame);
+      if (decoded.empty()) continue;
+      if (std::string_view(reinterpret_cast<const char*>(decoded.data()), decoded.size())
+              .find(needle) != std::string_view::npos) {
+        return true;
+      }
+      if (decoded[0] == transport::server_reliable) {
+        wire::Reader r(decoded);
+        (void)r.u8();
+        (void)r.varuint();
+        const auto enc = r.take(r.remaining());
+        app::Bytes body(enc.begin(), enc.end());
+        wire::transform_reliable_body(body);
+        if (std::string_view(reinterpret_cast<const char*>(body.data()), body.size())
+                .find(needle) != std::string_view::npos) {
+          return true;
+        }
+      }
+    }
+    return false;
+  };
+  require(has_notice(*leader_b, "JoinerAlpha"),
+          "Affiliated sub-guild LeaderB must receive join notice when JoinerAlpha joins AlphaGuild");
+  joiner->send_cmd(client_command::guild_leave, {});
+  joiner->poll();
+  require(has_notice(*leader_b, "JoinerAlpha"),
+          "Affiliated sub-guild LeaderB must receive leave notice when JoinerAlpha leaves AlphaGuild");
+}
+
+void test_activity_log_equipment_talents_and_world_perf(const std::filesystem::path& tmp_dir) {
+  // 1. Verify equipment_agg & talents_agg coalesce high-frequency swaps cleanly & omit raw ua on *_agg.
+  const auto log_dir = tmp_dir / "activity-eq-tal";
+  const std::int64_t base_ts = 1798689600000LL;
+  {
+    core::ActivityLog::Config cfg;
+    cfg.directory = log_dir;
+    cfg.aggregation_window_ms = 60000;
+    core::ActivityLog log(cfg);
+    for (int i = 0; i < 500; ++i) {
+      core::ActivityLog::Event e;
+      e.ts_ms = base_ts + i;
+      e.kind = core::ActivityLog::Kind::equipment;
+      e.event = "equipment";
+      e.account = "acc_swapper";
+      e.name = "Swapper";
+      e.ip = "198.51.100.7";
+      e.ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131.0.0.0";
+      e.map = "ocean";
+      e.detail_json = "{\"slots\":" + std::to_string((i % 10) + 1) + "}";
+      log.record(std::move(e));
+    }
+    for (int i = 0; i < 200; ++i) {
+      core::ActivityLog::Event e;
+      e.ts_ms = base_ts + i;
+      e.kind = core::ActivityLog::Kind::talents;
+      e.event = "talents";
+      e.account = "acc_swapper";
+      e.name = "Swapper";
+      e.ip = "198.51.100.7";
+      e.ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131.0.0.0";
+      e.map = "ocean";
+      e.detail_json = "{\"spent\":" + std::to_string(i + 1) + "}";
+      log.record(std::move(e));
+    }
+    log.flush(true);
+    const auto st = log.stats();
+    require(st.aggregated_events == 700 && st.written_lines <= 4,
+            "700 equipment/talents events must coalesce into <= 4 lines");
+  }
+  const auto log_file = log_dir / ("activity-" + core::format_utc8_date(base_ts) + ".jsonl");
+  std::ifstream in(log_file);
+  std::string line;
+  std::uint64_t eq_changes = 0, tal_changes = 0;
+  while (std::getline(in, line)) {
+    if (line.empty()) continue;
+    const auto obj = core::parse_json(line);
+    const auto& ev = obj.at("event").as_string();
+    if (ev == "equipment_agg") {
+      require(!obj.find("ua"), "equipment_agg must omit redundant raw ua string");
+      require(obj.at("browser").as_string() == "Chrome" && obj.at("os").as_string() == "Windows",
+              "equipment_agg must preserve parsed browser/os");
+      eq_changes += static_cast<std::uint64_t>(obj.at("detail").at("changes").as_integer());
+    } else if (ev == "talents_agg") {
+      require(!obj.find("ua"), "talents_agg must omit redundant raw ua string");
+      tal_changes += static_cast<std::uint64_t>(obj.at("detail").at("changes").as_integer());
+    }
+  }
+  require(eq_changes == 500 && tal_changes == 200,
+          "equipment_agg and talents_agg must preserve exact lossless change counts");
+
+  // 2. Ocean projectile/ground-petal tracking + 4,000-drop merge benchmark.
+  world::WorldInstance ocean(core::WorldInstanceId(3), open_map("ocean"), 2026, shared_catalog());
+  const auto origin = ocean.spawn_point();
+  const auto t0 = std::chrono::steady_clock::now();
+  for (int i = 0; i < 4000; ++i) {
+    ocean.spawn_drop(world::Petal::basic, world::Rarity::common,
+                     origin + core::Vec2{static_cast<double>((i % 40) * 6 - 120),
+                                         static_cast<double>(((i / 40) % 40) * 6 - 120)},
+                     static_cast<core::AccountId>(100 + (i % 16)), 1);
+  }
+  for (int step = 0; step < 10; ++step) {
+    ocean.step(0.055);
+  }
+  const double elapsed_ms =
+      std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+  std::cout << "[perf] 4,000 drops + 10 ocean ticks completed in " << elapsed_ms << "ms\n";
+  require(elapsed_ms < 5000.0, "4,000 drop spawn + 10 ticks must stay fast");
+}
+
 }  // namespace
 
 int main() {
   try {
     TempDir tmp;
     test_officer_leave_and_guild_merge(tmp.path);
+    test_guild_sort_kick_bits_squad_policy_and_alliance_notices(tmp.path);
     test_crystal_debt_repair_and_migration(tmp.path);
     test_mound_timeout_and_drop_flood_stress();
     test_native_admin_slash_commands_and_split_lock(tmp.path);
     test_activity_log_extreme_burst_stress(tmp.path);
+    test_activity_log_equipment_talents_and_world_perf(tmp.path);
     test_performance_record_diagnostics();
     std::cout << "All fixes, guild merge, native admin commands, drop-flood stress, "
                  "70k activity-log burst stress, and performance diagnostics passed!\n";

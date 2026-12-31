@@ -180,7 +180,7 @@ std::string format_utc8_iso(std::int64_t unix_ms) {
 ActivityLog::ActivityLog(Config config) : config_(std::move(config)) {
   if (config_.max_queue == 0) config_.max_queue = 65536;
   if (config_.recent_limit == 0) config_.recent_limit = 500;
-  if (config_.aggregation_window_ms == 0) config_.aggregation_window_ms = 10000;
+  if (config_.aggregation_window_ms == 0) config_.aggregation_window_ms = 60000;
   enabled_ = !config_.directory.empty() || !config_.write_files;
   if (!enabled_) return;
   if (config_.write_files) {
@@ -301,7 +301,8 @@ void ActivityLog::worker_loop() {
       last_flush_check_ms = now_ms;
     } else if (now_ms - last_flush_check_ms >= 500 ||
                craft_buckets_.size() > 8192 || km_buckets_.size() > 4096 ||
-               pickup_buckets_.size() > 4096) {
+               pickup_buckets_.size() > 4096 || equipment_buckets_.size() > 4096 ||
+               talents_buckets_.size() > 4096) {
       flush_expired_aggregations(now_ms, false);
       last_flush_check_ms = now_ms;
     }
@@ -407,6 +408,57 @@ void ActivityLog::process_event(Event&& ev) {
     return;
   }
 
+  if (ev.kind == Kind::equipment && !ev.force_immediate) {
+    AccountMapKey key{ev.account, ev.map};
+    auto [it, inserted] = equipment_buckets_.try_emplace(key);
+    auto& agg = it->second;
+    if (inserted) {
+      agg.first_ts_ms = ev.ts_ms;
+    } else if (ev.ts_ms - agg.first_ts_ms >=
+               static_cast<std::int64_t>(config_.aggregation_window_ms)) {
+      emit_equipment_bucket(key, agg);
+      agg = EquipmentAgg{};
+      agg.first_ts_ms = ev.ts_ms;
+    }
+    agg.last_ts_ms = ev.ts_ms;
+    if (!ev.name.empty()) agg.name = ev.name;
+    if (!ev.ip.empty()) agg.ip = ev.ip;
+    if (!ev.ua.empty()) agg.ua = ev.ua;
+    agg.changes += 1;
+    agg.ops[ev.item_type] += 1;
+    agg.last_op = ev.item_type;
+    agg.last_items = ev.count;
+    if (ev.rarity >= 0) agg.last_loadout = ev.rarity;
+    aggregated_events_.fetch_add(1, std::memory_order_relaxed);
+    return;
+  }
+
+  if (ev.kind == Kind::talents && !ev.force_immediate) {
+    AccountMapKey key{ev.account, ev.map};
+    auto [it, inserted] = talents_buckets_.try_emplace(key);
+    auto& agg = it->second;
+    if (inserted) {
+      agg.first_ts_ms = ev.ts_ms;
+    } else if (ev.ts_ms - agg.first_ts_ms >=
+               static_cast<std::int64_t>(config_.aggregation_window_ms)) {
+      emit_talents_bucket(key, agg);
+      agg = TalentsAgg{};
+      agg.first_ts_ms = ev.ts_ms;
+    }
+    agg.last_ts_ms = ev.ts_ms;
+    if (!ev.name.empty()) agg.name = ev.name;
+    if (!ev.ip.empty()) agg.ip = ev.ip;
+    if (!ev.ua.empty()) agg.ua = ev.ua;
+    agg.changes += 1;
+    if (ev.detail_json == "reset") ++agg.reset_count;
+    else if (ev.detail_json == "refund") ++agg.refund_count;
+    else ++agg.buy_count;
+    agg.last_action = ev.detail_json.empty() ? "buy" : ev.detail_json;
+    agg.last_talent = ev.rarity;
+    aggregated_events_.fetch_add(1, std::memory_order_relaxed);
+    return;
+  }
+
   // Discrete event OR Super+ craft/km/pickup written immediately.
   if (ev.detail_json.empty()) {
     if (ev.kind == Kind::craft) {
@@ -461,6 +513,24 @@ void ActivityLog::flush_expired_aggregations(std::int64_t now_ms, bool force_all
       ++it;
     }
   }
+  const bool equip_overflow = equipment_buckets_.size() > 4096;
+  for (auto it = equipment_buckets_.begin(); it != equipment_buckets_.end();) {
+    if (force_all || equip_overflow || now_ms - it->second.first_ts_ms >= window) {
+      emit_equipment_bucket(it->first, it->second);
+      it = equipment_buckets_.erase(it);
+    } else {
+      ++it;
+    }
+  }
+  const bool talents_overflow = talents_buckets_.size() > 4096;
+  for (auto it = talents_buckets_.begin(); it != talents_buckets_.end();) {
+    if (force_all || talents_overflow || now_ms - it->second.first_ts_ms >= window) {
+      emit_talents_bucket(it->first, it->second);
+      it = talents_buckets_.erase(it);
+    } else {
+      ++it;
+    }
+  }
 }
 
 void ActivityLog::emit_craft_bucket(const CraftKey& key, const CraftAgg& agg) {
@@ -474,7 +544,8 @@ void ActivityLog::emit_craft_bucket(const CraftKey& key, const CraftAgg& agg) {
       ",\"produced\":" + std::to_string(agg.produced) +
       ",\"firstTs\":" + std::to_string(agg.first_ts_ms) +
       ",\"windowMs\":" + std::to_string(span_ms) + "}";
-  emit_line(agg.last_ts_ms, "craft_agg", key.account, agg.name, agg.ip, agg.ua, agg.map, detail);
+  emit_line(agg.last_ts_ms, "craft_agg", key.account, agg.name, agg.ip, agg.ua, agg.map, detail,
+            false);
 }
 
 void ActivityLog::emit_km_bucket(const AccountMapKey& key, const KmAgg& agg) {
@@ -492,7 +563,8 @@ void ActivityLog::emit_km_bucket(const AccountMapKey& key, const KmAgg& agg) {
               "\":" + std::to_string(cnt);
   }
   detail += "}}";
-  emit_line(agg.last_ts_ms, "km_agg", key.account, agg.name, agg.ip, agg.ua, key.map, detail);
+  emit_line(agg.last_ts_ms, "km_agg", key.account, agg.name, agg.ip, agg.ua, key.map, detail,
+            false);
 }
 
 void ActivityLog::emit_pickup_bucket(const AccountMapKey& key, const PickupAgg& agg) {
@@ -510,19 +582,57 @@ void ActivityLog::emit_pickup_bucket(const AccountMapKey& key, const PickupAgg& 
               "\":" + std::to_string(cnt);
   }
   detail += "}}";
-  emit_line(agg.last_ts_ms, "pickup_agg", key.account, agg.name, agg.ip, agg.ua, key.map, detail);
+  emit_line(agg.last_ts_ms, "pickup_agg", key.account, agg.name, agg.ip, agg.ua, key.map, detail,
+            false);
+}
+
+void ActivityLog::emit_equipment_bucket(const AccountMapKey& key, const EquipmentAgg& agg) {
+  const auto span_ms = std::max<std::int64_t>(0, agg.last_ts_ms - agg.first_ts_ms);
+  std::string detail =
+      "{\"changes\":" + std::to_string(agg.changes) +
+      ",\"lastOp\":" + std::to_string(agg.last_op) +
+      ",\"lastItems\":" + std::to_string(agg.last_items) +
+      (agg.last_loadout >= 0 ? ",\"lastLoadout\":" + std::to_string(agg.last_loadout)
+                             : std::string{}) +
+      ",\"firstTs\":" + std::to_string(agg.first_ts_ms) +
+      ",\"windowMs\":" + std::to_string(span_ms) + ",\"ops\":{";
+  bool first = true;
+  for (const auto& [op, cnt] : agg.ops) {
+    if (!first) detail += ',';
+    first = false;
+    detail += '"' + std::to_string(op) + "\":" + std::to_string(cnt);
+  }
+  detail += "}}";
+  emit_line(agg.last_ts_ms, "equipment_agg", key.account, agg.name, agg.ip, agg.ua, key.map, detail,
+            false);
+}
+
+void ActivityLog::emit_talents_bucket(const AccountMapKey& key, const TalentsAgg& agg) {
+  const auto span_ms = std::max<std::int64_t>(0, agg.last_ts_ms - agg.first_ts_ms);
+  std::string detail =
+      "{\"changes\":" + std::to_string(agg.changes) +
+      ",\"buy\":" + std::to_string(agg.buy_count) +
+      ",\"refund\":" + std::to_string(agg.refund_count) +
+      ",\"reset\":" + std::to_string(agg.reset_count) +
+      ",\"lastAction\":" + quote_json(agg.last_action) +
+      ",\"lastTalent\":" +
+      (agg.last_talent >= 0 ? std::to_string(agg.last_talent) : std::string("null")) +
+      ",\"firstTs\":" + std::to_string(agg.first_ts_ms) +
+      ",\"windowMs\":" + std::to_string(span_ms) + "}";
+  emit_line(agg.last_ts_ms, "talents_agg", key.account, agg.name, agg.ip, agg.ua, key.map, detail,
+            false);
 }
 
 void ActivityLog::emit_line(std::int64_t ts_ms, std::string_view event_name,
                             std::string_view account, std::string_view name, std::string_view ip,
                             std::string_view ua, std::string_view map,
-                            std::string_view detail_json) {
+                            std::string_view detail_json, bool include_raw_ua) {
   const auto clean_ua = sanitize_ua(ua);
   const auto parsed = parse_user_agent(clean_ua);
   const auto iso = format_utc8_iso(ts_ms);
   const auto date_str = format_utc8_date(ts_ms);
   std::string line;
-  line.reserve(256 + detail_json.size() + clean_ua.size());
+  line.reserve(256 + detail_json.size() + (include_raw_ua ? clean_ua.size() : 0));
   line += "{\"ts\":";
   line += std::to_string(ts_ms);
   line += ",\"iso\":";
@@ -539,7 +649,7 @@ void ActivityLog::emit_line(std::int64_t ts_ms, std::string_view event_name,
   line += quote_json(parsed.browser);
   line += ",\"os\":";
   line += quote_json(parsed.os);
-  if (!clean_ua.empty()) {
+  if (include_raw_ua && !clean_ua.empty()) {
     line += ",\"ua\":";
     line += quote_json(clean_ua);
   }

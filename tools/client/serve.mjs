@@ -11,6 +11,7 @@ import { createNetworkFixture } from '../../tests/browser/network-fixture.mjs';
 import { useOriginAssets } from './cdn-fallback.mjs';
 import {
   createResources,
+  computeResourceVersions,
   resourceBody,
   renderPage,
   normalizeCdnPrefix,
@@ -75,6 +76,10 @@ export async function startWorldHost({
   const manifest = await verifyReference();
   const resources = await createResources(manifest);
   const adapted = staticOnly ? null : adaptClient();
+  const { assetVersions, dynamicVersions, clientVersion } = await computeResourceVersions(
+    resources,
+    adapted,
+  );
   const networkFixture = transport === undefined ? null : createNetworkFixture(transport);
   const csp = contentSecurityPolicy(cdn);
   let backendPort, backendOrigin, child;
@@ -157,6 +162,19 @@ export async function startWorldHost({
       );
       return;
     }
+    if (route === '/world/client-version') {
+      const payload = Buffer.from(JSON.stringify({ version: clientVersion }));
+      response.writeHead(200, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': 'no-store, no-cache, must-revalidate',
+        Pragma: 'no-cache',
+        'Content-Length': payload.length,
+        'X-Content-Type-Options': 'nosniff',
+        'Referrer-Policy': 'no-referrer',
+      });
+      response.end(request.method === 'HEAD' ? undefined : payload);
+      return;
+    }
     if (!staticOnly && route.startsWith('/world/')) {
       if (!backendPort) {
         response.writeHead(503).end('Local backend unavailable');
@@ -224,11 +242,16 @@ export async function startWorldHost({
       }
       let body = await resourceBody(route, resource, adapted);
       if (resource.contentType.startsWith('text/html')) {
+        headers['Cache-Control'] = 'no-store, no-cache, must-revalidate';
+        headers.Pragma = 'no-cache';
         body = renderPage(body, {
           route,
           adapted,
           cdn: useOriginAssets(request) ? undefined : cdn,
           resources,
+          assetVersions,
+          dynamicVersions,
+          clientVersion: staticOnly ? undefined : clientVersion,
         });
       }
       response.writeHead(200, {
@@ -451,6 +474,7 @@ export async function startWorldHost({
     url,
     manifest,
     cdn,
+    clientVersion,
     adaptation: adapted?.audit,
     transport: networkFixture,
     riftPublicKey,

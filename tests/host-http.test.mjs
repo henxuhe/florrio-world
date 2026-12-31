@@ -402,7 +402,10 @@ test('client.wasm caches by content identity and revalidates without a download'
         headers: { 'If-None-Match': '*' },
       });
       assert.equal(response.status, 200);
-      assert.equal(response.headers.get('cache-control'), 'no-store');
+      assert.equal(
+        response.headers.get('cache-control'),
+        route === '' ? 'no-store, no-cache, must-revalidate' : 'no-store',
+      );
       await response.arrayBuffer();
     }
   } finally {

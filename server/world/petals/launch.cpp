@@ -195,6 +195,7 @@ void WorldInstance::launch_petal(PetalAction& action) {
       launch_velocity = launch_velocity * (1000 / std::pow(.992, action.dt * 1000));
     }
     value->kind = EntityKind::projectile;
+    track_projectile(launched);
     value->orbit = false;
     value->orbit_velocity = {};
     value->velocity = aim * speed;
@@ -227,6 +228,7 @@ void WorldInstance::launch_petal(PetalAction& action) {
         slot.phase + tau * static_cast<double>(slot.copy_index) / static_cast<double>(slot.copies);
     const core::Vec2 direction{std::cos(angle), std::sin(angle)};
     value->kind = EntityKind::projectile;
+    track_projectile(launched);
     value->orbit = false;
     value->orbit_velocity = {};
     value->velocity = direction * speed;

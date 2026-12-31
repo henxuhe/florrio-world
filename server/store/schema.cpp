@@ -560,6 +560,19 @@ constexpr const char* migrations[] = {
     "parent_guild_id TEXT NOT NULL REFERENCES guilds(id) ON DELETE CASCADE,"
     "CHECK(guild_id<>parent_guild_id));"
     "CREATE INDEX IF NOT EXISTS guild_affiliations_parent ON guild_affiliations(parent_guild_id);",
+
+    // Version 53: add per-guild cross-guild squad policy (open / outbound_only / whitelist)
+    // and whitelist table so guild leaders can restrict who can initiate squad invites to them.
+    "CREATE TABLE IF NOT EXISTS guild_squad_policies("
+    "guild_id TEXT PRIMARY KEY REFERENCES guilds(id) ON DELETE CASCADE,"
+    "policy INTEGER NOT NULL DEFAULT 0 CHECK(policy IN(0,1,2)));"
+    "CREATE TABLE IF NOT EXISTS guild_squad_whitelist("
+    "guild_id TEXT NOT NULL REFERENCES guilds(id) ON DELETE CASCADE,"
+    "allowed_guild_id TEXT NOT NULL REFERENCES guilds(id) ON DELETE CASCADE,"
+    "PRIMARY KEY(guild_id,allowed_guild_id),"
+    "CHECK(guild_id<>allowed_guild_id));"
+    "CREATE INDEX IF NOT EXISTS guild_squad_whitelist_allowed "
+    "ON guild_squad_whitelist(allowed_guild_id);",
 };
 constexpr int latest_schema = static_cast<int>(std::size(migrations));
 

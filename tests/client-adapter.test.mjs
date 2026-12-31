@@ -823,7 +823,10 @@ test('mobile fake-landscape touch taps hit rotated overlays, checkboxes animate 
   const nc0 = 5603000, nc1 = 5603500;
   const guild = 5610000, guildList = 5616000;
   const playerList = 5616100, nameList = 5616200;
+  const splitBuf = 5616400;
 
+  HEAPU32[(ent0 + 28) >>> 2] = 0x10001;
+  HEAPU32[(ent1 + 28) >>> 2] = 0x10002;
   HEAPU32[(ent0 + 68) >>> 2] = pc0; HEAPU32[(ent0 + 84) >>> 2] = tr0;
   HEAPU32[(ent1 + 68) >>> 2] = pc1; HEAPU32[(ent1 + 84) >>> 2] = tr1;
   HEAPU32[pc0 >>> 2] = ent0; HEAPU8[pc0 + 16] = 9;
@@ -850,18 +853,29 @@ test('mobile fake-landscape touch taps hit rotated overlays, checkboxes animate 
   const langPosts = [];
   const presetPosts = [];
   const runtime = { HEAPU8, HEAPU32, HEAPF32, HEAPF64 };
+  const guildCmdPosts = [];
+  const dispatchedWinEvents = [];
+  const origArcFn = FakeCanvasRenderingContext2D.prototype.arc;
   const window = {
     devicePixelRatio: 2,
+    __worldSplitMinimapBuf: splitBuf,
     location: { href: 'http://localhost:8490/' },
     localStorage: { getItem: (k) => (k === 'cp6_player_id' ? token : null), setItem: () => {} },
     Module: runtime,
     setTimeout,
     clearTimeout,
+    dispatchEvent(ev) { dispatchedWinEvents.push(ev); },
     addEventListener(type, fn) {
       if (!listeners.has(type)) listeners.set(type, []);
       listeners.get(type).push(fn);
     },
     async fetch(url, init) {
+      if (url === '/world/accounts/guild-ui') {
+        if (init?.method === 'POST') {
+          guildCmdPosts.push(JSON.parse(init.body));
+        }
+        return { ok: true, status: 200, json: async () => ({ inGuild: true, isLeader: true }) };
+      }
       if (url === '/world/accounts/preferences') {
         if (init?.method === 'POST') {
           const patch = JSON.parse(init.body);
@@ -989,28 +1003,53 @@ test('mobile fake-landscape touch taps hit rotated overlays, checkboxes animate 
   assert.equal(presetPosts.length, 1);
   assert.deepEqual(presetPosts[0], { action: 'save', slot: 0 });
 
-  // Minimap dot sync: simulate native f870 drawing SplitMate's guild dot (Part 0 skin=9 at (100,200), cyan #1fdbde).
-  // Hook must automatically draw Part 1's right semicircle (skin=10, -pi/2..pi/2) at (350,420) in black + #1fdbde!
-  drawnArcs.length = 0;
-  ctx.beginPath();
-  ctx.arc(100, 200, 3.6, Math.PI * 0.5, Math.PI * 1.5, false);
-  ctx.fillStyle = '#000000';
-  ctx.fill();
-  ctx.beginPath();
-  ctx.arc(100, 200, 3.0, Math.PI * 0.5, Math.PI * 1.5, false);
-  ctx.fillStyle = '#1fdbde';
-  ctx.fill();
+  // Minimap dot sync: CanvasRenderingContext2D.prototype.arc must NEVER be wrapped,
+  // and preMainLoop writes SplitMate's missing sibling Part 1 handle (0x10002, guild=0)
+  // directly into window.__worldSplitMinimapBuf for native Wasm f2242 -> f870 rendering!
+  assert.strictEqual(FakeCanvasRenderingContext2D.prototype.arc, origArcFn,
+    'CanvasRenderingContext2D.prototype.arc must remain unwrapped at native speed');
+  runtime.preMainLoop();
+  assert.equal(HEAPU32[splitBuf >>> 2], 1, 'Expected 1 sibling handle in split minimap buffer');
+  assert.equal(HEAPU32[(splitBuf + 4) >>> 2], 0x10002, 'Expected sibling Part 1 handle 0x10002');
+  assert.equal(HEAPU8[splitBuf + 8], 0, 'Expected guild cyan flag (0) for guildmate sibling');
 
-  const siblingFill = drawnArcs.find(
-    (a) => a.fillStyle === '#1fdbde' && Math.abs(a.x - 350) < 0.1 && Math.abs(a.y - 420) < 0.1,
+  // Custom guild slash commands (/guild-merge & /guild-squad): pressing Enter must submit
+  // to /world/accounts/guild-ui, clear the input, and NEVER dispatch Escape on window
+  // (which previously toggled the Settings menu open).
+  dispatchedWinEvents.length = 0;
+  guildCmdPosts.length = 0;
+  for (const cmd of ['/guild-merge LeaderB', '/guild-squad only']) {
+    const fakeInput = {
+      className: 'textInput',
+      value: cmd,
+      isConnected: true,
+      blur() {},
+      dispatchEvent() {},
+    };
+    let prevented = false, stopped = false;
+    for (const fn of listeners.get('keydown') || []) {
+      fn({
+        key: 'Enter',
+        keyCode: 13,
+        target: fakeInput,
+        preventDefault: () => { prevented = true; },
+        stopImmediatePropagation: () => { stopped = true; },
+      });
+    }
+    assert.equal(prevented, true, cmd);
+    assert.equal(stopped, true, cmd);
+    assert.equal(fakeInput.value, '', cmd);
+  }
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.deepEqual(
+    guildCmdPosts.map((p) => p.command),
+    ['/guild-merge LeaderB', '/guild-squad only'],
   );
-  const siblingOutline = drawnArcs.find(
-    (a) => a.fillStyle === '#000000' && Math.abs(a.x - 350) < 0.1 && Math.abs(a.y - 420) < 0.1,
+  assert.equal(
+    dispatchedWinEvents.some((ev) => ev?.key === 'Escape' || ev?.keyCode === 27),
+    false,
+    'Guild slash command Enter must NEVER dispatch Escape on window',
   );
-  assert.ok(siblingOutline && Math.abs(siblingOutline.r - 3.6) < 0.01, 'Missing sibling black outline on minimap');
-  assert.ok(siblingFill && Math.abs(siblingFill.r - 3.0) < 0.01, 'Missing sibling cyan fill on minimap');
-  assert.ok(Math.abs(siblingFill.s + Math.PI * 0.5) < 0.01 && Math.abs(siblingFill.e - Math.PI * 0.5) < 0.01,
-    'Sibling Part 1 must render as right semicircle (-pi/2 .. +pi/2)');
 
   // Authoritative client language sync: despite Chinese navigator.language ('zh-CN')
   // and Chinese chat words drawn on canvas ('公会', '设置'), document.documentElement.lang ('en-US')
