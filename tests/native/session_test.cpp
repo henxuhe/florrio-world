@@ -667,6 +667,44 @@ void input_button_boundaries_session(florr::app::Sessions& sessions) {
   require(rejected.close && rejected.reason == "Unsupported input button flags",
           "Wide native input flags were silently truncated into simulation flags");
 }
+void remaining_native_commands_session(florr::app::Sessions& sessions) {
+  Client client(sessions);
+  client.identify();
+  const auto aim = wire::Writer{}.u8(4).f32(-1.5707964f).f32(11.0f).u8(255).f32(1.0f).bytes;
+  const auto frame = batch(
+      0,
+      {{1, 30U, {}},
+       {2, 32U, {}},
+       {3, 55U, {}},
+       {4, 86U, {}},
+       {5, 20U, wire::Writer{}.varuint(42).bytes},
+       {6, 37U, wire::Writer{}.varuint(7).bytes},
+       {7, 80U, wire::Writer{}.varuint(128).bytes},
+       {8, 94U, wire::Writer{}.varuint(3).bytes},
+       {9, 79U, wire::Writer{}.f32(1.25f).bytes},
+       {10, 36U, wire::Writer{}.varuint(12).u8(5).bytes},
+       {11, 36U, wire::Writer{}.varuint(0).bytes},
+       {12, 100U, wire::Writer{}.cstring("offer").bytes},
+       {13, 26U, wire::Writer{}.varuint(9).cstring("note").bytes},
+       {14, 24U, wire::Writer{}.cstring("a").cstring("b").cstring("c").cstring("d").bytes},
+       {15, 92U,
+        wire::Writer{}.cstring("x").cstring("y").cstring("z").u32(0x11223344U).u32(0x55667788U).bytes},
+       {16, client_command::input, aim},
+       {17, client_command::ready, {1}}});
+  const auto parsed = wire::parse_client_requests(frame);
+  require(!parsed.opaque_tail && parsed.records.size() == 17 &&
+              parsed.max_complete_sequence() == 17,
+          "All 14 audited build-52618cae native commands must decode without opaque_tail");
+  const auto result = client.send(frame);
+  require(!result.close && result.reason.empty() && result.frames.empty(),
+          "Audited native commands must not emit 'This action is not available yet.'");
+  const auto diagnostic = client.session.diagnostic();
+  require(client.tick_ack() == 17 &&
+              diagnostic.find("\"unsupportedTypes\":0") != std::string::npos &&
+              diagnostic.find("\"inputRequests\":1") != std::string::npos &&
+              diagnostic.find("\"playing\":true") != std::string::npos,
+          "Audited native commands must advance request_ack and never block subsequent movement/Ready");
+}
 void unsupported_passkey_session(florr::app::Sessions& sessions) {
   Client client(sessions);
   const auto token = client.identify();
@@ -1132,6 +1170,7 @@ int main() {
     chat_session(sessions);
     idle_renderer_session(sessions);
     input_button_boundaries_session(sessions);
+    remaining_native_commands_session(sessions);
     reliable_session(sessions);
     unsupported_passkey_session(sessions);
     physical_resume(sessions);

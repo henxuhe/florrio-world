@@ -915,6 +915,7 @@ test('mobile fake-landscape touch taps hit rotated overlays, checkboxes animate 
     document,
     navigator: { language: 'zh-CN' },
     URL,
+    Event,
     performance,
     fetch: window.fetch,
     CanvasRenderingContext2D: FakeCanvasRenderingContext2D,
@@ -1019,12 +1020,13 @@ test('mobile fake-landscape touch taps hit rotated overlays, checkboxes animate 
   dispatchedWinEvents.length = 0;
   guildCmdPosts.length = 0;
   for (const cmd of ['/guild-merge LeaderB', '/guild-squad only']) {
+    const inputEvents = [];
     const fakeInput = {
       className: 'textInput',
       value: cmd,
       isConnected: true,
       blur() {},
-      dispatchEvent() {},
+      dispatchEvent(ev) { inputEvents.push(ev?.type || ''); },
     };
     let prevented = false, stopped = false;
     for (const fn of listeners.get('keydown') || []) {
@@ -1039,6 +1041,7 @@ test('mobile fake-landscape touch taps hit rotated overlays, checkboxes animate 
     assert.equal(prevented, true, cmd);
     assert.equal(stopped, true, cmd);
     assert.equal(fakeInput.value, '', cmd);
+    assert.ok(inputEvents.includes('input'), `Expected input event after clearing ${cmd}`);
   }
   await new Promise((resolve) => setTimeout(resolve, 10));
   assert.deepEqual(
@@ -1069,9 +1072,17 @@ test('mobile fake-landscape touch taps hit rotated overlays, checkboxes animate 
 });
 
 test('authoritative WASM locale sync retries non-200 & reconnects, and live Antennae world frames incur zero Canvas hook overhead', async () => {
-  const counts = { getTransform: 0, measureText: 0, fillStyleGet: 0, strokeStyleGet: 0 };
+  const counts = {
+    getTransform: 0,
+    measureText: 0,
+    fillStyleGet: 0,
+    strokeStyleGet: 0,
+    globalAlphaGet: 0,
+    getBoundingClientRect: 0,
+  };
   const listeners = new Map();
   const drawnFillRects = [];
+  const drawnTexts = [];
   class BenchCtx {
     constructor(canvas) {
       this.canvas = canvas;
@@ -1079,13 +1090,15 @@ test('authoritative WASM locale sync retries non-200 & reconnects, and live Ante
       this._fillStyle = '#ffffff';
       this._strokeStyle = '#000000';
       this.lineWidth = 2;
-      this.globalAlpha = 1;
+      this._globalAlpha = 1;
       this._m = { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
     }
     get fillStyle() { counts.fillStyleGet++; return this._fillStyle; }
     set fillStyle(v) { this._fillStyle = v; }
     get strokeStyle() { counts.strokeStyleGet++; return this._strokeStyle; }
     set strokeStyle(v) { this._strokeStyle = v; }
+    get globalAlpha() { counts.globalAlphaGet++; return this._globalAlpha; }
+    set globalAlpha(v) { this._globalAlpha = v; }
     save() {}
     restore() {}
     clip() {}
@@ -1107,17 +1120,19 @@ test('authoritative WASM locale sync retries non-200 & reconnects, and live Ante
     strokeRect() {}
     clearRect() {}
     measureText(text) { counts.measureText++; return { width: String(text).length * 8 }; }
-    fillText() {}
-    strokeText() {}
+    fillText(text, x, y) { drawnTexts.push({ kind: 'fill', text: String(text), x, y }); }
+    strokeText(text, x, y) { drawnTexts.push({ kind: 'stroke', text: String(text), x, y }); }
     drawImage() {}
   }
 
   const nativeMethods = {};
-  const nativeNames = [
+  const panelMethodNames = [
     'beginPath', 'moveTo', 'lineTo', 'quadraticCurveTo', 'bezierCurveTo', 'arcTo',
     'rect', 'arc', 'fill', 'stroke', 'fillRect', 'strokeRect', 'save', 'restore', 'clip',
   ];
-  for (const name of nativeNames) nativeMethods[name] = BenchCtx.prototype[name];
+  const textMethodNames = ['fillText', 'strokeText', 'roundRect', 'drawImage'];
+  const allNativeNames = [...panelMethodNames, ...textMethodNames];
+  for (const name of allNativeNames) nativeMethods[name] = BenchCtx.prototype[name];
 
   const mainCanvas = {
     id: 'canvas',
@@ -1125,7 +1140,10 @@ test('authoritative WASM locale sync retries non-200 & reconnects, and live Ante
     height: 720,
     dataset: {},
     style: { cursor: '' },
-    getBoundingClientRect: () => ({ left: 0, top: 0, right: 1280, bottom: 720, width: 1280, height: 720 }),
+    getBoundingClientRect: () => {
+      counts.getBoundingClientRect++;
+      return { left: 0, top: 0, right: 1280, bottom: 720, width: 1280, height: 720 };
+    },
     addEventListener(type, fn) {
       if (!listeners.has(type)) listeners.set(type, []);
       listeners.get(type).push(fn);
@@ -1206,19 +1224,38 @@ test('authoritative WASM locale sync retries non-200 & reconnects, and live Ante
   assert.equal(langPosts.length, 2);
   assert.deepEqual(langPosts[1], { lang: 'en_US', failed: false });
 
-  // 2. Live world frame with no panel open & no split teammates must restore ALL 15 heavy
-  //    CanvasRenderingContext2D.prototype methods to exact native functions!
-  for (const name of nativeNames) {
+  // 2. Live world frame with no panel, chat bar, or squad popup active must restore
+  //    ALL 19 CanvasRenderingContext2D.prototype methods (14 shape/path + arc +
+  //    fillText/strokeText/roundRect/drawImage) to exact native functions!
+  for (const name of allNativeNames) {
     assert.strictEqual(BenchCtx.prototype[name], nativeMethods[name],
       `Expected ${name} to be restored to exact native method during live world rendering`);
   }
 
-  // 3. Simulate a dense Eternal Antennae frame: 500 mob names/rarities + 20 roundRects + 50 drawImages.
-  //    Must incur ZERO getTransform, ZERO measureText, ZERO fillStyle gets, ZERO strokeStyle gets!
+  // 3. Simulate a dense Eternal Antennae frame + playfield combat clicks & mouse moves:
+  //    clicking the center/left-center playfield (400, 300) must NOT wake any Canvas hook,
+  //    and moving the mouse must incur ZERO getBoundingClientRect calls!
   counts.getTransform = 0;
   counts.measureText = 0;
   counts.fillStyleGet = 0;
   counts.strokeStyleGet = 0;
+  counts.globalAlphaGet = 0;
+  counts.getBoundingClientRect = 0;
+  for (const fn of listeners.get('pointermove') || []) {
+    fn({ type: 'pointermove', clientX: 640, clientY: 360 });
+  }
+  for (const fn of listeners.get('mousemove') || []) {
+    fn({ type: 'mousemove', clientX: 640, clientY: 360 });
+  }
+  assert.equal(counts.getBoundingClientRect, 0,
+    `Expected 0 getBoundingClientRect calls on combat mousemove, got ${counts.getBoundingClientRect}`);
+  for (const fn of listeners.get('pointerdown') || []) {
+    fn({ type: 'pointerdown', clientX: 400, clientY: 300, button: 0 });
+  }
+  for (const name of allNativeNames) {
+    assert.strictEqual(BenchCtx.prototype[name], nativeMethods[name],
+      `Combat click at (400, 300) must NOT wake ${name}`);
+  }
   const ctx = new BenchCtx(mainCanvas);
   const fakeSprite = { width: 64, height: 64 };
   const mobNames = ['Bee', 'Hornet', 'Ladybug', 'Centipede', 'Spider', 'Common', 'Ultra', 'Super', '12.3k'];
@@ -1233,8 +1270,75 @@ test('authoritative WASM locale sync retries non-200 & reconnects, and live Ante
   assert.equal(counts.measureText, 0, `Expected 0 measureText calls on Antennae world frame, got ${counts.measureText}`);
   assert.equal(counts.fillStyleGet, 0, `Expected 0 fillStyle gets on Antennae world frame, got ${counts.fillStyleGet}`);
   assert.equal(counts.strokeStyleGet, 0, `Expected 0 strokeStyle gets on Antennae world frame, got ${counts.strokeStyleGet}`);
+  assert.equal(counts.globalAlphaGet, 0, `Expected 0 globalAlpha gets on Antennae world frame, got ${counts.globalAlphaGet}`);
 
-  // 4. Clicking the top-left Settings icon wakes panel hooks immediately so Frame 1 renders custom settings!
+  // 4. Pressing Enter wakes ONLY chat text hooks (fillText/roundRect/drawImage) while keeping
+  //    all 14 shape/path methods AND strokeText native, with 0 globalAlpha/getTransform hits on mob labels!
+  for (const fn of listeners.get('keydown') || []) {
+    fn({ key: 'Enter', code: 'Enter', keyCode: 13 });
+  }
+  assert.notStrictEqual(BenchCtx.prototype.fillText, nativeMethods.fillText,
+    'Enter must wake fillText so Super Craft checkbox can render');
+  assert.strictEqual(BenchCtx.prototype.strokeText, nativeMethods.strokeText,
+    'Enter must keep strokeText native during combat with chat open');
+  for (const name of panelMethodNames) {
+    assert.strictEqual(BenchCtx.prototype[name], nativeMethods[name],
+      `Enter must keep panel method ${name} native during combat with chat open`);
+  }
+  counts.getTransform = 0;
+  counts.measureText = 0;
+  counts.globalAlphaGet = 0;
+  for (let i = 0; i < 500; ++i) {
+    const label = mobNames[i % mobNames.length];
+    ctx.strokeText(label, 100 + i, 200);
+    ctx.fillText(label, 100 + i, 200);
+  }
+  assert.equal(counts.getTransform, 0, `Expected 0 getTransform calls with chat open, got ${counts.getTransform}`);
+  assert.equal(counts.measureText, 0, `Expected 0 measureText calls with chat open, got ${counts.measureText}`);
+  assert.equal(counts.globalAlphaGet, 0, `Expected 0 globalAlpha gets with chat open, got ${counts.globalAlphaGet}`);
+
+  // 5. Receiving a pink Squad Join Request in WASM chat memory automatically wakes squad popup
+  //    translation on the very same preMainLoop while keeping panel shape methods native!
+  {
+    const text = 'BetterGodPig requested to join your squad.';
+    const entry = 5818040;
+    const linesPtr = 4096;
+    const spansPtr = 4224;
+    const textPtr = 4608;
+    const encoded = Buffer.from(text, 'utf8');
+    HEAPU8.set(encoded, textPtr);
+    HEAPU8[entry + 19] = 1;
+    HEAPU32[(entry + 44) >>> 2] = 6;
+    HEAPU32[(entry + 4) >>> 2] = 1;
+    HEAPU32[(entry + 12) >>> 2] = linesPtr;
+    HEAPU32[linesPtr >>> 2] = 1;
+    HEAPU32[(linesPtr + 8) >>> 2] = spansPtr;
+    HEAPU8[spansPtr + 52] = 0;
+    const textSpan = spansPtr + 4;
+    HEAPU8[textSpan + 32] = 255;
+    HEAPU8[textSpan + 33] = 148;
+    HEAPU8[textSpan + 34] = 201;
+    HEAPU32[(textSpan + 20) >>> 2] = textPtr;
+    HEAPU32[(textSpan + 24) >>> 2] = encoded.length;
+    HEAPU8[textSpan + 31] = 0x80;
+    HEAPU8[5818032] = 1;
+    runtime.preMainLoop();
+    assert.notStrictEqual(BenchCtx.prototype.strokeText, nativeMethods.strokeText,
+      'Squad Join Request chat notice must wake strokeText before Frame 1');
+    for (const name of panelMethodNames) {
+      assert.strictEqual(BenchCtx.prototype[name], nativeMethods[name],
+        `Squad Join Request must keep panel method ${name} native`);
+    }
+    drawnTexts.length = 0;
+    ctx.fillText('Squad Invite', 170, 120);
+    ctx.fillText('Invited by: BetterGodPig', 170, 145);
+    ctx.fillText('Join', 135, 180);
+    assert.ok(drawnTexts.some((e) => e.text === 'Join Request'));
+    assert.ok(drawnTexts.some((e) => e.text === 'Applicant: BetterGodPig'));
+    assert.ok(drawnTexts.some((e) => e.text === 'Accept'));
+  }
+
+  // 6. Clicking the top-left Settings icon wakes panel hooks immediately so Frame 1 renders custom settings!
   for (const fn of listeners.get('pointerdown') || []) {
     fn({ type: 'pointerdown', clientX: 30, clientY: 30, button: 0 });
   }
