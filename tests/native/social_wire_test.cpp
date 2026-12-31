@@ -60,6 +60,27 @@ void validate() {
     wire::social_guild_delta(32769, guild);
   }, "Out-of-range map would abort the native guild roster");
   rejects([] { wire::player_rarity_delta(32769, 10); }, "Invalid player rarity accepted");
+  {
+    wire::SocialGuildProjection before;
+    before.name = "Guild";
+    before.tag = "GD";
+    before.member_names[0] = "Alice";
+    before.member_names[42] = "Bob";
+    before.member_maps[42] = 1;
+    before.member_flowers[42] = 32771;
+    before.member_flags[42] = 37;
+    if (!wire::social_guild_diff_delta(32769, before, before).empty()) {
+      throw std::runtime_error("Identical guild rosters must emit zero diff bytes");
+    }
+    auto after = before;
+    after.member_maps[42] = 2;
+    after.member_flowers[42] = 0;
+    after.member_flags[42] = 5;
+    const auto diff = wire::social_guild_diff_delta(32769, before, after);
+    if (diff.empty() || diff.size() >= 36) {
+      throw std::runtime_error("Single-member guild diff exceeded expected compact size");
+    }
+  }
 }
 
 // The JavaScript protocol probe feeds these actual C++ writer bytes into the

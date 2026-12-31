@@ -323,13 +323,31 @@ std::string performance_record(const HealthMetrics& metrics, const TimingSummary
                    ",\"slowestMapPhaseMs\":" + number(s.slowest_map_phase_ms) + "}";
   }
   spikes_json += ']';
+  const auto& bw = phases.bandwidth;
+  const std::string bandwidth_json =
+      "{\"windowSec\":" + number(bw.window_seconds) +
+      ",\"totalMbps\":" + number(bw.total_mbps) +
+      ",\"worldDeltaMbps\":" + number(bw.world_delta_mbps) +
+      ",\"worldBaselineMbps\":" + number(bw.world_baseline_mbps) +
+      ",\"profileMbps\":" + number(bw.profile_mbps) +
+      ",\"guildMbps\":" + number(bw.guild_mbps) +
+      ",\"socialOtherMbps\":" + number(bw.social_other_mbps) +
+      ",\"combatCmdMbps\":" + number(bw.combat_cmd_mbps) +
+      ",\"resumeMbps\":" + number(bw.resume_mbps) +
+      ",\"otherMbps\":" + number(bw.other_mbps) +
+      ",\"framesPerSec\":" + number(bw.frames_per_sec) +
+      ",\"avgFrameBytes\":" + number(bw.avg_frame_bytes) +
+      ",\"connections\":" + std::to_string(bw.connections) +
+      ",\"playingSessions\":" + std::to_string(bw.playing_sessions) + "}";
   return "{\"windowMs\":" +
          std::to_string(
              std::chrono::duration_cast<std::chrono::milliseconds>(TimingWindow::window).count()) +
          ",\"sampleLimit\":" + std::to_string(TimingWindow::sample_limit) + ",\"worldThreads\":" +
          (metrics.world_threads ? std::to_string(metrics.world_threads) : "null") +
          ",\"worldWorkerThreads\":" + std::to_string(metrics.world_worker_threads) +
-         ",\"cpu\":" + cpu_record(metrics.cpu) + ",\"tick\":" + timing_record(tick) +
+         ",\"cpu\":" + cpu_record(metrics.cpu) +
+         ",\"bandwidth\":" + bandwidth_json +
+         ",\"tick\":" + timing_record(tick) +
          ",\"publish\":" + timing_record(publish) + ",\"cycle\":" + timing_record(loop.cycle) +
          ",\"tickInterval\":" + timing_record(loop.tick_interval) +
          ",\"scheduleDelay\":" + timing_record(loop.schedule_delay) +

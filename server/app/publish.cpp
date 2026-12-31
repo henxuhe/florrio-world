@@ -339,9 +339,11 @@ void Session::tick_world(Publication& publication, PhaseDurations& phases, Publi
   }
   const auto* player = world->players().find_life(state_->life);
   // The client follows the zero-health body until the player leaves the run.
+  bool baseline_snapshot = false;
   if (!departing && player != nullptr &&
       std::as_const(*world).bodies().find(player->body) != nullptr) {
     if (!state_->world_baseline || state_->spawn_pending) {
+      baseline_snapshot = true;
       records = world_baseline_records(*state_, phases, state_->transfer_pending, views);
       append_pyramid_map_command(*state_, commands, true);
       if (state_->transfer_pending) {
@@ -449,7 +451,16 @@ void Session::tick_world(Publication& publication, PhaseDurations& phases, Publi
   records.push_back(world_clock_record());
   // Like the recordings, combat commands follow the entity block in the same
   // snapshot. Its tick tag suppresses effects when the projection is replayed.
-  frames.push_back(encode_snapshot(tick, deleted, records, commands, &phases));
+  for (const auto& cmd : commands) {
+    phases.bandwidth.combat_cmd_bytes += cmd.size();
+  }
+  auto encoded = encode_snapshot(tick, deleted, records, commands, &phases);
+  if (baseline_snapshot) {
+    phases.bandwidth.world_baseline_bytes += encoded.size();
+  } else {
+    phases.bandwidth.world_delta_bytes += encoded.size();
+  }
+  frames.push_back(std::move(encoded));
   // Retained projections replay in their original tick order. Later full
   // records use a new generation, so even a delayed old delete cannot remove
   // a slot's new occupant in the original client.
@@ -462,15 +473,31 @@ void Session::tick_world(Publication& publication, PhaseDurations& phases, Publi
   sent_ += frames.size();
 }
 
-void Session::append_profile_update(std::vector<Bytes>& frames, std::uint32_t tick) {
+void Session::append_profile_update(std::vector<Bytes>& frames, std::uint32_t tick,
+                                    bool allow_throttle) {
   if (state_->profile_version == state_->sent_profile_version && !state_->ban_profile_pending &&
       !state_->profile_refresh_pending) {
     return;
   }
+  if (allow_throttle && !state_->ban_profile_pending && !state_->profile_refresh_pending &&
+      sessions_.passive_profile_interval() > std::chrono::milliseconds::zero() &&
+      state_->last_profile_sent != std::chrono::steady_clock::time_point{}) {
+    const auto* player =
+        state_->world ? state_->world->players().find_life(state_->life) : nullptr;
+    const bool alive = player && player->phase == sim::PlayerPhase::alive;
+    if (alive && std::chrono::steady_clock::now() - state_->last_profile_sent <
+                     sessions_.passive_profile_interval()) {
+      return;
+    }
+  }
   std::vector<wire::ReliableCommand> commands;
   if (!append_profile_commands(commands, tick)) return;
   queue_reliable(commands);
+  const auto before = frames.size();
   flush_reliable(frames);
+  for (std::size_t i = before; i < frames.size(); ++i) {
+    sessions_.phases.bandwidth.profile_bytes += frames[i].size();
+  }
 }
 
 Result Session::resume_world() {
@@ -546,6 +573,7 @@ Result Session::resume_world() {
       }
       state_->pending.clear();
       state_->social_projection.clear();
+      state_->projected_guild_value.reset();
       state_->start_page_pending = false;
       state_->start_page_map_pending = false;
       ++state_->full_resyncs;
@@ -601,12 +629,14 @@ Result Session::resume_world() {
     mark_reliable(state_->world_tick);
     replay.insert(replay.begin(), std::make_move_iterator(reliable.begin()),
                   std::make_move_iterator(reliable.end()));
+    for (const auto& frame : replay) sessions_.phases.bandwidth.resume_bytes += frame.size();
     sent_ += replay.size();
     return {std::move(replay), false, {}};
   }
   // The consumer confirmed everything sent so far; it only needs the
   // next ordered tick to continue its retained world.
   reliable.push_back(encode_snapshot(next_tick(), {}, {}));
+  for (const auto& frame : reliable) sessions_.phases.bandwidth.resume_bytes += frame.size();
   sent_ += reliable.size();
   return {std::move(reliable), false, {}};
 }
@@ -690,7 +720,7 @@ Result Session::tick_projection(const store::PublishProfiles& profiles, bool& ne
       throw std::runtime_error("World tick exhausted");
     }
     Result result;
-    append_profile_update(result.frames, state_->world_tick + 1);
+    append_profile_update(result.frames, state_->world_tick + 1, true);
     needs_world = true;
     return result;
   }
@@ -1036,6 +1066,7 @@ void Sessions::publish(std::span<Publication> batch, const PublishOptions& optio
   for (const auto& job : work) {
     phases.aoi += job.phases.aoi;
     phases.encoding += job.phases.encoding;
+    phases.bandwidth += job.phases.bandwidth;
   }
 
   // Social state spans maps and references the newly allocated flower handles.
@@ -1068,7 +1099,7 @@ void Session::finish_tick(Result& result, const store::PublishProfiles& profiles
   if (state_->pending.size() >= 32) {
     return;
   }
-  const auto append = [&](LogicalSession::PendingProjection projection) {
+  const auto append = [&](LogicalSession::PendingProjection projection, bool count_social_other) {
     if (projection.commands.empty() && projection.records.empty() && projection.deleted.empty()) {
       return;
     }
@@ -1084,23 +1115,35 @@ void Session::finish_tick(Result& result, const store::PublishProfiles& profiles
     state_->last_projection_tick = tick;
     projection.tick = tick;
     recycle_wire_handles(*state_, projection.deleted);
-    result.frames.push_back(
-        encode_snapshot(tick, projection.deleted, projection.records, projection.commands));
+    auto encoded = encode_snapshot(tick, projection.deleted, projection.records, projection.commands);
+    if (count_social_other) {
+      sessions_.phases.bandwidth.social_other_bytes += encoded.size();
+    }
+    result.frames.push_back(std::move(encoded));
     state_->pending.push_back(std::move(projection));
     ++sent_;
   };
   // Name tags target map-owned flower handles and retire with world records.
   LogicalSession::PendingProjection shop;
   append_shop_projection(*state_, shop.records);
-  append(std::move(shop));
+  append(std::move(shop), true);
   if (result.close || state_->pending.size() >= 32) return;
-  append(sessions_.project_guild_tags(*state_, profiles));
+  append(sessions_.project_guild_tags(*state_, profiles), true);
   if (result.close || state_->pending.size() >= 32) {
     return;
   }
+  const auto guild_before = sessions_.phases.bandwidth.guild_bytes;
   auto social = sessions_.project_social(*state_, profiles);
+  const auto guild_delta_bytes = sessions_.phases.bandwidth.guild_bytes - guild_before;
   social.social = true;
-  append(std::move(social));
+  const auto frames_before = result.frames.size();
+  append(std::move(social), false);
+  if (result.frames.size() > frames_before) {
+    const auto frame_size = result.frames.back().size();
+    if (frame_size > guild_delta_bytes) {
+      sessions_.phases.bandwidth.social_other_bytes += frame_size - guild_delta_bytes;
+    }
+  }
 }
 
 }  // namespace florr::app

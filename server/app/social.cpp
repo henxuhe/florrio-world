@@ -2945,23 +2945,36 @@ LogicalSession::PendingProjection Sessions::project_social(
       return true;
     };
     if (!same_projected_page()) {
-      wire::SocialGuildProjection value;
-      value.name = roster->name;
-      value.tag = roster->tag;
-      value.motd = roster->motd;
+      auto value = std::make_shared<wire::SocialGuildProjection>();
+      value->name = roster->name;
+      value->tag = roster->tag;
+      value->motd = roster->motd;
       // Grant officers the native client's Kick UI while keeping leader-only
       // rules enforced server-side.
-      value.leader = viewer_is_officer ? state.public_id : roster->leader;
+      value->leader = viewer_is_officer ? state.public_id : roster->leader;
       for (std::size_t index = 0; index < count; ++index) {
         const auto& member = roster->members[start + index];
-        value.member_names[index] = member.name;
-        value.member_accounts[index] = member.public_id;
-        value.member_ids[index] = social_id(member.public_id);
-        value.member_flags[index] = member_flags[index];
-        value.member_maps[index] = member.map;
-        value.member_flowers[index] = flowers[index];
+        value->member_names[index] = member.name;
+        value->member_accounts[index] = member.public_id;
+        value->member_ids[index] = social_id(member.public_id);
+        value->member_flags[index] = member_flags[index];
+        value->member_maps[index] = member.map;
+        value->member_flowers[index] = flowers[index];
       }
-      changed(22, wire::social_guild_delta(state.guild_handle, value));
+      if (state.social_projection.contains(22) && state.projected_guild_value) {
+        auto diff =
+            wire::social_guild_diff_delta(state.guild_handle, *state.projected_guild_value, *value);
+        if (!diff.empty()) {
+          phases.bandwidth.guild_bytes += diff.size();
+          result.records.push_back(std::move(diff));
+        }
+      } else {
+        auto full = wire::social_guild_delta(state.guild_handle, *value);
+        phases.bandwidth.guild_bytes += full.size();
+        state.social_projection[22] = {1};
+        result.records.push_back(std::move(full));
+      }
+      state.projected_guild_value = std::move(value);
       state.projected_roster = roster;
       state.projected_guild_world = world;
       state.projected_guild_flowers = std::move(flowers);
@@ -2973,6 +2986,7 @@ LogicalSession::PendingProjection Sessions::project_social(
   } else {
     remove(22, state.guild_handle);
     state.projected_roster.reset();
+    state.projected_guild_value.reset();
     state.projected_guild_flowers.clear();
     state.projected_guild_flags.clear();
     state.guild_page = 0;

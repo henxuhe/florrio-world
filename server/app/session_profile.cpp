@@ -219,6 +219,7 @@ bool Session::append_profile_commands(std::vector<wire::ReliableCommand>& comman
   state.sent_profile_version = state.profile_version;
   state.ban_profile_pending = false;
   state.profile_refresh_pending = false;
+  state.last_profile_sent = std::chrono::steady_clock::now();
   state.track_profile(tick);
   return true;
 }
@@ -411,6 +412,7 @@ void Sessions::bind_identity(LogicalSession& state, const std::string& identity)
     state.sent_profile_version = guests_.profile_version(identity);
     state.social_outbox.clear();
     state.social_projection.clear();
+    state.projected_guild_value.reset();
     state.guild_tag_projection.clear();
     state.pending_forge.reset();
   }
