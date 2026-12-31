@@ -30,20 +30,20 @@ class Codec {
     client_rx_ = client_rx_initial;
   }
   Bytes decode_client(std::span<const std::uint8_t> frame) {
-    return transform(frame, client_tx_, client_table(), true,
+    return transform(frame, client_tx_, client_inverse_table(),
                      protocol::codec::client_rounds_modulus, protocol::codec::client_reserved);
   }
   Bytes encode_server(std::span<const std::uint8_t> frame) {
-    return transform(frame, client_rx_, server_table(), false,
+    return transform(frame, client_rx_, server_table(),
                      protocol::codec::server_rounds_modulus, protocol::codec::server_reserved);
   }
   // Useful for fixture producers: same algorithm as the real client's receive.
   Bytes decode_server(std::span<const std::uint8_t> frame) {
-    return transform(frame, client_rx_, server_table(), true,
+    return transform(frame, client_rx_, server_inverse_table(),
                      protocol::codec::server_rounds_modulus, protocol::codec::server_reserved);
   }
   Bytes encode_client(std::span<const std::uint8_t> frame) {
-    return transform(frame, client_tx_, client_table(), false,
+    return transform(frame, client_tx_, client_table(),
                      protocol::codec::client_rounds_modulus, protocol::codec::client_reserved);
   }
   std::uint32_t client_tx_state() const { return client_tx_; }
@@ -68,10 +68,21 @@ class Codec {
     }
     return table;
   }
+  static Table invert(const Table& permutation) {
+    Table table{};
+    for (unsigned i = 0; i < permutation.size(); ++i) {
+      table[permutation[i]] = static_cast<std::uint8_t>(i);
+    }
+    return table;
+  }
   static const Table& client_table() {
     static const Table table =
         permutation(protocol::codec::client_permutation_seed,
                     protocol::codec::client_reserved_permutation_order);
+    return table;
+  }
+  static const Table& client_inverse_table() {
+    static const Table table = invert(client_table());
     return table;
   }
   static const Table& server_table() {
@@ -80,8 +91,12 @@ class Codec {
                     protocol::codec::server_reserved_permutation_order);
     return table;
   }
+  static const Table& server_inverse_table() {
+    static const Table table = invert(server_table());
+    return table;
+  }
   static Bytes transform(std::span<const std::uint8_t> frame, std::uint32_t& state,
-                         const Table& permutation, bool inverse, unsigned count_modulus,
+                         const Table& table, unsigned count_modulus,
                          std::span<const unsigned> reserved) {
     if (frame.empty()) {
       throw std::runtime_error("Empty protocol frame");
@@ -90,17 +105,11 @@ class Codec {
     if (std::find(reserved.begin(), reserved.end(), bytes[0]) != reserved.end()) {
       return bytes;
     }
-    if (bytes[0] >= permutation.size()) {
+    if (bytes[0] >= table.size()) {
       throw std::runtime_error("Opcode outside current permutation");
     }
     auto candidate = state;
     const auto count = next(candidate) % count_modulus + 1;
-    Table table = permutation;
-    if (inverse) {
-      for (unsigned i = 0; i < permutation.size(); ++i) {
-        table[permutation[i]] = static_cast<std::uint8_t>(i);
-      }
-    }
     for (unsigned i = 0; i < count; ++i) {
       bytes[0] = table[bytes[0]];
     }
@@ -108,8 +117,15 @@ class Codec {
     for (auto& byte : key) {
       byte = static_cast<std::uint8_t>(next(candidate));
     }
-    for (std::size_t i = 1; i < bytes.size(); ++i) {
-      bytes[i] ^= key[i % key.size()];
+    if constexpr ((protocol::codec::body_key_bytes & (protocol::codec::body_key_bytes - 1)) == 0) {
+      constexpr std::size_t mask = protocol::codec::body_key_bytes - 1;
+      for (std::size_t i = 1; i < bytes.size(); ++i) {
+        bytes[i] ^= key[i & mask];
+      }
+    } else {
+      for (std::size_t i = 1; i < bytes.size(); ++i) {
+        bytes[i] ^= key[i % key.size()];
+      }
     }
     state = candidate;
     return bytes;

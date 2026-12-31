@@ -134,31 +134,46 @@ inline std::vector<std::uint8_t> entity_attachment_delta(std::uint32_t handle,
 // The original decoder stores health/shield as normalized bytes. The death/Continue
 // UI tests health == 0.
 // The client consumes normalized health/shield bytes, not absolute values.
-inline std::vector<std::uint8_t> health_delta(std::uint32_t handle, double health,
-                                              double max_health,
-                                              std::uint8_t flags = 0, double shield = 0) {
-  if (!handle || !std::isfinite(health) || !std::isfinite(max_health) || max_health <= 0 ||
-      health < 0 || health > max_health || !std::isfinite(shield) || shield < 0) {
+inline std::uint8_t quantized_health(double health, double max_health) {
+  if (!std::isfinite(health) || !std::isfinite(max_health) || max_health <= 0 ||
+      health < 0 || health > max_health) {
     throw std::runtime_error("Invalid health projection");
   }
   const auto fraction = std::clamp(health / max_health, 0.0, 1.0);
-  const auto amount =
-      static_cast<std::uint8_t>(health > 0 ? std::max(1.0, std::floor(fraction * 255.0)) : 0.0);
-  const auto shield_amount = static_cast<std::uint8_t>(
+  return static_cast<std::uint8_t>(health > 0 ? std::max(1.0, std::floor(fraction * 255.0)) : 0.0);
+}
+
+inline std::uint8_t quantized_shield(double shield, double max_health) {
+  if (!std::isfinite(shield) || !std::isfinite(max_health) || max_health <= 0 || shield < 0) {
+    throw std::runtime_error("Invalid health projection");
+  }
+  return static_cast<std::uint8_t>(
       std::clamp(std::round(shield / max_health * 255.0), 0.0, 255.0));
+}
+
+inline std::vector<std::uint8_t> health_delta(std::uint32_t handle, double health,
+                                              double max_health,
+                                              std::uint8_t flags = 0, double shield = 0) {
+  if (!handle) {
+    throw std::runtime_error("Invalid health projection");
+  }
   return SparseEntity(handle)
-      .u8(protocol::entity_field::health, amount)
-      .u8(protocol::entity_field::shield, shield_amount)
+      .u8(protocol::entity_field::health, quantized_health(health, max_health))
+      .u8(protocol::entity_field::shield, quantized_shield(shield, max_health))
       .u8(protocol::entity_field::health_flags, flags).finish();
 }
 
-inline std::vector<std::uint8_t> mana_delta(std::uint32_t handle, double mana, double maximum) {
-  if (!handle || !std::isfinite(mana) || !std::isfinite(maximum) || mana < 0 || maximum < 0)
+inline std::uint8_t quantized_mana(double mana, double maximum) {
+  if (!std::isfinite(mana) || !std::isfinite(maximum) || mana < 0 || maximum < 0)
     throw std::runtime_error("Invalid mana projection");
   // Zero hides the native bar. One keeps an empty, positive-capacity pool visible.
-  const auto amount = static_cast<std::uint8_t>(
+  return static_cast<std::uint8_t>(
       maximum > 0 ? std::clamp(std::round(mana / maximum * 255), 1.0, 255.0) : 0);
-  return SparseEntity(handle).u8(protocol::entity_field::mana, amount).finish();
+}
+
+inline std::vector<std::uint8_t> mana_delta(std::uint32_t handle, double mana, double maximum) {
+  if (!handle) throw std::runtime_error("Invalid mana projection");
+  return SparseEntity(handle).u8(protocol::entity_field::mana, quantized_mana(mana, maximum)).finish();
 }
 
 // The death UI reads death_source from view state. Variant 1 is a mob descriptor;

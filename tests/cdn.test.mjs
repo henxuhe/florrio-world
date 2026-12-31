@@ -2,8 +2,10 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import http from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { gunzipSync } from 'node:zlib';
 import test from 'node:test';
 import vm from 'node:vm';
 import { adaptClient } from '../tools/client/adapt.mjs';
@@ -329,6 +331,31 @@ test('scheduled restart (exit code 42) reloads client assets, updates /world/cli
     assert.deepEqual(await (await fetch(host.url + 'world/client-version')).json(), {
       version: initialVersion,
     });
+
+    // Verify /world/accounts/policy returns cached gzip + ETag and honors If-None-Match (304).
+    const rawPolicyReq = (headers = {}) =>
+      new Promise((resolve, reject) => {
+        const req = http.get(host.url + 'world/accounts/policy', { headers }, (res) => {
+          const chunks = [];
+          res.on('data', (chunk) => chunks.push(chunk));
+          res.on('end', () =>
+            resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks) }),
+          );
+        });
+        req.on('error', reject);
+      });
+    const gzPolicy = await rawPolicyReq({ 'Accept-Encoding': 'gzip' });
+    assert.equal(gzPolicy.status, 200);
+    assert.equal(gzPolicy.headers['content-encoding'], 'gzip');
+    assert.ok(gzPolicy.headers.etag, 'Expected ETag on /world/accounts/policy');
+    const plainPolicy = gunzipSync(gzPolicy.body);
+    assert.equal(typeof JSON.parse(plainPolicy.toString('utf8')).allowGuests, 'boolean');
+    const notModifiedPolicy = await rawPolicyReq({
+      'Accept-Encoding': 'gzip',
+      'If-None-Match': gzPolicy.headers.etag,
+    });
+    assert.equal(notModifiedPolicy.status, 304);
+    assert.equal(notModifiedPolicy.body.length, 0);
 
     // Promote an admin user and trigger a real scheduled restart (exit code 42).
     const admin = await accountFixture(database, 'RestartAdmin', 'test-password', 200);

@@ -5,6 +5,7 @@
 #include "core/json.hpp"
 #include "core/npc_rules.hpp"
 #include "net/admin_routes.hpp"
+#include "sparse_reader.hpp"
 #include "test_world.hpp"
 #include "wire/combat_projection.hpp"
 #include "wire/identity.hpp"
@@ -451,7 +452,8 @@ void native_npc_projection() {
   app::PublishViews initial_views(world);
   const auto baseline = app::world_baseline_records(state, phases, true, initial_views);
   const auto contains = [](const auto& records, const Bytes& record) {
-    return std::ranges::find(records, record) != records.end();
+    return std::ranges::find(records, record) != records.end() ||
+           florr::test::records_contain_sparse(records, record);
   };
   const auto trader_handle = state.wire_handles.at(trader);
   wire::Equipment expected{};

@@ -1,10 +1,12 @@
+import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import http from 'node:http';
 import net from 'node:net';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
+import { createGzip, gzipSync } from 'node:zlib';
 import { root, verifyReference } from './verify.mjs';
 import { adaptClient } from './adapt.mjs';
 import { discoveryResponse } from './discovery.mjs';
@@ -86,7 +88,17 @@ export async function startWorldHost({
         ? assetState.manifest
         : await verifyReference();
     const nextResources = await createResources(nextManifest);
-    const nextAdapted = staticOnly ? null : adaptClient();
+    let activeAdaptClient = adaptClient;
+    if (!staticOnly && assetState) {
+      try {
+        const freshUrl = `${pathToFileURL(path.join(root, 'tools/client/adapt.mjs')).href}?t=${Date.now()}`;
+        const freshModule = await import(freshUrl);
+        if (typeof freshModule.adaptClient === 'function') {
+          activeAdaptClient = freshModule.adaptClient;
+        }
+      } catch {}
+    }
+    const nextAdapted = staticOnly ? null : activeAdaptClient();
     const { assetVersions, dynamicVersions, clientVersion } = await computeResourceVersions(
       nextResources,
       nextAdapted,
@@ -231,6 +243,34 @@ export async function startWorldHost({
         });
   const sockets = new Set();
   const upstreamSockets = new Set();
+  let policyCache = null;
+  const POLICY_CACHE_TTL_MS = 5000;
+  const acceptsGzip = (req) =>
+    typeof req.headers['accept-encoding'] === 'string' &&
+    /\bgzip\b/i.test(req.headers['accept-encoding']);
+  const sendCachedPolicy = (req, res, entry) => {
+    const baseHeaders = {
+      ...entry.headers,
+      etag: entry.etag,
+      vary: 'Accept-Encoding',
+    };
+    delete baseHeaders['content-encoding'];
+    delete baseHeaders['transfer-encoding'];
+    const validators = (req.headers['if-none-match'] ?? '')
+      .split(',')
+      .map((value) => value.trim().replace(/^W\//, ''));
+    if (validators.includes('*') || validators.includes(entry.etag)) {
+      delete baseHeaders['content-length'];
+      res.writeHead(304, baseHeaders).end();
+      return;
+    }
+    const useGzip = acceptsGzip(req);
+    const payload = useGzip ? entry.gzipped : entry.raw;
+    if (useGzip) baseHeaders['content-encoding'] = 'gzip';
+    baseHeaders['content-length'] = String(payload.length);
+    res.writeHead(200, baseHeaders);
+    res.end(req.method === 'HEAD' ? undefined : payload);
+  };
   const server = http.createServer(async (request, response) => {
     request.on('error', () => response.destroy());
     response.on('error', () => response.destroy());
@@ -399,18 +439,71 @@ export async function startWorldHost({
         response.writeHead(503).end('Local backend unavailable');
         return;
       }
+      if (adminWrite) {
+        policyCache = null;
+      }
+      if (
+        (request.method === 'GET' || request.method === 'HEAD') &&
+        route === '/world/accounts/policy' &&
+        policyCache &&
+        Date.now() < policyCache.expiresAt
+      ) {
+        sendCachedPolicy(request, response, policyCache);
+        return;
+      }
+      const isPolicyFetch =
+        (request.method === 'GET' || request.method === 'HEAD') &&
+        route === '/world/accounts/policy';
       const upstream = http.request(
         {
           hostname: '127.0.0.1',
           port: backendPort,
           path: request.url,
-          method: request.method,
+          method: isPolicyFetch ? 'GET' : request.method,
           headers: request.headers,
         },
         (incoming) => {
           incoming.on('error', () => response.destroy());
           if (response.destroyed) {
             incoming.destroy();
+            return;
+          }
+          if (isPolicyFetch && incoming.statusCode === 200) {
+            const chunks = [];
+            incoming.on('data', (chunk) => chunks.push(chunk));
+            incoming.on('end', () => {
+              if (response.destroyed) return;
+              const raw = Buffer.concat(chunks);
+              const unchanged = policyCache && Buffer.compare(raw, policyCache.raw) === 0;
+              policyCache = unchanged
+                ? { ...policyCache, headers: incoming.headers, expiresAt: Date.now() + POLICY_CACHE_TTL_MS }
+                : {
+                    raw,
+                    gzipped: gzipSync(raw, { level: 6 }),
+                    etag: `"${createHash('sha256').update(raw).digest('hex').slice(0, 16)}"`,
+                    headers: incoming.headers,
+                    expiresAt: Date.now() + POLICY_CACHE_TTL_MS,
+                  };
+              sendCachedPolicy(request, response, policyCache);
+            });
+            return;
+          }
+          const contentType = String(incoming.headers['content-type'] ?? '');
+          const contentLength = Number(incoming.headers['content-length'] ?? 0);
+          const shouldStreamGzip =
+            request.method === 'GET' &&
+            incoming.statusCode === 200 &&
+            !incoming.headers['content-encoding'] &&
+            acceptsGzip(request) &&
+            contentType.includes('application/json') &&
+            (contentLength === 0 || contentLength >= 4096);
+          if (shouldStreamGzip) {
+            const outHeaders = { ...incoming.headers, 'content-encoding': 'gzip', vary: 'Accept-Encoding' };
+            delete outHeaders['content-length'];
+            response.writeHead(incoming.statusCode, outHeaders);
+            const gzip = createGzip({ level: 1 });
+            gzip.on('error', () => response.destroy());
+            incoming.pipe(gzip).pipe(response);
             return;
           }
           response.writeHead(incoming.statusCode, incoming.headers);
@@ -606,6 +699,7 @@ export async function startWorldHost({
         env: { ...process.env, ...(riftMainUrl === undefined ? {} : { WORLD_RIFT_MAIN_URL: riftMainUrl }) },
       };
       const launchNativeHost = () => {
+        policyCache = null;
         const proc = spawn(nativeBinary, spawnArgs, spawnOptions);
         child = proc;
         let shutdownRequested = false;

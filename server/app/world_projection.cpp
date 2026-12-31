@@ -422,7 +422,7 @@ PlayerStatusLabels projected_status_labels(const world::WorldEntityView& entity)
   return labels;
 }
 
-void append_player_status_labels(std::vector<Bytes>& records, std::uint32_t handle,
+void append_player_status_labels(wire::SparseEntity& target,
                                  const world::WorldEntityView& entity,
                                  const world::WorldEntityView* previous = nullptr) {
   if (previous &&
@@ -440,19 +440,64 @@ void append_player_status_labels(std::vector<Bytes>& records, std::uint32_t hand
   }
   const auto labels = projected_status_labels(entity);
   const auto before = previous ? projected_status_labels(*previous) : PlayerStatusLabels{};
+  bool any_changed = false;
   for (std::size_t index = 0; index < labels.size(); ++index) {
-    if (labels[index] == before[index]) {
-      continue;
-    }
-    const auto slot = static_cast<std::uint8_t>(index + 1);
-    if (labels[index].talent) {
-      records.push_back(wire::talent_status_delta(handle, slot, labels[index].talent));
-    } else if (labels[index].special) {
-      records.push_back(wire::special_status_delta(handle, slot, labels[index].special));
-    } else {
-      records.push_back(wire::petal_status_delta(handle, slot, labels[index].petal));
+    if (labels[index] != before[index]) {
+      any_changed = true;
+      break;
     }
   }
+  if (!any_changed) return;
+  target.field(wire::protocol::entity_field::status_labels, [&](wire::Writer& writer) {
+    std::uint32_t last_slot{};
+    for (std::size_t index = 0; index < labels.size(); ++index) {
+      if (labels[index] == before[index]) continue;
+      const auto slot = static_cast<std::uint32_t>(index + 1);
+      writer.varuint((slot - last_slot) ^ wire::protocol::tags::xor_mask);
+      last_slot = slot;
+      const auto& item = labels[index];
+      if (item.talent) {
+        writer.u8(1).varuint(2).varuint(item.talent->talent)
+            .u8(item.talent->progress).varuint(0);
+      } else if (item.special) {
+        writer.u8(1).varuint(3).varuint(item.special->kind)
+            .u8(item.special->progress)
+            .varuint(wire::zigzag_encode(item.special->number));
+      } else if (item.petal) {
+        writer.u8(1).varuint(0).varuint(item.petal->type)
+            .u8(item.petal->rarity).u8(item.petal->progress)
+            .varuint(wire::zigzag_encode(item.petal->number));
+      } else {
+        writer.u8(0);
+      }
+    }
+    writer.varuint(wire::protocol::tags::end);
+  });
+}
+
+void write_equipment_fields(wire::SparseEntity& target, const wire::Equipment& equipment,
+                            std::optional<std::uint8_t> selected = std::nullopt) {
+  if (selected && *selected >= wire::limits::maximum_loadout_slots) {
+    throw std::runtime_error("Invalid equipment handle or loadout index");
+  }
+  target.field(wire::protocol::entity_field::equipment, [&](wire::Writer& writer) {
+    for (const auto& item : equipment) {
+      if (item.type > wire::limits::maximum_item_type ||
+          item.rarity > wire::limits::maximum_rarity) {
+        throw std::runtime_error("Invalid equipment descriptor");
+      }
+      writer.varuint(1u ^ wire::protocol::tags::xor_mask).varuint(item.type);
+      if (item.type) writer.u8(item.rarity);
+    }
+    writer.varuint(wire::protocol::tags::end);
+  });
+  if (selected) target.u8(wire::protocol::entity_field::selected_loadout, *selected);
+}
+
+void write_player_score_field(wire::SparseEntity& target, std::uint64_t score) {
+  constexpr std::uint32_t maximum_float_score = 0xffffff00u;
+  target.f32(wire::protocol::entity_field::player_score,
+             static_cast<float>(std::min<std::uint64_t>(score, maximum_float_score)));
 }
 
 constexpr std::uint8_t flower_layer = 16;
@@ -538,6 +583,7 @@ void append_petal_slots(LogicalSession& state, std::vector<Bytes>& records) {
   constexpr auto ready = std::numeric_limits<std::uint16_t>::max();
   const auto slots = published_world(state)->petal_slot_status(state.life);
   const auto count = published_world(state)->talent_stats(state.active_account()).slots;
+  wire::SparseEntity slot_delta(1);
   for (std::size_t slot = 0; slot < std::min(count, slots.size()); ++slot) {
     // Recorded exhausted charge petals send zero alongside their recharge.
     // Preserve a positive byte for a living petal whose tiny HP floors to zero:
@@ -547,8 +593,15 @@ void append_petal_slots(LogicalSession& state, std::vector<Bytes>& records) {
             ? std::uint8_t{0}
             : static_cast<std::uint8_t>(
                   std::clamp(std::floor(slots[slot].health_fraction * full_health), 1.0, 255.0));
+    // Quantize recharge to 256 visual steps (0.39% per step) while guaranteeing
+    // strict (0 < p < 1) -> (0 < recharge < 65535), cutting redundant slot deltas
+    // for slow-reloading petals without visible change on the 40px icon bar.
+    const auto progress = std::clamp(slots[slot].recharge_progress, 0.0, 1.0);
     const auto recharge =
-        static_cast<std::uint16_t>(std::clamp(slots[slot].recharge_progress, 0.0, 1.0) * ready);
+        progress <= 0.0   ? std::uint16_t{0}
+        : progress >= 1.0 ? ready
+                          : static_cast<std::uint16_t>(
+                                std::clamp(std::ceil(progress * 255.0), 1.0, 254.0) * 257.0);
     const auto counter = slots[slot].counter;
     auto& previous = state.petal_slots[slot];
     const auto disabled = slots[slot].disabled;
@@ -565,26 +618,56 @@ void append_petal_slots(LogicalSession& state, std::vector<Bytes>& records) {
         petals == previous.petals) {
       continue;
     }
-    if (!previous.handle || previous.health != health || previous.recharge != recharge ||
-        previous.disabled != disabled || previous.locked != locked) {
-      if (!previous.handle) {
-        previous.handle = state.allocate_handle();
-      }
-      records.push_back(wire::petal_slot_delta(previous.handle, static_cast<std::uint8_t>(slot),
-                                               health, recharge, disabled, locked));
+    const bool created = !previous.handle;
+    const bool state_changed = created || previous.health != health ||
+                               previous.recharge != recharge || previous.disabled != disabled ||
+                               previous.locked != locked;
+    const bool counter_changed = previous.counter != counter;
+    const bool petals_changed = previous.petals != petals;
+    if (!state_changed && !counter_changed && !petals_changed) {
+      continue;
+    }
+    if (created) {
+      previous.handle = state.allocate_handle();
+    }
+    slot_delta.reset(previous.handle);
+    if (created) {
+      slot_delta.u8(wire::protocol::entity_field::slot_index, static_cast<std::uint8_t>(slot));
+    }
+    if (created || previous.health != health) {
+      slot_delta.u8(wire::protocol::entity_field::slot_health, health);
       previous.health = health;
+    }
+    if (created || previous.recharge != recharge) {
+      slot_delta.varuint(wire::protocol::entity_field::slot_recharge, recharge);
       previous.recharge = recharge;
+    }
+    if (created || previous.disabled != disabled || previous.locked != locked) {
+      slot_delta.u8(wire::protocol::entity_field::slot_flags,
+                    static_cast<std::uint8_t>((locked ? 1 : 0) | (disabled ? 2 : 0)));
       previous.disabled = disabled;
       previous.locked = locked;
     }
-    if (previous.counter != counter) {
-      records.push_back(wire::petal_slot_counter_delta(previous.handle, counter));
+    if (counter_changed) {
+      if (counter == std::numeric_limits<std::uint32_t>::max()) {
+        throw std::runtime_error("Invalid petal slot counter projection");
+      }
+      slot_delta.varuint(wire::protocol::entity_field::slot_counter, counter ? *counter + 1 : 0);
       previous.counter = counter;
     }
-    if (previous.petals != petals) {
-      records.push_back(wire::petal_slot_links_delta(previous.handle, previous.petals, petals));
+    if (petals_changed) {
+      slot_delta.field(wire::protocol::entity_field::slot_petals, [&](wire::Writer& writer) {
+        std::uint32_t last{};
+        for (std::uint32_t i = 0; i < petals.size(); ++i) {
+          if (petals[i] == previous.petals[i]) continue;
+          writer.varuint((i + 1 - last) ^ wire::protocol::tags::xor_mask).u32(petals[i]);
+          last = i + 1;
+        }
+        writer.varuint(wire::protocol::tags::end);
+      });
       previous.petals = petals;
     }
+    records.push_back(slot_delta.finish());
   }
 }
 
@@ -728,20 +811,31 @@ std::uint8_t render_flags(const world::WorldEntityView& entity) {
              : 0;
 }
 
-Bytes projectile_appearance(const LogicalSession& state, std::uint32_t handle,
-                            const world::WorldEntityView& entity) {
+void write_projectile_appearance(wire::SparseEntity& target, const LogicalSession& state,
+                                 const world::WorldEntityView& entity) {
   const auto source = visible_handle(state, entity.projectile_source);
   if (entity.native_web) {
-    const auto type =
-        (entity.petal == world::Petal::electric_web ? 2 : 0) | (entity.owner_life.valid() ? 1 : 0);
-    return wire::mob_web_appearance_delta(handle, source, static_cast<std::uint8_t>(type));
+    const auto type = static_cast<std::uint8_t>(
+        (entity.petal == world::Petal::electric_web ? 2 : 0) | (entity.owner_life.valid() ? 1 : 0));
+    target.u8(wire::protocol::entity_field::web_flags, type)
+        .u32(wire::protocol::entity_field::petal_owner, source)
+        .u32(wire::protocol::entity_field::attached_source, 0);
+    return;
   }
-  return wire::mob_projectile_appearance_delta(handle, entity.native_projectile_type, source,
-                                               entity.projectile_attached);
+  const auto type = entity.native_projectile_type;
+  if ((type != 1 && type != 2 && type != 3 && type != 13 && (type < 5 || type > 11)) ||
+      (entity.projectile_attached && !source)) {
+    throw std::runtime_error("Invalid mob projectile appearance");
+  }
+  target.u8(wire::protocol::entity_field::projectile_flags, 0)
+      .varuint(wire::protocol::entity_field::projectile_type, type)
+      .u32(wire::protocol::entity_field::petal_owner, source)
+      .u32(wire::protocol::entity_field::attached_source, entity.projectile_attached ? source : 0);
 }
 
-void append_petal_owner(const LogicalSession& state, std::uint32_t handle,
-                        const world::WorldEntityView& entity, std::vector<Bytes>& records) {
+void write_petal_owner(wire::SparseEntity& target, const LogicalSession& state,
+                       const world::WorldEntityView& entity) {
+  if (target.has_field(wire::protocol::entity_field::petal_owner)) return;
   auto source = entity.projectile_source;
   if (entity.owner_life.valid()) {
     if (const auto* owner = published_world(state)->players().find_life(entity.owner_life)) {
@@ -750,7 +844,7 @@ void append_petal_owner(const LogicalSession& state, std::uint32_t handle,
   }
   if (source.valid()) {
     if (const auto parent = visible_handle(state, source)) {
-      records.push_back(wire::petal_owner_delta(handle, parent));
+      target.u32(wire::protocol::entity_field::petal_owner, parent);
     }
   }
 }
@@ -762,93 +856,165 @@ std::vector<Bytes> world_entity_records(LogicalSession& state, const world::Worl
   const auto projected = project_transform(handle, entity);
   // The native Web renderer uses the arrival bit to unfold a newly placed net.
   const auto arriving = entity.kind == world::EntityKind::drop || entity.native_web;
-  std::vector<Bytes> records{wire::full_transform_entity(projected, region_handle, arriving)};
+  std::vector<Bytes> records;
+  records.reserve(appearance ? 3 : 1);
+  records.push_back(wire::full_transform_entity(projected, region_handle, arriving));
   if (appearance) {
     using Kind = world::EntityKind;
+    namespace ef = wire::protocol::entity_field;
     const auto layer = render_layer(entity);
-    records.push_back(entity.kind == Kind::player
-                          ? wire::basic_appearance_delta(projected, layer)
-                          // Mob and NPC descriptors supply their native localized labels.
-                          // Installing component 15 (name) on flower-shaped mobs/NPCs that
-                          // also carry player state triggers the Alt player pointer chevron.
-                          : entity.kind == Kind::mob || entity.kind == Kind::npc
-                                ? wire::entity_render_style_delta(handle, layer)
-                                : wire::entity_style_delta(handle, entity.name, layer));
-    if (const auto flags = render_flags(entity)) {
-      records.push_back(wire::entity_render_flags_delta(handle, flags));
+    const auto rflags = render_flags(entity);
+    wire::SparseEntity sparse(handle);
+    bool add_marker_component = false;
+
+    sparse.u8(ef::render_layer, layer).u8(ef::render_flags, rflags);
+    // Mob and NPC descriptors supply their native localized labels.
+    // Installing component 15 (name) on flower-shaped mobs/NPCs that
+    // also carry player state triggers the Alt player pointer chevron.
+    if (entity.kind != Kind::mob && entity.kind != Kind::npc) {
+      if (entity.name.size() > wire::limits::maximum_entity_name_bytes) {
+        throw std::runtime_error("Invalid entity style projection");
+      }
+      sparse.cstring(ef::name, entity.name).cstring(ef::name_metadata, "");
     }
+
     if (entity.native_web || entity.native_projectile_type) {
-      records.push_back(projectile_appearance(state, handle, entity));
+      write_projectile_appearance(sparse, state, entity);
     } else if (entity.kind == Kind::petal || entity.kind == Kind::projectile) {
-      records.push_back(wire::petal_appearance_delta(handle, world::client_petal(entity.petal),
-                                                     world::client_rarity(entity.rarity),
-                                                     entity.petal_flags));
-      append_petal_owner(state, handle, entity, records);
+      const auto ptype = world::client_petal(entity.petal);
+      const auto prarity = static_cast<std::uint8_t>(world::client_rarity(entity.rarity));
+      if (ptype == 0 || ptype > wire::limits::maximum_item_type ||
+          prarity > wire::limits::maximum_rarity) {
+        throw std::runtime_error("Invalid petal appearance projection");
+      }
+      sparse.u8(ef::petal_flags, entity.petal_flags)
+          .field(ef::petal_descriptor, [ptype, prarity](wire::Writer& writer) {
+            writer.varuint(ptype).u8(prarity);
+          });
+      write_petal_owner(sparse, state, entity);
     } else if (entity.kind == Kind::mob || entity.kind == Kind::npc) {
       const auto type = entity.map_object != world::MapObjectKind::none
                             ? world::client_map_object(entity.map_object)
                             : world::client_mob(entity.mob);
-      records.push_back(wire::mob_appearance_delta(
-          handle, type, world::client_rarity(entity.rarity), entity.mob_flags));
-      if (entity.kind == Kind::mob && world::has_shooter_specials(entity.mob)) {
-        append_petal_owner(state, handle, entity, records);
+      const auto mrarity = static_cast<std::uint8_t>(world::client_rarity(entity.rarity));
+      if (type == 0 || type > wire::limits::maximum_mob_type ||
+          mrarity > wire::limits::maximum_rarity ||
+          entity.mob_flags > wire::limits::maximum_entity_flags) {
+        throw std::runtime_error("Invalid mob appearance projection");
       }
-      if (entity.mob != world::Mob::leech_body && entity.mob_state) {
-        records.push_back(wire::mob_state_delta(handle, entity.mob_state));
+      if ((type == 63 || type == 66 || type == 70 || type == 83) && !entity.npc_equipment) {
+        sparse.varuint(ef::flower_flags, type == 70 ? 1u : 0u);
+      }
+      sparse.u8(ef::mob_flags, entity.mob_flags)
+          .field(ef::mob_descriptor, [type, mrarity](wire::Writer& writer) {
+            writer.varuint(type).u8(mrarity);
+          });
+      if (type != 35) {
+        sparse.u8(ef::mob_state, entity.mob_state);
+      }
+      if (type == 57) {
+        add_marker_component = true;
+      }
+      if (entity.kind == Kind::mob && world::has_shooter_specials(entity.mob)) {
+        write_petal_owner(sparse, state, entity);
       }
       if (entity.projectile_attached) {
-        records.push_back(
-            wire::entity_attachment_delta(handle, visible_handle(state, entity.projectile_source)));
+        const auto attached = visible_handle(state, entity.projectile_source);
+        if (handle == attached) throw std::runtime_error("Invalid entity attachment");
+        sparse.u32(ef::attached_source, attached);
       }
       if (entity.segmented) {
-        records.push_back(
-            wire::segment_leader_delta(handle, visible_handle(state, entity.segment_leader)));
+        const auto leader = visible_handle(state, entity.segment_leader);
+        if (handle == leader) throw std::runtime_error("Invalid segment leader projection");
+        sparse.u32(ef::segment_leader, leader);
       }
     } else if (entity.kind == Kind::drop) {
-      records.push_back(entity.map_pickup
-                            ? wire::map_pickup_appearance_delta(handle)
-                            : wire::drop_appearance_delta(handle, world::client_petal(entity.petal),
-                                                          world::client_rarity(entity.rarity)));
-      records.push_back(wire::drop_state_delta(handle, false, entity.drop_count));
+      if (entity.map_pickup) {
+        sparse.field(ef::loot_descriptor, [](wire::Writer& writer) { writer.varuint(1).varuint(0); });
+      } else {
+        const auto ptype = world::client_petal(entity.petal);
+        const auto prarity = static_cast<std::uint8_t>(world::client_rarity(entity.rarity));
+        if (ptype == 0 || ptype > wire::limits::maximum_item_type ||
+            prarity > wire::limits::maximum_rarity) {
+          throw std::runtime_error("Invalid drop appearance projection");
+        }
+        sparse.field(ef::loot_descriptor, [ptype, prarity](wire::Writer& writer) {
+          writer.varuint(0).varuint(ptype).u8(prarity);
+        });
+      }
+      if (!entity.drop_count) throw std::runtime_error("Invalid drop state projection");
+      sparse.varuint(ef::loot_count, entity.drop_count).u8(ef::loot_flags, 0);
     }
-    records.push_back(wire::health_delta(handle, entity.health, entity.max_health,
-                                         projected_health_flags(entity), entity.shield));
+
+    sparse.u8(ef::health, wire::quantized_health(entity.health, entity.max_health))
+        .u8(ef::shield, wire::quantized_shield(entity.shield, entity.max_health))
+        .u8(ef::health_flags, projected_health_flags(entity));
     if (entity.effect_flags && entity.id != state.body) {
-      records.push_back(wire::entity_effect_flags_delta(handle, entity.effect_flags));
+      if (entity.effect_flags > wire::limits::maximum_entity_effect_flags) {
+        throw std::runtime_error("Invalid entity effect flags");
+      }
+      sparse.u16(ef::effect_flags, entity.effect_flags);
+    }
+
+    if (entity.kind == Kind::player) {
+      if (state.rift || published_world(state)->map().map_id() == "hel") {
+        write_player_score_field(sparse, entity.hel_score);
+      }
+      sparse.u8(ef::mana, wire::quantized_mana(entity.mana, entity.max_mana));
+      if (!std::isfinite(entity.orbit_speed)) {
+        throw std::runtime_error("Invalid player orbit speed projection");
+      }
+      sparse.f32(ef::orbit_speed, entity.orbit_speed);
+      if (!std::isfinite(entity.petal_reload_multiplier) || entity.petal_reload_multiplier < 0) {
+        throw std::runtime_error("Invalid player reload multiplier projection");
+      }
+      sparse.f32(ef::petal_reload_multiplier, entity.petal_reload_multiplier);
+      if (!entity.level) throw std::runtime_error("Invalid player level projection");
+      sparse.varuint(ef::player_level, entity.level);
+      const auto prarity = world::client_rarity(entity.rarity);
+      if (prarity > wire::limits::maximum_rarity) {
+        throw std::runtime_error("Invalid player rarity projection");
+      }
+      sparse.varuint(ef::player_rarity, prarity);
+      append_player_status_labels(sparse, entity);
+      sparse.varuint(ef::flower_flags,
+                     wire::quantized_flower_flags(entity.attack, entity.defend,
+                                                  entity.appearance_flags))
+          .u8(ef::gaze, wire::quantized_gaze(entity.facing));
+      if (entity.flower_skin) {
+        sparse.u8(7U, entity.flower_skin);
+      }
+      const auto talents = projected_talents(state, entity);
+      sparse.bytes(ef::talents, talents);
+      state.last_talents[entity.id] = talents;
+      const auto equipment = projected_equipment(state, entity);
+      write_equipment_fields(
+          sparse, equipment,
+          entity.owner == state.active_account() ? std::optional{state.selected_loadout}
+                                                 : std::nullopt);
+      state.last_equipment[entity.id] = equipment;
+    } else if (entity.npc_equipment) {
+      if (!std::isfinite(entity.orbit_speed)) {
+        throw std::runtime_error("Invalid player orbit speed projection");
+      }
+      sparse.f32(ef::orbit_speed, entity.orbit_speed)
+          .varuint(ef::flower_flags,
+                   wire::quantized_flower_flags(entity.attack, entity.defend,
+                                                entity.appearance_flags))
+          .u8(ef::gaze, wire::quantized_gaze(entity.facing));
+      const auto equipment = projected_equipment(state, entity);
+      write_equipment_fields(sparse, equipment);
+      state.last_equipment[entity.id] = equipment;
+    }
+
+    if (add_marker_component) {
+      constexpr std::array components{wire::protocol::entity_component::marker};
+      records.push_back(sparse.finish(components));
+    } else {
+      records.push_back(sparse.finish());
     }
     if (entity.id == state.body && !entity.alive && all_split_parts_dead(state)) {
       records.push_back(death_source_record(state));
-    }
-    if (entity.kind == Kind::player) {
-      if (state.rift || published_world(state)->map().map_id() == "hel") {
-        records.push_back(wire::player_score_delta(handle, entity.hel_score));
-      }
-      records.push_back(wire::mana_delta(handle, entity.mana, entity.max_mana));
-      records.push_back(wire::player_orbit_speed_delta(handle, entity.orbit_speed));
-      records.push_back(
-          wire::player_reload_multiplier_delta(handle, entity.petal_reload_multiplier));
-      records.push_back(wire::player_level_delta(handle, entity.level));
-      records.push_back(wire::player_rarity_delta(handle, world::client_rarity(entity.rarity)));
-      append_player_status_labels(records, handle, entity);
-      records.push_back(wire::player_face_delta(handle, entity.attack, entity.defend, entity.facing,
-                                                entity.appearance_flags));
-      if (entity.flower_skin) {
-        records.push_back(wire::player_skin_delta(handle, entity.flower_skin));
-      }
-      const auto talents = projected_talents(state, entity);
-      records.push_back(wire::player_talents_delta(handle, talents));
-      state.last_talents[entity.id] = talents;
-      const auto equipment = projected_equipment(state, entity);
-      records.push_back(wire::equipment_delta(handle, equipment, entity.owner == state.active_account()
-          ? std::optional{state.selected_loadout} : std::nullopt));
-      state.last_equipment[entity.id] = equipment;
-    } else if (entity.npc_equipment) {
-      records.push_back(wire::player_orbit_speed_delta(handle, entity.orbit_speed));
-      records.push_back(wire::player_face_delta(handle, entity.attack, entity.defend, entity.facing,
-                                                entity.appearance_flags));
-      const auto equipment = projected_equipment(state, entity);
-      records.push_back(wire::equipment_delta(handle, equipment));
-      state.last_equipment[entity.id] = equipment;
     }
   }
   state.last_entities[entity.id] = entity;
@@ -1129,6 +1295,8 @@ std::vector<Bytes> world_delta_records(LogicalSession& state, PhaseDurations& ph
   const auto entered_view = [&](core::EntityId id) {
     return std::binary_search(newly_visible.begin(), newly_visible.end(), id);
   };
+  namespace ef = wire::protocol::entity_field;
+  wire::SparseEntity delta(1);
   for (std::size_t i = 0; i < entities.size(); ++i) {
     const auto& entity = *entities[i].entity;
     const bool minimap_only = entities[i].minimap_only;
@@ -1139,53 +1307,72 @@ std::vector<Bytes> world_delta_records(LogicalSession& state, PhaseDurations& ph
                      std::make_move_iterator(added.end()));
       continue;
     }
+    delta.reset(handle);
     if (minimap_only) {
       if (last->flower_skin != entity.flower_skin) {
-        records.push_back(wire::player_skin_delta(handle, entity.flower_skin));
+        delta.u8(7U, entity.flower_skin);
         last->flower_skin = entity.flower_skin;
       }
       if (last->alive != entity.alive) {
-        records.push_back(wire::entity_layer_delta(handle, render_layer(entity)));
+        delta.u8(ef::render_layer, render_layer(entity));
         last->alive = entity.alive;
       }
       const bool teleported = last->teleport_revision != entity.teleport_revision;
-      const auto delta = entity.position - last->position;
-      if (teleported || delta.x * delta.x + delta.y * delta.y >= 96.0 * 96.0) {
-        records.push_back(wire::position_delta(project_transform(handle, entity)));
+      const auto diff = entity.position - last->position;
+      if (teleported || diff.x * diff.x + diff.y * diff.y >= 96.0 * 96.0) {
+        const float next_x = static_cast<float>(entity.position.x);
+        const float next_y = static_cast<float>(entity.position.y);
+        const float prev_x = static_cast<float>(last->position.x);
+        const float prev_y = static_cast<float>(last->position.y);
+        if (teleported || next_x != prev_x) delta.f32(ef::position_x, next_x);
+        if (teleported || next_y != prev_y) delta.f32(ef::position_y, next_y);
         if (teleported && entity.id != state.body) {
           commands.push_back(wire::snap_transform_command(handle));
         }
         last->position = entity.position;
         last->teleport_revision = entity.teleport_revision;
       }
+      if (!delta.empty()) {
+        records.push_back(delta.finish());
+      }
       continue;
     }
     if (entity.kind == world::EntityKind::player || entity.npc_equipment) {
       if (last->orbit_speed != entity.orbit_speed) {
-        records.push_back(wire::player_orbit_speed_delta(handle, entity.orbit_speed));
+        if (!std::isfinite(entity.orbit_speed)) {
+          throw std::runtime_error("Invalid player orbit speed projection");
+        }
+        delta.f32(ef::orbit_speed, entity.orbit_speed);
       }
     }
     if (entity.kind == world::EntityKind::player) {
       if (last->hel_score != entity.hel_score && (state.rift || world->map().map_id() == "hel")) {
-        records.push_back(wire::player_score_delta(handle, entity.hel_score));
+        write_player_score_field(delta, entity.hel_score);
       }
       if (last->petal_reload_multiplier != entity.petal_reload_multiplier) {
-        records.push_back(
-            wire::player_reload_multiplier_delta(handle, entity.petal_reload_multiplier));
+        if (!std::isfinite(entity.petal_reload_multiplier) || entity.petal_reload_multiplier < 0) {
+          throw std::runtime_error("Invalid player reload multiplier projection");
+        }
+        delta.f32(ef::petal_reload_multiplier, entity.petal_reload_multiplier);
       }
       if (last->level != entity.level) {
-        records.push_back(wire::player_level_delta(handle, entity.level));
+        if (!entity.level) throw std::runtime_error("Invalid player level projection");
+        delta.varuint(ef::player_level, entity.level);
       }
       if (last->rarity != entity.rarity) {
-        records.push_back(wire::player_rarity_delta(handle, world::client_rarity(entity.rarity)));
+        const auto prarity = world::client_rarity(entity.rarity);
+        if (prarity > wire::limits::maximum_rarity) {
+          throw std::runtime_error("Invalid player rarity projection");
+        }
+        delta.varuint(ef::player_rarity, prarity);
       }
       if (last->flower_skin != entity.flower_skin) {
-        records.push_back(wire::player_skin_delta(handle, entity.flower_skin));
+        delta.u8(7U, entity.flower_skin);
       }
       const auto talents = projected_talents(state, entity);
       if (const auto prior = state.last_talents.find(entity.id);
           prior == state.last_talents.end() || prior->second != talents) {
-        records.push_back(wire::player_talents_delta(handle, talents));
+        delta.bytes(ef::talents, talents);
         state.last_talents[entity.id] = talents;
       }
     }
@@ -1194,20 +1381,23 @@ std::vector<Bytes> world_delta_records(LogicalSession& state, PhaseDurations& ph
       const auto equipment = projected_equipment(state, entity);
       if (const auto prior = state.last_equipment.find(entity.id);
           prior == state.last_equipment.end() || prior->second != equipment) {
-        records.push_back(wire::equipment_delta(handle, equipment, entity.owner == state.active_account()
-            ? std::optional{state.selected_loadout} : std::nullopt));
+        write_equipment_fields(
+            delta, equipment,
+            entity.owner == state.active_account() ? std::optional{state.selected_loadout}
+                                                   : std::nullopt);
         state.last_equipment[entity.id] = equipment;
       }
     }
     if (entity.segmented &&
         (last->segment_leader != entity.segment_leader || entered_view(entity.segment_leader))) {
-      records.push_back(
-          wire::segment_leader_delta(handle, visible_handle(state, entity.segment_leader)));
+      const auto leader = visible_handle(state, entity.segment_leader);
+      if (handle == leader) throw std::runtime_error("Invalid segment leader projection");
+      delta.u32(ef::segment_leader, leader);
     }
     if ((entity.native_web || entity.native_projectile_type) &&
         (entered_view(entity.projectile_source) ||
          last->projectile_attached != entity.projectile_attached)) {
-      records.push_back(projectile_appearance(state, handle, entity));
+      write_projectile_appearance(delta, state, entity);
     }
     if ((entity.kind == world::EntityKind::petal ||
          (entity.kind == world::EntityKind::mob && world::has_shooter_specials(entity.mob))) &&
@@ -1215,57 +1405,106 @@ std::vector<Bytes> world_delta_records(LogicalSession& state, PhaseDurations& ph
         entity.projectile_source.valid() &&
         (last->projectile_source != entity.projectile_source ||
          entered_view(entity.projectile_source))) {
-      append_petal_owner(state, handle, entity, records);
+      write_petal_owner(delta, state, entity);
     }
     if (entity.id != state.body && last->effect_flags != entity.effect_flags) {
-      records.push_back(wire::entity_effect_flags_delta(handle, entity.effect_flags));
+      if (entity.effect_flags > wire::limits::maximum_entity_effect_flags) {
+        throw std::runtime_error("Invalid entity effect flags");
+      }
+      delta.u16(ef::effect_flags, entity.effect_flags);
     }
     if (last->petal_flags != entity.petal_flags) {
-      records.push_back(wire::petal_flags_delta(handle, entity.petal_flags));
+      delta.u8(ef::petal_flags, entity.petal_flags);
     }
     if (render_flags(*last) != render_flags(entity)) {
-      records.push_back(wire::entity_render_flags_delta(handle, render_flags(entity)));
+      delta.u8(ef::render_flags, render_flags(entity));
     }
     if (entity.kind == world::EntityKind::player) {
-      append_player_status_labels(records, handle, entity, last);
+      append_player_status_labels(delta, entity, last);
     }
     if (entity.kind == world::EntityKind::mob && entity.mob != world::Mob::leech_body &&
         last->mob_state != entity.mob_state) {
-      records.push_back(wire::mob_state_delta(handle, entity.mob_state));
+      delta.u8(ef::mob_state, entity.mob_state);
     }
     if (entity.kind == world::EntityKind::mob && last->mob_flags != entity.mob_flags) {
-      records.push_back(wire::mob_flags_delta(handle, entity.mob_flags));
+      if (entity.mob_flags > wire::limits::maximum_entity_flags) {
+        throw std::runtime_error("Invalid mob flags projection");
+      }
+      delta.u8(ef::mob_flags, entity.mob_flags);
     }
     if (entity.kind == world::EntityKind::mob &&
         (last->projectile_attached != entity.projectile_attached ||
          last->projectile_source != entity.projectile_source ||
-         (entity.projectile_attached && entered_view(entity.projectile_source)))) {
-      records.push_back(wire::entity_attachment_delta(
-          handle,
-          entity.projectile_attached ? visible_handle(state, entity.projectile_source) : 0));
+         (entity.projectile_attached && entered_view(entity.projectile_source))) &&
+        !delta.has_field(ef::attached_source)) {
+      const auto source =
+          entity.projectile_attached ? visible_handle(state, entity.projectile_source) : 0u;
+      if (handle == source) throw std::runtime_error("Invalid entity attachment");
+      delta.u32(ef::attached_source, source);
     }
     if (entity.kind == world::EntityKind::player && last->alive != entity.alive) {
-      records.push_back(wire::entity_layer_delta(handle, render_layer(entity)));
+      delta.u8(ef::render_layer, render_layer(entity));
     }
-    if (last->kind == world::EntityKind::petal && entity.kind == world::EntityKind::projectile) {
-      records.push_back(wire::entity_layer_delta(handle, 14));
+    if (last->kind == world::EntityKind::petal && entity.kind == world::EntityKind::projectile &&
+        !delta.has_field(ef::render_layer)) {
+      delta.u8(ef::render_layer, 14);
     }
-    if ((entity.kind == world::EntityKind::player || entity.npc_equipment) &&
-        (last->attack != entity.attack || last->defend != entity.defend ||
-         last->appearance_flags != entity.appearance_flags || !(last->facing == entity.facing))) {
-      records.push_back(wire::player_face_delta(handle, entity.attack, entity.defend, entity.facing,
-                                                entity.appearance_flags));
+    if (entity.kind == world::EntityKind::player || entity.npc_equipment) {
+      const auto flags_now =
+          wire::quantized_flower_flags(entity.attack, entity.defend, entity.appearance_flags);
+      const auto flags_prev =
+          wire::quantized_flower_flags(last->attack, last->defend, last->appearance_flags);
+      const auto gaze_now = wire::quantized_gaze(entity.facing);
+      const auto gaze_prev = wire::quantized_gaze(last->facing);
+      if (flags_now != flags_prev) {
+        delta.varuint(ef::flower_flags, flags_now);
+      }
+      if (gaze_now != gaze_prev) {
+        delta.u8(ef::gaze, gaze_now);
+      }
     }
-    if (last->radius != entity.radius) {
-      records.push_back(wire::radius_delta(handle, static_cast<float>(entity.radius)));
+    if (static_cast<float>(last->radius) != static_cast<float>(entity.radius)) {
+      const float r = static_cast<float>(entity.radius);
+      if (!std::isfinite(r) || r <= 0) throw std::runtime_error("Invalid radius projection");
+      delta.f32(ef::radius, r);
     }
+
+    // Sparse per-axis position & angle diff with drift-free sub-pixel deadzone
+    // for non-self entities (preserving unsent coordinates in *last so slow drift
+    // always emits once cumulative motion crosses the threshold).
     const bool teleported = last->teleport_revision != entity.teleport_revision;
-    if (teleported || last->position != entity.position ||
-        last->projectile_attached != entity.projectile_attached ||
-        !(last->projectile_offset == entity.projectile_offset) ||
-        ((last->facing != entity.facing || last->kind != entity.kind) &&
-         wire_angle(*last) != wire_angle(entity))) {
-      records.push_back(wire::position_delta(project_transform(handle, entity)));
+    const bool attach_changed = last->projectile_attached != entity.projectile_attached;
+    const auto prev_pos = last->projectile_attached ? last->projectile_offset : last->position;
+    const auto next_pos = entity.projectile_attached ? entity.projectile_offset : entity.position;
+    const float prev_x = static_cast<float>(prev_pos.x);
+    const float prev_y = static_cast<float>(prev_pos.y);
+    const float next_x = static_cast<float>(next_pos.x);
+    const float next_y = static_cast<float>(next_pos.y);
+    const auto prev_angle = wire_angle(*last);
+    const auto next_angle = wire_angle(entity);
+    const bool exact_transform = teleported || attach_changed || entity.id == state.body;
+    const bool send_x =
+        teleported || attach_changed ||
+        (exact_transform ? (next_x != prev_x) : (std::abs(next_x - prev_x) >= 0.25f));
+    const bool send_y =
+        teleported || attach_changed ||
+        (exact_transform ? (next_y != prev_y) : (std::abs(next_y - prev_y) >= 0.25f));
+    const auto ang_diff = static_cast<std::uint16_t>(next_angle - prev_angle);
+    const auto ang_dist =
+        std::min<std::uint16_t>(ang_diff, static_cast<std::uint16_t>(0u - ang_diff));
+    const bool send_angle =
+        teleported ||
+        (exact_transform ? (next_angle != prev_angle) : (ang_dist >= 64u));
+    if (send_x) {
+      if (!std::isfinite(next_x)) throw std::runtime_error("Invalid basic entity projection");
+      delta.f32(ef::position_x, next_x);
+    }
+    if (send_y) {
+      if (!std::isfinite(next_y)) throw std::runtime_error("Invalid basic entity projection");
+      delta.f32(ef::position_y, next_y);
+    }
+    if (send_angle) {
+      delta.u16(ef::angle, next_angle);
     }
     if (teleported && entity.id != state.body) {
       // Native command83 consumes these pending coordinates and collapses the
@@ -1274,22 +1513,59 @@ std::vector<Bytes> world_delta_records(LogicalSession& state, PhaseDurations& ph
       // 120 ms camera_x/camera_y lerp on view_handle (which has no snap command).
       commands.push_back(wire::snap_transform_command(handle));
     }
-    if (entity.kind == world::EntityKind::player &&
-        (last->mana != entity.mana || last->max_mana != entity.max_mana)) {
-      records.push_back(wire::mana_delta(handle, entity.mana, entity.max_mana));
-    }
-    if (last->health != entity.health || last->max_health != entity.max_health ||
-        last->shield != entity.shield || last->invulnerable != entity.invulnerable) {
-      records.push_back(wire::health_delta(handle, entity.health, entity.max_health,
-                                           projected_health_flags(entity), entity.shield));
-      if (entity.id == state.body && !entity.alive && all_split_parts_dead(state)) {
-        records.push_back(death_source_record(state));
+
+    if (entity.kind == world::EntityKind::player) {
+      const auto mana_now = wire::quantized_mana(entity.mana, entity.max_mana);
+      const auto mana_prev = wire::quantized_mana(last->mana, last->max_mana);
+      if (mana_now != mana_prev) {
+        delta.u8(ef::mana, mana_now);
       }
     }
-    if (entity.kind == world::EntityKind::drop && last->drop_count != entity.drop_count) {
-      records.push_back(wire::drop_state_delta(handle, false, entity.drop_count));
+
+    bool emit_death_source = false;
+    {
+      const auto hp_now = wire::quantized_health(entity.health, entity.max_health);
+      const auto hp_prev = wire::quantized_health(last->health, last->max_health);
+      const auto sh_now = wire::quantized_shield(entity.shield, entity.max_health);
+      const auto sh_prev = wire::quantized_shield(last->shield, last->max_health);
+      const auto hf_now = projected_health_flags(entity);
+      const auto hf_prev = projected_health_flags(*last);
+      if (hp_now != hp_prev) delta.u8(ef::health, hp_now);
+      if (sh_now != sh_prev) delta.u8(ef::shield, sh_now);
+      if (hf_now != hf_prev) delta.u8(ef::health_flags, hf_now);
+      if ((hp_now != hp_prev || sh_now != sh_prev || hf_now != hf_prev ||
+           last->alive != entity.alive) &&
+          entity.id == state.body && !entity.alive && all_split_parts_dead(state)) {
+        emit_death_source = true;
+      }
     }
+
+    if (entity.kind == world::EntityKind::drop && last->drop_count != entity.drop_count) {
+      if (!entity.drop_count) throw std::runtime_error("Invalid drop state projection");
+      delta.varuint(ef::loot_count, entity.drop_count).u8(ef::loot_flags, 0);
+    }
+
+    if (!delta.empty()) {
+      records.push_back(delta.finish());
+    }
+    if (emit_death_source) {
+      records.push_back(death_source_record(state));
+    }
+
+    const auto prev_facing = last->facing;
     *last = entity;
+    if (!send_x) {
+      if (entity.projectile_attached) last->projectile_offset.x = prev_pos.x;
+      else last->position.x = prev_pos.x;
+    }
+    if (!send_y) {
+      if (entity.projectile_attached) last->projectile_offset.y = prev_pos.y;
+      else last->position.y = prev_pos.y;
+    }
+    if (!send_angle && entity.kind != world::EntityKind::player &&
+        entity.kind != world::EntityKind::npc) {
+      last->facing = prev_facing;
+    }
   }
   // Every selected entity has a handle, so the sorted view and handle map can
   // be walked together even while handles outside the view are retired.
@@ -1304,6 +1580,7 @@ std::vector<Bytes> world_delta_records(LogicalSession& state, PhaseDurations& ph
         state.retiring_entities.erase(retiring);
         retiring = state.retiring_entities.end();
       }
+      bool started_retiring = false;
       if (!hidden && retiring == state.retiring_entities.end() &&
           cached != state.last_entities.end() && cached->second.kind != world::EntityKind::player &&
           !views.find(it->first)) {
@@ -1326,22 +1603,28 @@ std::vector<Bytes> world_delta_records(LogicalSession& state, PhaseDurations& ph
                 .emplace(it->first, LogicalSession::RetiringEntity{world->elapsed() + 0.4,
                                                                    pickup_target, pickup_position})
                 .first;
+        started_retiring = true;
+        delta.reset(it->second);
         // Health rendering has an independent native pass. Clear it in the
         // death update instead of leaving the last living bar during the fade.
-        records.push_back(wire::health_delta(it->second, 0, cached->second.max_health));
+        delta.u8(ef::health, 0).u8(ef::shield, 0).u8(ef::health_flags, 0);
         if (pickup_target.valid()) {
           const auto target = state.wire_handles.find(pickup_target);
           if (target != state.wire_handles.end() || pickup_position) {
-            records.push_back(wire::drop_state_delta(it->second, true, pickup_count));
+            if (!pickup_count) throw std::runtime_error("Invalid drop state projection");
+            delta.varuint(ef::loot_count, pickup_count).u8(ef::loot_flags, 1);
           } else {
-            records.push_back(wire::entity_render_flags_delta(it->second, 1));
+            delta.u8(ef::render_flags, 1);
           }
         } else {
-          records.push_back(wire::entity_render_flags_delta(it->second, 1));
+          delta.u8(ef::render_flags, 1);
         }
       }
       if (retiring != state.retiring_entities.end() &&
           world->elapsed() < retiring->second.expires) {
+        if (!started_retiring) {
+          delta.reset(it->second);
+        }
         if (retiring->second.pickup_target.valid()) {
           auto position = retiring->second.pickup_position;
           if (!position) {
@@ -1353,13 +1636,18 @@ std::vector<Bytes> world_delta_records(LogicalSession& state, PhaseDurations& ph
             // Recorded collected drops keep receiving coordinates as they fly.
             // Retain the real native transform and let its interpolation move
             // toward the flower or retained card while the native loot renderer shrinks it.
-            records.push_back(
-                wire::position_delta({it->second, static_cast<float>(position->x),
-                                      static_cast<float>(position->y), 35, 0, "", 0}));
+            delta.f32(ef::position_x, static_cast<float>(position->x))
+                .f32(ef::position_y, static_cast<float>(position->y));
           }
+        }
+        if (!delta.empty()) {
+          records.push_back(delta.finish());
         }
         ++it;
         continue;
+      }
+      if (started_retiring && !delta.empty()) {
+        records.push_back(delta.finish());
       }
       deleted.push_back(it->second);
       state.guild_tag_projection.erase(it->second);

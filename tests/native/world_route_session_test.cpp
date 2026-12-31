@@ -2,6 +2,7 @@
 #include "app/world_router.hpp"
 #include "core/json.hpp"
 #include "net/admin_routes.hpp"
+#include "sparse_reader.hpp"
 #include "wire/combat_projection.hpp"
 #include "wire/identity.hpp"
 #include "wire/protocol.hpp"
@@ -88,6 +89,20 @@ struct Client {
       return !frame.empty() && frame.front() == transport::world_snapshot &&
           std::search(frame.begin(), frame.end(), record.begin(), record.end()) != frame.end();
     });
+  }
+  bool contains_sparse(const app::Bytes& record, bool match_handle = true) const {
+    return florr::test::frames_contain_sparse(decoded, record, match_handle);
+  }
+  bool has_sparse_field(std::uint32_t handle, std::uint32_t field_id,
+                        const app::Bytes& payload) const {
+    for (const auto& frame : decoded) {
+      for (const auto& rec : florr::test::parse_snapshot_sparse_records(frame)) {
+        if (rec.handle != handle) continue;
+        const auto found = rec.fields.find(field_id);
+        if (found != rec.fields.end() && found->second == payload) return true;
+      }
+    }
+    return false;
   }
   void receipt(std::uint32_t tick) {
     send(wire::Writer{}.u8(transport::client_world_receipt).varuint(0).varuint(tick).bytes);
@@ -408,17 +423,19 @@ void automatic_portal_projection(florr::store::Guests& guests, app::WorldRouter&
   const auto receipt = [&] {
     client.receipt(static_cast<std::uint32_t>(client.state().at("tick").as_integer()));
   };
-  const auto face = [&] {
+  const auto flower_flags_payload = [&] {
     const auto entity = *garden.view(before.body);
-    return wire::player_face_delta(handle, entity.attack, entity.defend, entity.facing,
-                                  entity.appearance_flags);
+    return wire::Writer{}
+        .varuint(wire::quantized_flower_flags(entity.attack, entity.defend,
+                                              entity.appearance_flags))
+        .bytes;
   };
   receipt();
   garden.bodies().find(before.body)->position = entrance->position;
   garden.profile(before.body)->status.invulnerable_until = garden.elapsed() + 60;
   router.step(0.0001);
   client.tick();
-  check(client.contains_record(face()) &&
+  check(client.has_sparse_field(handle, entity_field::flower_flags, flower_flags_payload()) &&
             (garden.view(before.body)->appearance_flags & 32u) != 0 &&
             router.world_for(account) == &garden,
         "Source charge did not project native spin while retaining source authority");
@@ -427,7 +444,8 @@ void automatic_portal_projection(florr::store::Guests& guests, app::WorldRouter&
   garden.bodies().find(before.body)->position = outside;
   router.step(0.0001);
   client.tick();
-  check(client.contains_record(face()) && garden.view(before.body)->appearance_flags == flags &&
+  check(client.has_sparse_field(handle, entity_field::flower_flags, flower_flags_payload()) &&
+            garden.view(before.body)->appearance_flags == flags &&
             router.world_for(account) == &garden,
         "Canceling entrance charge did not restore the original native flower flags");
   receipt();
@@ -639,32 +657,35 @@ void scorpion_projectile_projection(florr::store::Guests& guests,
 
   // Read the actual native projectile component sequence from the live session,
   // including the source link. A type3 reject previously broke Desert baselines.
-  constexpr auto first_link = std::min(entity_field::petal_owner, entity_field::attached_source);
-  constexpr auto second_link = std::max(entity_field::petal_owner, entity_field::attached_source);
-  const auto prefix = wire::Writer{}.u8(entity_header::xor_mask).varuint(tags::end)
-      .varuint(entity_field::projectile_type ^ tags::xor_mask).varuint(3)
-      .varuint((entity_field::projectile_flags - entity_field::projectile_type) ^ tags::xor_mask)
-      .u8(0)
-      .varuint((first_link - entity_field::projectile_flags) ^ tags::xor_mask).bytes;
   std::uint32_t tail_handle{}, source_handle{};
+  const auto type3 = wire::Writer{}.varuint(3).bytes;
+  const auto zero_flags = wire::Writer{}.u8(0).bytes;
   for (const auto& frame : client.decoded) {
-    if (frame.empty() || frame.front() != transport::world_snapshot) continue;
-    const auto found = std::search(frame.begin(), frame.end(), prefix.begin(), prefix.end());
-    if (found == frame.end() || found - frame.begin() < 4 || frame.end() - found < 18) continue;
-    wire::Reader identity{
-        std::span(frame).subspan(static_cast<std::size_t>(found - frame.begin() - 4))};
-    tail_handle = identity.u32();
-    wire::Reader appearance{
-        std::span(frame).subspan(static_cast<std::size_t>(found - frame.begin()) + prefix.size())};
-    source_handle = appearance.u32();
-    check(appearance.varuint() ==
-              ((second_link - first_link) ^ tags::xor_mask) &&
-              appearance.u32() == source_handle && appearance.varuint() == tags::end,
-          "Scorpion native type3 lost its attached source");
-    break;
+    for (const auto& rec : florr::test::parse_snapshot_sparse_records(frame)) {
+      const auto pt = rec.fields.find(entity_field::projectile_type);
+      const auto pf = rec.fields.find(entity_field::projectile_flags);
+      const auto po = rec.fields.find(entity_field::petal_owner);
+      const auto as = rec.fields.find(entity_field::attached_source);
+      if (pt == rec.fields.end() || pt->second != type3) continue;
+      if (pf == rec.fields.end() || pf->second != zero_flags) continue;
+      if (po == rec.fields.end() || as == rec.fields.end()) continue;
+      wire::Reader po_reader(po->second);
+      wire::Reader as_reader(as->second);
+      const auto owner = po_reader.u32();
+      const auto attached = as_reader.u32();
+      check(owner != 0 && owner == attached,
+            "Scorpion native type3 lost its attached source");
+      tail_handle = rec.handle;
+      source_handle = owner;
+      break;
+    }
+    if (tail_handle) break;
   }
   check(tail_handle && source_handle &&
-            client.contains_record(wire::mob_appearance_delta(source_handle, 22, 0)),
+            client.has_sparse_field(source_handle, entity_field::mob_descriptor,
+                                    wire::Writer{}.varuint(22).u8(0).bytes) &&
+            client.has_sparse_field(source_handle, entity_field::mob_flags,
+                                    wire::Writer{}.u8(0).bytes),
         "A real Scorpion did not project its native type3 tail beside its source mob");
   client.receipt(static_cast<std::uint32_t>(client.state().at("tick").as_integer()));
   bool released{};
@@ -681,7 +702,7 @@ void scorpion_projectile_projection(florr::store::Guests& guests,
     client.tick();
     // Native shots re-publish their projectile components, clearing attached_source;
     // standalone entity_attachment_delta is reserved for carried mob entities.
-    check(client.contains_record(
+    check(client.contains_sparse(
               wire::mob_projectile_appearance_delta(tail_handle, 3, source_handle, false)),
           "Scorpion release did not detach the same native tail handle");
     break;
@@ -734,12 +755,12 @@ void pyramid_native_projection(florr::store::Guests& guests,
   instance.step(.4);
   first.tick();
   const auto appearance = wire::map_pickup_appearance_delta(1);
-  check(first.contains_record(app::Bytes(appearance.begin() + 4, appearance.end())),
+  check(first.contains_sparse(appearance, false),
         "A Map must use the native special-loot descriptor");
   const auto tomb = wire::mob_appearance_delta(1, world::client_mob(world::Mob::tomb), 0);
   check(!instance.pyramid_illuminated(instance.bodies().find(mob)->position,
                                      instance.profile(mob)->display_radius) &&
-            first.contains_record(app::Bytes(tomb.begin() + 4, tomb.end())),
+            first.contains_sparse(tomb, false),
         "Pyramid must transmit unlit mobs in the AOI for the native darkness renderer");
   receipt(first);
   instance.bodies().find(player->body)->position = origin + core::Vec2{120, 0};
@@ -758,7 +779,7 @@ void pyramid_native_projection(florr::store::Guests& guests,
   first.tick();
   check(instance.pyramid_illuminated(instance.bodies().find(mob)->position,
                                     instance.profile(mob)->display_radius) &&
-            !first.contains_record(app::Bytes(tomb.begin() + 4, tomb.end())),
+            !first.contains_sparse(tomb, false),
         "Illumination must not re-create a mob already in the AOI");
   receipt(first);
   instance.begin_pyramid_shift();

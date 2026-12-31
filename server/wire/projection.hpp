@@ -188,19 +188,30 @@ inline std::vector<std::uint8_t> player_reload_multiplier_delta(std::uint32_t ha
 // The flower_flags/gaze fields update the original flower state. Its renderer
 // uses action flags (attack=1, defend=2), and converts gaze to radians using
 // 2*pi/255, independently of body rotation. Effect tints use effect_flags.
+inline std::uint32_t quantized_flower_flags(bool attack, bool defend,
+                                            std::uint32_t appearance_flags = 0) noexcept {
+  return (appearance_flags & ~3u) | (attack ? 1u : 0u) | (defend ? 2u : 0u);
+}
+
+inline std::uint8_t quantized_gaze(core::Vec2 facing) {
+  if (!facing.finite()) {
+    throw std::runtime_error("Invalid player face projection");
+  }
+  constexpr double tau = 6.28318530717958647692;
+  const double turns = std::atan2(facing.y, facing.x) / tau;
+  return static_cast<std::uint8_t>(std::round((turns - std::floor(turns)) * 255));
+}
+
 inline std::vector<std::uint8_t> player_face_delta(std::uint32_t handle, bool attack, bool defend,
                                                    core::Vec2 facing,
                                                    std::uint32_t appearance_flags = 0) {
   if (!handle || !facing.finite()) {
     throw std::runtime_error("Invalid player face projection");
   }
-  constexpr double tau = 6.28318530717958647692;
-  const double turns = std::atan2(facing.y, facing.x) / tau;
-  const auto gaze = static_cast<std::uint8_t>(std::round((turns - std::floor(turns)) * 255));
   return SparseEntity(handle)
       .varuint(protocol::entity_field::flower_flags,
-               (appearance_flags & ~3u) | (attack ? 1u : 0u) | (defend ? 2u : 0u))
-      .u8(protocol::entity_field::gaze, gaze).finish();
+               quantized_flower_flags(attack, defend, appearance_flags))
+      .u8(protocol::entity_field::gaze, quantized_gaze(facing)).finish();
 }
 
 // Native player sparse field 7 (52618cae f1568 -> player+16, f855 -> f616)
