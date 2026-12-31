@@ -17,9 +17,12 @@ namespace {
 // the exact owner, item and distance checks remain authoritative.
 class MergeIndex {
  public:
-  explicit MergeIndex(std::span<const DroppedItem> drops, double radius = limits::drop_merge_radius)
-      : radius_(radius), heads_(std::bit_ceil(std::max<std::size_t>(1, drops.size())), end),
-        next_(drops.size()) {
+  MergeIndex(std::span<const DroppedItem> drops, std::vector<std::uint32_t>& heads,
+             std::vector<std::uint32_t>& next, double radius = limits::drop_merge_radius)
+      : radius_(radius), heads_(heads), next_(next) {
+    const auto bucket_count = std::bit_ceil(std::max<std::size_t>(1, drops.size()));
+    heads_.assign(bucket_count, end);
+    next_.resize(drops.size());
     for (std::uint32_t i = 0; i < drops.size(); ++i) {
       const auto& drop = drops[i];
       if (drop.pickup_attempted) continue;
@@ -62,9 +65,28 @@ class MergeIndex {
     return key & (heads_.size() - 1);
   }
   double radius_;
-  std::vector<std::uint32_t> heads_, next_;
+  std::vector<std::uint32_t>& heads_;
+  std::vector<std::uint32_t>& next_;
 };
 }  // namespace
+
+std::optional<std::size_t> WorldInstance::find_drop_index(core::EntityId id) const {
+  if (id.slot >= drop_index_by_slot_.size()) return std::nullopt;
+  const auto index = drop_index_by_slot_[id.slot];
+  if (index >= drops_.size() || drops_[index].entity != id) return std::nullopt;
+  return static_cast<std::size_t>(index);
+}
+
+void WorldInstance::rebuild_drop_index_from(std::size_t start) {
+  constexpr auto npos = std::numeric_limits<std::uint32_t>::max();
+  for (std::size_t i = start; i < drops_.size(); ++i) {
+    const auto slot = drops_[i].entity.slot;
+    if (slot >= drop_index_by_slot_.size()) {
+      drop_index_by_slot_.resize(slot + 1, npos);
+    }
+    drop_index_by_slot_[slot] = static_cast<std::uint32_t>(i);
+  }
+}
 
 void WorldInstance::collect_retryable_rewards(std::set<std::string>& keys) const {
   // Submitted batches stay in the queues until the world consumes their results.
@@ -130,10 +152,13 @@ void WorldInstance::erase_drops(std::span<const core::EntityId> entities) {
   if (static_cast<std::size_t>(drops_.end() - first) >= entities.size() &&
       std::equal(entities.begin(), entities.end(), first,
                  [](auto id, const DroppedItem& drop) { return id == drop.entity; })) {
+    const auto start_pos = static_cast<std::size_t>(first - drops_.begin());
     drops_.erase(first, first + static_cast<std::ptrdiff_t>(entities.size()));
+    rebuild_drop_index_from(start_pos);
     return;
   }
   std::erase_if(drops_, [&](const auto& drop) { return !store_.find(drop.entity); });
+  rebuild_drop_index_from(0);
 }
 
 void WorldInstance::update_drops(double dt, const TickTasks& tasks) {
@@ -141,7 +166,10 @@ void WorldInstance::update_drops(double dt, const TickTasks& tasks) {
   // polygon. Merge searches are delayed so the initial spread remains visible.
   const double fraction = -std::expm1(-9 * dt);
   using Indices = std::vector<std::size_t>;
-  const bool merge = !catalog_->rift_mode();
+  const bool merge_allowed = !catalog_->rift_mode();
+  const bool crowded = drops_.size() >= limits::drop_compact_threshold;
+  const bool large_floor = drops_.size() >= 512;
+  const bool merge = merge_allowed && (!large_floor || elapsed_ >= next_drop_merge_sweep_);
   const auto due = tasks.collect<Indices>(drops_.size(), 512, [&](std::size_t i, Indices& ready) {
     auto& drop = drops_[i];
     auto* body = store_.find(drop.entity);
@@ -154,11 +182,11 @@ void WorldInstance::update_drops(double dt, const TickTasks& tasks) {
     drop.position = map_->resolve_move(drop.position, movement, 35);
     body->position = drop.position;
   });
-  const bool crowded = drops_.size() >= limits::drop_compact_threshold;
   const double merge_radius =
       crowded ? limits::drop_wide_merge_radius : limits::drop_merge_radius;
   const double merge_radius_sq = merge_radius * merge_radius;
-  if (crowded) {
+  if (crowded && elapsed_ >= next_crowded_lifetime_sweep_) {
+    next_crowded_lifetime_sweep_ = elapsed_ + 1.0;
     const double cap_lifetime = elapsed_ + limits::drop_crowded_low_rarity_lifetime;
     for (const auto& drop : drops_) {
       if (drop.rarity <= Rarity::rare && !drop.pickup_attempted) {
@@ -169,21 +197,24 @@ void WorldInstance::update_drops(double dt, const TickTasks& tasks) {
       }
     }
   }
-  if (std::ranges::all_of(due, [](const auto& block) { return block.empty(); })) return;
+  if (!merge || std::ranges::all_of(due, [](const auto& block) { return block.empty(); })) return;
+  if (large_floor) next_drop_merge_sweep_ = elapsed_ + 0.25;
   std::vector<core::EntityId> merged;
   std::vector<std::uint8_t> retired(drops_.size());
   Indices candidates;
-  const MergeIndex stacks(drops_, merge_radius);
+  const MergeIndex stacks(drops_, drop_merge_heads_, drop_merge_next_, merge_radius);
   const auto eligible = [&](const EntityProfile* value) {
     return value && !value->map_pickup && !(value->lifetime > 0 && elapsed_ >= value->lifetime);
   };
+  const double idle_retry = crowded ? limits::drop_idle_retry_seconds * 2.0
+                                    : limits::drop_idle_retry_seconds;
   const auto merge_into = [&](std::size_t index) {
     if (retired[index]) return;
     auto* target = &drops_[index];
     auto* target_profile = profile(target->entity);
     if (!eligible(target_profile)) return;
     if (target->count == std::numeric_limits<std::uint32_t>::max()) {
-      target->next_merge_time = elapsed_ + limits::drop_idle_retry_seconds;
+      target->next_merge_time = elapsed_ + idle_retry;
       return;
     }
     // A kill can leave many owners' items in one cell. Sort only compatible
@@ -200,8 +231,7 @@ void WorldInstance::update_drops(double dt, const TickTasks& tasks) {
     });
     if (candidates.empty()) {
       const bool settled = (target->position - target->destination).squared_length() <= 1.0;
-      target->next_merge_time =
-          elapsed_ + (settled ? limits::drop_idle_retry_seconds : limits::drop_retry_seconds);
+      target->next_merge_time = elapsed_ + (settled ? idle_retry : limits::drop_retry_seconds);
       return;
     }
     target->next_merge_time = elapsed_ + limits::drop_retry_seconds;
@@ -269,6 +299,30 @@ void WorldInstance::collect_drops(const TickTasks& tasks) {
       snapshot_grid_.insert(i, core::aabb_around(collectors[i].position, collectors[i].radius));
     }
   }
+  struct SplitCollectorEntry {
+    core::AccountId owner;
+    std::array<const Collector*, 3> parts{};
+    std::size_t count{};
+  };
+  std::vector<SplitCollectorEntry> split_collectors;
+  const auto find_collector = [&](core::AccountId account) -> const Collector* {
+    const auto found = std::ranges::lower_bound(collectors, account, {},
+        [](const Collector& entry) { return entry.player->account; });
+    return found != collectors.end() && found->player->account == account ? &*found : nullptr;
+  };
+  if (!split_groups_.empty()) {
+    split_collectors.reserve(split_groups_.size());
+    for (const auto& [owner_acc, group] : split_groups_) {
+      SplitCollectorEntry entry{owner_acc, {}, 0};
+      for (const auto part_account : group.parts) {
+        if (const auto* found = find_collector(part_account);
+            found && entry.count < entry.parts.size()) {
+          entry.parts[entry.count++] = found;
+        }
+      }
+      split_collectors.push_back(entry);
+    }
+  }
   struct Claim {
     std::size_t index;
     EntityProfile* value;  // Null for expiration.
@@ -288,19 +342,18 @@ void WorldInstance::collect_drops(const TickTasks& tasks) {
     std::array<const Collector*, 3> split_owners{};
     std::size_t split_owner_count{};
     if (drop.owner.valid() && !drop.death_pickup_life.valid()) {
-      const auto find_collector = [&](core::AccountId account) -> const Collector* {
-        const auto found = std::ranges::lower_bound(collectors, account, {},
-            [](const Collector& entry) { return entry.player->account; });
-        return found != collectors.end() && found->player->account == account ? &*found : nullptr;
-      };
-      if (const auto parts = split_parts(drop.owner); !parts.empty()) {
-        for (const auto part_account : parts) {
-          if (const auto* entry = find_collector(part_account);
-              entry && split_owner_count < split_owners.size()) {
-            split_owners[split_owner_count++] = entry;
-          }
+      const SplitCollectorEntry* split_entry = nullptr;
+      if (!split_collectors.empty()) {
+        const auto it = std::ranges::lower_bound(split_collectors, drop.owner, {},
+                                                 &SplitCollectorEntry::owner);
+        if (it != split_collectors.end() && it->owner == drop.owner) {
+          split_entry = &*it;
         }
-        if (split_owner_count == 0) return;
+      }
+      if (split_entry) {
+        if (split_entry->count == 0) return;
+        split_owners = split_entry->parts;
+        split_owner_count = split_entry->count;
         owner = split_owners[0];
         const bool any_alive = std::any_of(
             split_owners.begin(), split_owners.begin() + static_cast<std::ptrdiff_t>(split_owner_count),
@@ -465,15 +518,25 @@ core::EntityId WorldInstance::spawn_drop(Petal kind, Rarity rarity, core::Vec2 p
   value.rarity = rarity;
   value.petal = definition.kind;
   value.drop_count = static_cast<std::uint32_t>(count);
-  value.lifetime = elapsed_ + mob_drop_lifetime;
+  const bool crowded = drops_.size() >= limits::drop_compact_threshold;
+  value.lifetime = elapsed_ + (crowded && rarity <= Rarity::rare
+                                   ? limits::drop_crowded_low_rarity_lifetime
+                                   : mob_drop_lifetime);
   // Ordinary proximity collection waits for the native arrival animation.
   value.next_action_time = elapsed_ + limits::drop_action_cooldown_seconds;
   const auto key =
       drop_epoch_ + ":" + std::to_string(id_.value()) + ":drop:" + std::to_string(++drop_sequence_);
+  const auto drop_idx = static_cast<std::uint32_t>(drops_.size());
   drops_.push_back({entity, rarity, position, owner, key, kind, count, position,
                     elapsed_ + limits::drop_retry_seconds});
+  constexpr auto npos = std::numeric_limits<std::uint32_t>::max();
+  if (entity.slot >= drop_index_by_slot_.size()) {
+    drop_index_by_slot_.resize(entity.slot + 1, npos);
+  }
+  drop_index_by_slot_[entity.slot] = drop_idx;
   if (owner.valid()) {
     ++owner_drop_counts_[owner];
+    owner_drop_entities_[owner].push_back(entity);
   }
   return entity;
 }
@@ -489,13 +552,18 @@ bool WorldInstance::try_merge_or_evict_owner_drop(Petal kind, Rarity rarity, cor
   const bool over_owner_limit = owned_drops >= limits::drop_owner_soft_limit;
   if (!over_owner_limit && !crowded_world) return false;
 
+  const auto list_it = owner_drop_entities_.find(owner);
+  if (list_it == owner_drop_entities_.end() || list_it->second.empty()) return false;
+  const auto& owned_ids = list_it->second;
+
   const double radius =
       over_owner_limit || crowded_world ? limits::drop_wide_merge_radius : limits::drop_merge_radius;
   const double radius_sq = radius * radius;
-  for (auto it = drops_.rbegin(); it != drops_.rend(); ++it) {
-    auto& existing = *it;
-    if (existing.owner != owner || existing.kind != kind || existing.rarity != rarity ||
-        existing.pickup_attempted) {
+  for (auto it = owned_ids.rbegin(); it != owned_ids.rend(); ++it) {
+    const auto idx = find_drop_index(*it);
+    if (!idx) continue;
+    auto& existing = drops_[*idx];
+    if (existing.kind != kind || existing.rarity != rarity || existing.pickup_attempted) {
       continue;
     }
     if ((existing.position - position).squared_length() > radius_sq) continue;
@@ -516,8 +584,11 @@ bool WorldInstance::try_merge_or_evict_owner_drop(Petal kind, Rarity rarity, cor
   // higher rarity than the incoming drop) to make room without lagging the world.
   core::EntityId victim;
   Rarity victim_rarity = Rarity::unique;
-  for (const auto& existing : drops_) {
-    if (existing.owner != owner || existing.pickup_attempted) continue;
+  for (const auto id : owned_ids) {
+    const auto idx = find_drop_index(id);
+    if (!idx) continue;
+    const auto& existing = drops_[*idx];
+    if (existing.pickup_attempted) continue;
     if (existing.rarity >= Rarity::super || existing.rarity > rarity) continue;
     const auto* prof = profile(existing.entity);
     if (!prof || prof->map_pickup || prof->pickup_reserved) continue;
@@ -561,8 +632,14 @@ core::EntityId WorldInstance::spawn_map_pickup(core::Vec2 position) {
   auto& value = profiles_.at(entity);
   value.map_pickup = true;
   value.next_action_time = elapsed_ + limits::drop_action_cooldown_seconds;
+  const auto drop_idx = static_cast<std::uint32_t>(drops_.size());
   drops_.push_back({entity, Rarity::common, position, {}, "pyramid-map", Petal::none, 1,
                     position, elapsed_ + limits::drop_retry_seconds});
+  constexpr auto npos = std::numeric_limits<std::uint32_t>::max();
+  if (entity.slot >= drop_index_by_slot_.size()) {
+    drop_index_by_slot_.resize(entity.slot + 1, npos);
+  }
+  drop_index_by_slot_[entity.slot] = drop_idx;
   return entity;
 }
 

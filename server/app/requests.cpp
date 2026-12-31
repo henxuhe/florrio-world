@@ -571,13 +571,12 @@ void Session::handle_request(const wire::ClientRequest& request, Feedback& feedb
           locked_minimum_slots(locked));
       if (outcome.committed) {
         if (!outcome.replayed) {
-          sessions_.log_activity(
-              *state_, "talents",
-              "{\"action\":" +
-                  core::quote_json(request.command == client_command::reset_talents ? "reset"
-                                   : request.command == client_command::refund_talent ? "refund"
-                                                                                      : "buy") +
-                  ",\"talent\":" + (talent ? std::to_string(*talent) : std::string("null")) + "}");
+          sessions_.log_talents_activity(
+              *state_,
+              request.command == client_command::reset_talents   ? "reset"
+              : request.command == client_command::refund_talent ? "refund"
+                                                                 : "buy",
+              talent);
         }
         state_->last_auto_saved_loadout.reset();
         if (state_->world) {
@@ -979,13 +978,8 @@ void Session::handle_equipment(const wire::ClientRequest& request, Feedback& fee
         if (loadout_index) {
           state_->selected_loadout = static_cast<std::uint8_t>(*loadout_index);
         }
-        sessions_.log_activity(
-            *state_, "equipment",
-            "{\"op\":" + std::to_string(equipment_operation(request.command)) +
-                ",\"items\":" + std::to_string(items.size()) +
-                (loadout_index ? ",\"loadout\":" + std::to_string(*loadout_index)
-                               : std::string{}) +
-                "}");
+        sessions_.log_equipment_activity(*state_, equipment_operation(request.command),
+                                         items.size(), loadout_index);
       }
       refresh_equipment();
       if (outcome.committed) {
@@ -1430,13 +1424,8 @@ bool Session::handle_split_equipment(const wire::ClientRequest& request,
         if (loadout_index) {
           state_->selected_loadout = static_cast<std::uint8_t>(*loadout_index);
         }
-        sessions_.log_activity(
-            *state_, "equipment",
-            "{\"op\":" + std::to_string(equipment_operation(request.command)) +
-                ",\"items\":" + std::to_string(items.size()) +
-                (loadout_index ? ",\"loadout\":" + std::to_string(*loadout_index)
-                               : std::string{}) +
-                "}");
+        sessions_.log_equipment_activity(*state_, equipment_operation(request.command),
+                                         items.size(), loadout_index);
       }
     } else if (p0_splitter) {
       outcome = sessions_.guests_.change_equipment(

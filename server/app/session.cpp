@@ -561,6 +561,41 @@ void Sessions::log_pickup_activity(core::AccountId account, std::string_view map
   activity_log_->record(std::move(ev));
 }
 
+void Sessions::log_equipment_activity(const LogicalSession& state, std::uint32_t op,
+                                      std::size_t items, std::optional<std::size_t> loadout) const {
+  if (!activity_log_ || !activity_log_->enabled()) return;
+  core::ActivityLog::Event ev;
+  ev.ts_ms = activity_now_ms(clock_);
+  ev.kind = core::ActivityLog::Kind::equipment;
+  ev.event = "equipment";
+  ev.account = state.public_id.empty() ? store::public_account_id(state.identity) : state.public_id;
+  ev.name = state.name;
+  ev.ip = state.client_ip;
+  ev.ua = state.user_agent;
+  ev.map = state.world ? state.world->map().map_id() : std::string{};
+  ev.item_type = op;
+  ev.count = items;
+  ev.rarity = loadout ? static_cast<std::int32_t>(*loadout) : -1;
+  activity_log_->record(std::move(ev));
+}
+
+void Sessions::log_talents_activity(const LogicalSession& state, std::string_view action,
+                                    std::optional<std::uint32_t> talent) const {
+  if (!activity_log_ || !activity_log_->enabled()) return;
+  core::ActivityLog::Event ev;
+  ev.ts_ms = activity_now_ms(clock_);
+  ev.kind = core::ActivityLog::Kind::talents;
+  ev.event = "talents";
+  ev.account = state.public_id.empty() ? store::public_account_id(state.identity) : state.public_id;
+  ev.name = state.name;
+  ev.ip = state.client_ip;
+  ev.ua = state.user_agent;
+  ev.map = state.world ? state.world->map().map_id() : std::string{};
+  ev.detail_json = std::string(action);
+  ev.rarity = talent ? static_cast<std::int32_t>(*talent) : -1;
+  activity_log_->record(std::move(ev));
+}
+
 void Sessions::log_raw_activity(std::string_view event, std::string_view account_pub,
                                 std::string_view name, std::string_view ip, std::string_view ua,
                                 std::string_view map, std::string detail_json) const {

@@ -9,6 +9,7 @@ import { adaptClient } from '../tools/client/adapt.mjs';
 import { exportCdn } from '../tools/client/export-cdn.mjs';
 import { normalizeCdnPrefix } from '../tools/client/resources.mjs';
 import { startWorldHost } from '../tools/client/serve.mjs';
+import { installVersionWatcher } from '../tools/client/version-watcher.mjs';
 
 test('CDN prefixes retain subdirectories and reject ambiguous or executable URLs', async () => {
   assert.equal(normalizeCdnPrefix(undefined), undefined);
@@ -58,9 +59,13 @@ test('CDN pages use the configured prefix while navigation, accounts and discove
     ]) {
       const response = await fetch(host.url + route);
       assert.equal(response.status, 200);
+      assert.match(response.headers.get('cache-control') ?? '', /no-store/);
+      assert.match(response.headers.get('cache-control') ?? '', /no-cache/);
       const html = await response.text();
       assert.equal(Number(response.headers.get('content-length')), Buffer.byteLength(html));
       assert.ok(html.includes(`window.__worldCdn = ${JSON.stringify(cdn)}`));
+      assert.ok(html.includes('data-version-watcher'));
+      assert.ok(html.includes(host.clientVersion));
       for (const directive of [
         'script-src',
         'style-src',
@@ -76,28 +81,46 @@ test('CDN pages use the configured prefix while navigation, accounts and discove
         assert.ok(policy.includes('https://static.example'), directive);
       }
       for (const match of html.matchAll(/(?:src|href)="([^"]+)"/g)) {
-        if (/\.(?:js|css|png|json)$/.test(match[1])) assert.ok(match[1].startsWith(cdn), match[1]);
+        const url = match[1];
+        if (/\.(?:js|css|png|json)(?:\?v=[0-9a-f]{12})?$/.test(url)) {
+          assert.ok(url.startsWith(cdn), url);
+          assert.match(url, /\?v=[0-9a-f]{12}$/, url);
+        }
+      }
+      if (/type=["']module["']/.test(html)) {
+        const mapMatch = html.match(/<script type="importmap">([\s\S]*?)<\/script>/);
+        assert.ok(mapMatch, route + ' missing importmap');
+        const map = JSON.parse(mapMatch[1]);
+        assert.match(map.imports['/game-icons.js'], new RegExp(`^${cdn.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}game-icons\\.js\\?v=[0-9a-f]{12}$`));
+        assert.equal(map.imports[cdn + 'game-icons.js'], map.imports['/game-icons.js']);
       }
       if (!route) {
-        assert.ok(html.includes(`src="${cdn}catalog.js"`));
+        assert.match(html, new RegExp(`src="${cdn.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}catalog\\.js\\?v=[0-9a-f]{12}"`));
         assert.ok(html.indexOf('catalog.js') < html.indexOf('local.js'));
-        assert.ok(html.includes(`src="${cdn}local.js"`));
+        assert.match(html, new RegExp(`src="${cdn.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}local\\.js\\?v=[0-9a-f]{12}"`));
         assert.ok(html.indexOf('local.js') < html.indexOf('bootstrap.js'));
         const window = {};
         const inline = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((match) => match[1]);
         // Recovery itself is exercised in cdn-fallback.test.mjs. Here verify
-        // the injected prefix and the original shell's locateFile contract.
+        // the injected prefix, asset version map, and locateFile contract.
         for (const source of inline)
           vm.runInNewContext(source.split('\n(function installCdnFallback')[0], {
             window,
             URL,
             document: { getElementById: () => ({}) },
           });
-        assert.equal(window.Module.locateFile('client.wasm'), cdn + 'client.wasm');
+        assert.match(
+          window.Module.locateFile('client.wasm'),
+          new RegExp(`^${cdn.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}client\\.wasm\\?v=[0-9a-f]{12}$`),
+        );
       } else {
         assert.ok(html.includes('href="/"'));
       }
     }
+    const versionResponse = await fetch(host.url + 'world/client-version');
+    assert.equal(versionResponse.status, 200);
+    assert.match(versionResponse.headers.get('cache-control') ?? '', /no-store/);
+    assert.deepEqual(await versionResponse.json(), { version: host.clientVersion });
     const policy = await fetch(host.url + 'world/accounts/policy');
     assert.equal(policy.status, 200);
     assert.equal(typeof (await policy.json()).allowGuests, 'boolean');
@@ -117,7 +140,7 @@ test('CDN pages use the configured prefix while navigation, accounts and discove
         ).text();
         assert.ok(!html.includes('window.__worldCdn ='), route);
         assert.ok(!html.includes(cdn), route);
-        assert.match(html, /(?:src|href)="\/(?:bootstrap\.js|[^"/]+\.(?:js|css))"/);
+        assert.match(html, /(?:src|href)="\/(?:bootstrap\.js|[^"/]+\.(?:js|css))\?v=[0-9a-f]{12}"/);
       }
     }
   } finally {
@@ -201,4 +224,68 @@ test('CDN export contains the complete public asset set and the same runtime tra
     await host?.close();
     await rm(directory, { recursive: true, force: true });
   }
+});
+
+test('version watcher strips one-shot ?__v marker and reloads cleanly with loop protection', async () => {
+  const storage = new Map();
+  let serverVersion = 'v111111111111111';
+  const createSession = (href) => {
+    const reloads = [];
+    const replaces = [];
+    const replacedStates = [];
+    const window = {
+      location: {
+        href,
+        reload() { reloads.push(true); },
+        replace(next) { replaces.push(next); },
+      },
+      history: {
+        replaceState(_s, _t, next) { replacedStates.push(next); },
+      },
+      sessionStorage: {
+        getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+        setItem: (k, v) => storage.set(k, String(v)),
+      },
+      document: {
+        visibilityState: 'visible',
+        addEventListener() {},
+      },
+      addEventListener() {},
+      setInterval() { return 1; },
+      async fetch(url) {
+        assert.equal(url, '/world/client-version');
+        return { ok: true, json: async () => ({ version: serverVersion }) };
+      },
+    };
+    vm.runInNewContext(`(${installVersionWatcher.toString()})("v111111111111111")`, {
+      window,
+      URL,
+      Date,
+    });
+    return { window, reloads, replaces, replacedStates };
+  };
+
+  // Boot with ?__v strips only __v while preserving other params & hash.
+  const boot = createSession('https://game.example/?other=1&__v=v222#top');
+  assert.deepEqual(boot.replacedStates, ['/?other=1#top']);
+  assert.equal(await boot.window.__worldCheckClientVersion('poll'), false);
+  assert.equal(boot.reloads.length, 0);
+
+  // Version changes -> 1st mismatch performs plain location.reload().
+  serverVersion = 'v222222222222222';
+  assert.equal(await boot.window.__worldCheckClientVersion('poll'), true);
+  assert.equal(boot.reloads.length, 1);
+  assert.equal(boot.reloads.length + boot.replaces.length, 1);
+
+  // If browser still gets old version within 60s -> 2nd mismatch uses ?__v cache-busting replace().
+  const second = createSession('https://game.example/?other=1#top');
+  assert.equal(await second.window.__worldCheckClientVersion('reconnect'), true);
+  assert.equal(second.reloads.length, 0);
+  assert.deepEqual(second.replaces, ['https://game.example/?other=1&__v=v222222222222222#top']);
+
+  // 3rd mismatch for the same version within 5m is suppressed by the reload-loop cap.
+  const third = createSession('https://game.example/?other=1#top');
+  assert.equal(await third.window.__worldCheckClientVersion('poll'), true);
+  assert.equal(third.reloads.length, 0);
+  assert.equal(third.replaces.length, 0);
 });

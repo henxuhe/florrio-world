@@ -306,8 +306,8 @@ void guild_lifecycle(const std::filesystem::path& path) {
             guests.set_blocked(member, third, true).committed &&
             guests.clear_blocks(member) == 1 && guests.clear_blocks(member) == 0,
             "Unblock, missing-target feedback and clear counts remain durable");
-    require(scalar(path, "PRAGMA user_version") == 52 &&
-                scalar(path, "SELECT count(*) FROM schema_migrations") == 52 &&
+    require(scalar(path, "PRAGMA user_version") == 53 &&
+                scalar(path, "SELECT count(*) FROM schema_migrations") == 53 &&
                 scalar(path, "SELECT count(*) FROM pragma_foreign_key_check") == 0,
             "Schema migration and relational invariants hold");
   }
@@ -386,6 +386,8 @@ void upgrade_eleven(const std::filesystem::path& path) {
       "DROP TABLE account_passwords; DROP TABLE account_bonus;"
       "ALTER TABLE player_settings DROP COLUMN auto_activate_bonus;"
       "DROP TABLE social_settings; DROP TABLE blocked_accounts; DROP TABLE guild_invites; "
+      "DROP TABLE IF EXISTS guild_squad_whitelist; DROP TABLE IF EXISTS guild_squad_policies; "
+      "DROP TABLE IF EXISTS guild_affiliations; "
       "DROP TABLE IF EXISTS guild_officers; DROP TABLE guild_members; DROP TABLE guilds; "
       "DROP TABLE hel_confinement; DELETE FROM schema_migrations WHERE version>=12; PRAGMA user_version=11;");
   florr::store::Guests upgraded(path);
@@ -393,7 +395,7 @@ void upgrade_eleven(const std::filesystem::path& path) {
               upgraded.social_settings(account) == florr::store::SocialSettings{} &&
               upgraded.save_social_settings(account, {true, false, true, false, true, false}) &&
               upgraded.create_guild(account, "Preserved", "UP").committed &&
-              scalar(path, "PRAGMA user_version") == 52 &&
+              scalar(path, "PRAGMA user_version") == 53 &&
               scalar(path, "SELECT count(*) FROM schema_migrations WHERE version<=11") == 11,
           "Schema 11 migration preserves existing identity, progress and historical checksums");
 }
@@ -439,6 +441,8 @@ void upgrade_twelve(const std::filesystem::path& path, bool has_social_settings)
        "ALTER TABLE guests DROP COLUMN is_admin;"
        "DROP TABLE account_passwords; DROP TABLE account_bonus;"
        "ALTER TABLE player_settings DROP COLUMN auto_activate_bonus;"
+       "DROP TABLE IF EXISTS guild_squad_whitelist; DROP TABLE IF EXISTS guild_squad_policies; "
+       "DROP TABLE IF EXISTS guild_affiliations; "
        "DROP TABLE hel_confinement; DELETE FROM schema_migrations WHERE version>=13; PRAGMA user_version=12; "
        "UPDATE schema_migrations SET checksum='" +
        checksum + "' WHERE version=12;")
@@ -458,7 +462,7 @@ void upgrade_twelve(const std::filesystem::path& path, bool has_social_settings)
                 upgraded.blocked_accounts(account) == std::vector<std::string>{member},
             "Preferences migration must preserve account progress and existing social data");
     require(
-        scalar(path, "PRAGMA user_version") == 52 &&
+        scalar(path, "PRAGMA user_version") == 53 &&
             scalar(path, "SELECT count(*) FROM schema_migrations WHERE version=13") == 1 &&
             scalar(path, ("SELECT count(*) FROM schema_migrations WHERE version=12 AND checksum='" +
                           checksum + "'")

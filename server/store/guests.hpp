@@ -8,6 +8,7 @@
 #include "core/shop_rules.hpp"
 #include "store/store_limits.hpp"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstddef>
@@ -417,6 +418,16 @@ struct NameResult {
 
 // Accounts below are internal store keys. Project public IDs before sending
 // members or block lists to a client; these keys are guest bearer credentials.
+enum class GuildSquadPolicy : std::uint8_t {
+  open = 0,
+  outbound_only = 1,
+  whitelist = 2,
+};
+struct GuildSquadRule {
+  GuildSquadPolicy policy{GuildSquadPolicy::open};
+  std::vector<std::string> whitelist_ids;
+  bool operator==(const GuildSquadRule&) const = default;
+};
 struct GuildMember {
   std::string account, name;
   std::int64_t experience{};
@@ -436,6 +447,10 @@ struct Guild {
   std::vector<std::string> sub_guild_names;
   std::vector<std::string> sub_guild_tags;
   std::vector<GuildMember> alliance_members;
+  GuildSquadPolicy squad_policy{GuildSquadPolicy::open};
+  std::vector<std::string> squad_whitelist_ids;
+  std::vector<std::string> squad_whitelist_labels;
+  std::map<std::string, GuildSquadRule> alliance_squad_rules;
   [[nodiscard]] const std::vector<GuildMember>& roster_members() const {
     return alliance_members.empty() ? members : alliance_members;
   }
@@ -444,6 +459,26 @@ struct Guild {
   }
   [[nodiscard]] std::string display_tag() const {
     return !parent_guild_tag.empty() ? (parent_guild_tag + "/" + tag) : tag;
+  }
+  [[nodiscard]] bool allows_incoming_squad_from(const std::string& target_guild_id,
+                                                const std::string& inviter_guild_id) const {
+    if (target_guild_id.empty() || target_guild_id == inviter_guild_id) return true;
+    GuildSquadPolicy policy = GuildSquadPolicy::open;
+    const std::vector<std::string>* whitelist = nullptr;
+    if (const auto it = alliance_squad_rules.find(target_guild_id);
+        it != alliance_squad_rules.end()) {
+      policy = it->second.policy;
+      whitelist = &it->second.whitelist_ids;
+    } else if (target_guild_id == id) {
+      policy = squad_policy;
+      whitelist = &squad_whitelist_ids;
+    } else {
+      return true;
+    }
+    if (policy == GuildSquadPolicy::open) return true;
+    if (policy == GuildSquadPolicy::outbound_only) return false;
+    if (inviter_guild_id.empty() || !whitelist) return false;
+    return std::find(whitelist->begin(), whitelist->end(), inviter_guild_id) != whitelist->end();
   }
 };
 struct PublishProfile {
@@ -489,10 +524,19 @@ enum class SocialError : std::uint8_t {
   guild_not_affiliated,
   sub_guild_required,
   sub_guild_not_found,
+  guild_not_found,
+  cannot_whitelist_own_guild,
 };
 struct SocialResult {
   bool committed{};
   SocialError error{SocialError::none};
+};
+struct GuildSquadPolicyResult {
+  bool committed{};
+  SocialError error{SocialError::none};
+  GuildSquadPolicy policy{GuildSquadPolicy::open};
+  std::string target_guild_name, target_guild_tag;
+  std::vector<std::string> whitelist_labels;
 };
 struct GuildMergeResult {
   bool committed{};
@@ -818,6 +862,12 @@ class Guests {
   GuildMergeResult merge_guilds(const std::string& target_leader,
                                 const std::string& source_leader);
   GuildMergeResult unmerge_guild(const std::string& actor, std::string_view sub_guild_query = {});
+  GuildSquadPolicyResult set_guild_squad_policy(const std::string& actor, GuildSquadPolicy policy);
+  GuildSquadPolicyResult update_guild_squad_whitelist(const std::string& actor,
+                                                      std::string_view target_query, bool add,
+                                                      bool clear_all = false);
+  [[nodiscard]] bool guild_allows_incoming_squad(const std::string& target_account,
+                                                 const std::string& inviter_account) const;
   [[nodiscard]] std::vector<std::string> blocked_accounts(const std::string& actor) const;
   SocialResult set_blocked(const std::string& actor, const std::string& target, bool blocked);
   std::size_t clear_blocks(const std::string& actor);

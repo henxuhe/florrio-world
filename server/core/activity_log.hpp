@@ -34,6 +34,8 @@ class ActivityLog {
     craft,
     km,
     pickup,
+    equipment,
+    talents,
   };
 
   struct Event {
@@ -72,7 +74,7 @@ class ActivityLog {
   struct Config {
     std::filesystem::path directory;
     std::uint32_t retention_days{14};
-    std::uint32_t aggregation_window_ms{10000};
+    std::uint32_t aggregation_window_ms{60000};
     std::size_t max_queue{65536};
     std::size_t recent_limit{500};
     bool write_files{true};
@@ -141,15 +143,41 @@ class ActivityLog {
     std::map<std::pair<std::uint32_t, std::int32_t>, std::uint64_t> items;
   };
 
+  struct EquipmentAgg {
+    std::int64_t first_ts_ms{};
+    std::int64_t last_ts_ms{};
+    std::string name, ip, ua;
+    std::uint64_t changes{};
+    std::map<std::uint32_t, std::uint64_t> ops;
+    std::uint32_t last_op{};
+    std::uint64_t last_items{};
+    std::int32_t last_loadout{-1};
+  };
+
+  struct TalentsAgg {
+    std::int64_t first_ts_ms{};
+    std::int64_t last_ts_ms{};
+    std::string name, ip, ua;
+    std::uint64_t changes{};
+    std::uint64_t buy_count{};
+    std::uint64_t refund_count{};
+    std::uint64_t reset_count{};
+    std::string last_action;
+    std::int32_t last_talent{-1};
+  };
+
   void worker_loop();
   void process_event(Event&& ev);
   void flush_expired_aggregations(std::int64_t now_ms, bool force_all);
   void emit_craft_bucket(const CraftKey& key, const CraftAgg& agg);
   void emit_km_bucket(const AccountMapKey& key, const KmAgg& agg);
   void emit_pickup_bucket(const AccountMapKey& key, const PickupAgg& agg);
+  void emit_equipment_bucket(const AccountMapKey& key, const EquipmentAgg& agg);
+  void emit_talents_bucket(const AccountMapKey& key, const TalentsAgg& agg);
   void emit_line(std::int64_t ts_ms, std::string_view event_name, std::string_view account,
                  std::string_view name, std::string_view ip, std::string_view ua,
-                 std::string_view map, std::string_view detail_json);
+                 std::string_view map, std::string_view detail_json,
+                 bool include_raw_ua = true);
   void ensure_file_for_date(const std::string& date_str, std::int64_t current_day);
   void prune_old_files(std::int64_t current_day);
 
@@ -175,6 +203,8 @@ class ActivityLog {
   std::map<CraftKey, CraftAgg> craft_buckets_;
   std::map<AccountMapKey, KmAgg> km_buckets_;
   std::map<AccountMapKey, PickupAgg> pickup_buckets_;
+  std::map<AccountMapKey, EquipmentAgg> equipment_buckets_;
+  std::map<AccountMapKey, TalentsAgg> talents_buckets_;
 
   std::string open_date_;
   std::ofstream file_;

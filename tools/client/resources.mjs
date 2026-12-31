@@ -1,7 +1,9 @@
+import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { root } from './verify.mjs';
 import { installCdnFallback } from './cdn-fallback.mjs';
+import { installVersionWatcher } from './version-watcher.mjs';
 
 export const SERVER_GUIDE_TITLE = '服务器指引';
 export const SERVER_GUIDE_AUTO_CLOSE_SECONDS = 20;
@@ -186,7 +188,56 @@ export function normalizeCdnPrefix(value) {
   return url.href.endsWith('/') ? url.href : url.href + '/';
 }
 
-export function renderPage(body, { route, adapted, cdn, resources }) {
+const MODULE_IMPORT_ROUTES = ['/game-icons.js', '/world-map.js', '/admin-map.js'];
+
+export async function computeResourceVersions(resources, adapted) {
+  const assetVersions = new Map();
+  const dynamicVersions = {};
+  const digestEntries = [];
+  const seenHtml = new Map();
+  for (const [route, resource] of resources) {
+    if (isCdnResource(resource)) {
+      let fullHash;
+      if (route !== '/client.js' && typeof resource.sha256 === 'string' && resource.sha256) {
+        fullHash = resource.sha256;
+      } else {
+        const body = await resourceBody(route, resource, adapted);
+        fullHash = createHash('sha256').update(body).digest('hex');
+      }
+      const shortHash = fullHash.slice(0, 12);
+      assetVersions.set(route, shortHash);
+      if (
+        route === '/client.js' ||
+        route === '/client.wasm' ||
+        route === '/assets/catalog/manifest.json' ||
+        route.startsWith('/static/')
+      ) {
+        dynamicVersions[route] = shortHash;
+      }
+      digestEntries.push(`${route}:${fullHash}`);
+    } else if (!seenHtml.has(resource.path)) {
+      const body = await resourceBody(route, resource, adapted);
+      const fullHash = createHash('sha256').update(body).digest('hex');
+      seenHtml.set(resource.path, fullHash);
+      digestEntries.push(`html:${resource.path}:${fullHash}`);
+    }
+  }
+  digestEntries.sort();
+  const clientVersion = createHash('sha256')
+    .update(digestEntries.join('\n'))
+    .digest('hex')
+    .slice(0, 16);
+  return { assetVersions, dynamicVersions, clientVersion };
+}
+
+function escapeInlineJson(value) {
+  return JSON.stringify(value).replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
+}
+
+export function renderPage(
+  body,
+  { route, adapted, cdn, resources, assetVersions, dynamicVersions, clientVersion },
+) {
   let html = body.toString();
   const homeRoute = route === '/' || route === '/index.html';
   if (homeRoute && adapted) {
@@ -198,19 +249,59 @@ export function renderPage(body, { route, adapted, cdn, resources }) {
   if (homeRoute) {
     html = html.replace('</body>', `${renderServerGuideModal()}\n</body>`);
   }
-  if (cdn) {
+  const resolveAssetUrl = (asset) => {
+    const resource = resources.get(asset);
+    if (!resource || !isCdnResource(resource)) return null;
+    const base = cdn ? new URL(asset.slice(1), cdn).href : asset;
+    const hash = assetVersions?.get(asset);
+    return hash ? `${base}?v=${hash}` : base;
+  };
+  if (cdn || assetVersions?.size) {
     // Rewrite only public assets, leaving navigation and /world/ APIs on the page origin.
     html = html.replace(/(["'])(\/[^"'\s]*)\1/g, (match, quote, asset) => {
-      const resource = resources.get(asset);
-      return resource && isCdnResource(resource)
-        ? quote + new URL(asset.slice(1), cdn).href + quote
-        : match;
+      const resolved = resolveAssetUrl(asset);
+      return resolved ? quote + resolved + quote : match;
     });
-    const config = JSON.stringify(cdn).replace(/</g, '\\u003c');
-    html = html.replace(
-      '<head>',
-      `<head>\n    <script>window.__worldCdn = ${config};\n(${installCdnFallback.toString()})(window.__worldCdn);</script>`,
+  }
+  const headInjections = [];
+  if (assetVersions?.size && /type=["']module["']/.test(html)) {
+    const imports = {};
+    for (const modRoute of MODULE_IMPORT_ROUTES) {
+      const resolved = resolveAssetUrl(modRoute);
+      if (!resolved) continue;
+      imports[modRoute] = resolved;
+      if (cdn) imports[new URL(modRoute.slice(1), cdn).href] = resolved;
+    }
+    if (Object.keys(imports).length) {
+      headInjections.push(
+        `    <script type="importmap">${escapeInlineJson({ imports })}</script>`,
+      );
+    }
+  }
+  const bootstrapParts = [];
+  if (dynamicVersions && Object.keys(dynamicVersions).length) {
+    bootstrapParts.push(
+      `window.__worldAssetVersions = ${escapeInlineJson(dynamicVersions)};`,
+      `window.__worldAssetUrl = function(p){var n=p.charAt(0)==='/'?p:'/'+p;var b=window.__worldCdn?new URL(n.slice(1),window.__worldCdn).href:n;var v=window.__worldAssetVersions&&window.__worldAssetVersions[n];return v?b+(b.indexOf('?')===-1?'?v=':'&v=')+v:b;};`,
     );
+  }
+  if (cdn) {
+    const config = escapeInlineJson(cdn);
+    bootstrapParts.push(
+      `window.__worldCdn = ${config};`,
+      `(${installCdnFallback.toString()})(window.__worldCdn);`,
+    );
+  }
+  if (bootstrapParts.length) {
+    headInjections.push(`    <script>${bootstrapParts.join('\n')}</script>`);
+  }
+  if (clientVersion) {
+    headInjections.push(
+      `    <script data-version-watcher>(${installVersionWatcher.toString()})(${escapeInlineJson(clientVersion)});</script>`,
+    );
+  }
+  if (headInjections.length) {
+    html = html.replace('<head>', `<head>\n${headInjections.join('\n')}`);
   }
   return Buffer.from(html);
 }

@@ -38,8 +38,109 @@ double web_slow_factor(Rarity web, Rarity target, bool electric, bool hostile) {
 
 }  // namespace
 void WorldInstance::update_projectiles(double dt, const TickTasks& tasks) {
+  if (active_projectiles_.empty()) return;
+  // Compact and preserve slot-ascending order so simulation remains deterministic
+  // without scanning tens of thousands of non-projectile entities in profiles_.
+  std::erase_if(active_projectiles_, [&](core::EntityId id) {
+    const auto* value = profile(id);
+    if (!value || (!value->web_flight && value->kind != EntityKind::projectile)) return true;
+    const auto* body = store_.find(id);
+    return !body || !body->alive;
+  });
+  if (active_projectiles_.empty()) {
+    projectiles_order_dirty_ = false;
+    return;
+  }
+  if (projectiles_order_dirty_) {
+    std::sort(active_projectiles_.begin(), active_projectiles_.end(),
+              [](core::EntityId a, core::EntityId b) { return a.slot < b.slot; });
+    active_projectiles_.erase(std::unique(active_projectiles_.begin(), active_projectiles_.end()),
+                              active_projectiles_.end());
+    projectiles_order_dirty_ = false;
+  }
+
   const InteractionRules interactions(*this);
   const auto& targets = live_index();
+  const auto moving = [&](core::EntityId id) {
+    const auto* source = profile(id);
+    return source && (source->kind == EntityKind::projectile || source->web_flight);
+  };
+  const auto needs_live_positions = [&](const EntityProfile& value) {
+    if (value.web_flight) return false;
+    if (value.projectile_attached) return moving(value.projectile_source);
+    if (!value.homing && value.petal != Petal::mecha_missile) return false;
+    if (value.native_projectile_type == 11) return moving(value.attraction_target);
+    // Wild and PvP seekers can lock onto earlier shots and flying webs.
+    // Ordinary player guidance only targets mobs, stationary in this pass.
+    return !value.owner.valid() ||
+           interactions.attacks_player_side(InteractionRules::Source::projectile, value);
+  };
+  const auto search_homing_at = [&](const EntityProfile& value, core::EntityId self_id,
+                                    core::Vec2 query_center, core::Vec2 anchor,
+                                    double search_range) -> const sim::Body* {
+    const sim::Body* best{};
+    const double search_range_sq = search_range * search_range;
+    double best_dist_sq = std::numeric_limits<double>::max();
+    const auto source = AttackSource::effect(value);
+    (void)targets.any(core::aabb_around(query_center, search_range), [&](std::size_t candidate) {
+      const auto* other = store_.find_slot(candidate);
+      if (!other || other->id == self_id || !other->alive) return false;
+      const auto* other_profile = profile(other->id);
+      if (!other_profile || other_profile->health <= 0 || mob_underground(other->id)) {
+        return false;
+      }
+      if (!interactions.can_target(source, *other_profile, Attack::direct)) {
+        return false;
+      }
+      if ((other->position - query_center).squared_length() >= search_range_sq) {
+        return false;
+      }
+      const double dist_sq = (other->position - anchor).squared_length();
+      if (dist_sq < best_dist_sq ||
+          (dist_sq == best_dist_sq && (!best || other->id.slot < best->id.slot))) {
+        best = other;
+        best_dist_sq = dist_sq;
+      }
+      return false;
+    });
+    return best;
+  };
+  // Memoize anchor-centered homing target lookups per (owner_life, search_range)
+  // so a player firing 10-30 homing missiles in a crowded map executes one
+  // QuadTree traversal instead of 30 identical traversals per tick.
+  struct HomingCacheKey {
+    core::LifeId owner_life;
+    std::int64_t range_key{};
+    auto operator<=>(const HomingCacheKey&) const = default;
+  };
+  std::map<HomingCacheKey, const sim::Body*> anchor_homing_cache;
+  for (const auto entity : active_projectiles_) {
+    auto* value = profile(entity);
+    if (!value || value->web_flight || value->projectile_attached ||
+        value->native_projectile_type == 11) {
+      continue;
+    }
+    if (value->petal == Petal::mecha_missile && value->owner_life.valid()) {
+      value->homing = std::ranges::any_of(petal_indices(value->owner_life), [&](auto index) {
+        const auto& antenna = petal_slots_[index];
+        return antenna.loadout_slot < active_loadout_slots && antenna.kind == Petal::mecha_antennae &&
+               client_rarity(antenna.rarity) >= client_rarity(value->rarity) &&
+               petal_enabled(antenna) && !petals_disabled(antenna.owner_life, antenna.kind);
+      });
+    }
+    if (!value->homing || !value->owner_life.valid() || needs_live_positions(*value)) continue;
+    const auto* owner = players_.find_life(value->owner_life);
+    const auto* owner_body =
+        owner && owner->phase == sim::PlayerPhase::alive ? store_.find(owner->body) : nullptr;
+    if (!owner_body || !owner_body->alive) continue;
+    const double search_range = value->effect_radius > 0 ? value->effect_radius : 500;
+    const HomingCacheKey key{value->owner_life, static_cast<std::int64_t>(std::llround(search_range * 100.0))};
+    if (!anchor_homing_cache.contains(key)) {
+      anchor_homing_cache.emplace(
+          key, search_homing_at(*value, {}, owner_body->position, owner_body->position, search_range));
+    }
+  }
+
   enum class End { pending, flying, expired, orphan, landed };
   struct Flight {
     sim::Body* live;
@@ -48,11 +149,10 @@ void WorldInstance::update_projectiles(double dt, const TickTasks& tasks) {
   };
   struct Block {
     std::vector<Flight> flights;
-    std::vector<std::size_t> nearby;
   };
   const double damping = std::pow(limits::spring_damping_per_ms, dt * 1000);
   const double damped_travel = limits::spring_integral_ms / 1000.0 * (1 - damping);
-  const auto advance = [&](Flight& flight, EntityProfile& value, std::vector<std::size_t>& nearby) {
+  const auto advance = [&](Flight& flight, EntityProfile& value, bool can_use_cache) {
     flight.end = End::flying;
     auto* body = &flight.next;
     if (value.web_flight) {
@@ -115,14 +215,6 @@ void WorldInstance::update_projectiles(double dt, const TickTasks& tasks) {
       value.lifetime -= dt;
     }
     auto thrust_heading = core::normalized_or(value.velocity, body->facing, 1e-9);
-    if (value.petal == Petal::mecha_missile && value.owner_life.valid()) {
-      value.homing = std::ranges::any_of(petal_indices(value.owner_life), [&](auto index) {
-        const auto& antenna = petal_slots_[index];
-        return antenna.loadout_slot < active_loadout_slots && antenna.kind == Petal::mecha_antennae &&
-               client_rarity(antenna.rarity) >= client_rarity(value.rarity) &&
-               petal_enabled(antenna) && !petals_disabled(antenna.owner_life, antenna.kind);
-      });
-    }
     if (value.native_projectile_type == 11 && value.homing) {
       // The sideways launch can put the missile well outside its own search
       // radius. Keep the shooter's lock while the target remains visible.
@@ -145,35 +237,17 @@ void WorldInstance::update_projectiles(double dt, const TickTasks& tasks) {
       const auto* owner_body =
           owner && owner->phase == sim::PlayerPhase::alive ? store_.find(owner->body) : nullptr;
       const auto anchor = owner_body && owner_body->alive ? owner_body->position : body->position;
-      double best_distance = std::numeric_limits<double>::max();
-      const auto search_homing = [&](core::Vec2 query_center) {
-        targets.query(core::aabb_around(query_center, search_range), nearby);
-        for (const auto candidate : nearby) {
-          const auto* other = store_.find_slot(candidate);
-          if (!other) {
-            continue;
-          }
-          const auto* other_profile = profile(other->id);
-          if (!other_profile || other->id == body->id || !other->alive || other_profile->health <= 0 ||
-              mob_underground(other->id)) {
-            continue;
-          }
-          if (!interactions.can_target(AttackSource::effect(value), *other_profile, Attack::direct)) {
-            continue;
-          }
-          if ((other->position - query_center).length() >= search_range) {
-            continue;
-          }
-          const double distance = (other->position - anchor).length();
-          if (distance < best_distance) {
-            best = other;
-            best_distance = distance;
-          }
+      if (can_use_cache && owner_body && owner_body->alive) {
+        const HomingCacheKey key{value.owner_life,
+                                 static_cast<std::int64_t>(std::llround(search_range * 100.0))};
+        if (const auto it = anchor_homing_cache.find(key); it != anchor_homing_cache.end()) {
+          best = it->second;
         }
-      };
-      search_homing(anchor);
+      } else {
+        best = search_homing_at(value, body->id, anchor, anchor, search_range);
+      }
       if (!best && (anchor - body->position).squared_length() > 1.0) {
-        search_homing(body->position);
+        best = search_homing_at(value, body->id, body->position, anchor, search_range);
       }
       if (best) {
         const auto desired = core::normalized_or(best->position - body->position,
@@ -279,38 +353,23 @@ void WorldInstance::update_projectiles(double dt, const TickTasks& tasks) {
       flight.end = End::expired;
     }
   };
-  const auto moving = [&](core::EntityId id) {
-    const auto* source = profile(id);
-    return source && (source->kind == EntityKind::projectile || source->web_flight);
-  };
-  const auto needs_live_positions = [&](const EntityProfile& value) {
-    if (value.web_flight) return false;
-    if (value.projectile_attached) return moving(value.projectile_source);
-    if (!value.homing && value.petal != Petal::mecha_missile) return false;
-    if (value.native_projectile_type == 11) return moving(value.attraction_target);
-    // Wild and PvP seekers can lock onto earlier shots and flying webs.
-    // Ordinary player guidance only targets mobs, stationary in this pass.
-    return !value.owner.valid() ||
-           interactions.attacks_player_side(InteractionRules::Source::projectile, value);
-  };
-  auto blocks = tasks.collect<Block>(profiles_.slot_count(), 256,
-                                     [&](std::size_t slot, Block& block) {
-    auto* entry = profiles_.find_slot(slot);
-    if (!entry) return;
-    auto& [entity, value] = *entry;
-    if (!value.web_flight && value.kind != EntityKind::projectile) return;
-    if (!value.web_flight && !value.projectile_attached && !value.owner_life.valid() &&
-        !value.hostile) return;  // Display fixture.
+  auto blocks = tasks.collect<Block>(active_projectiles_.size(), 64,
+                                     [&](std::size_t idx, Block& block) {
+    const auto entity = active_projectiles_[idx];
+    auto* value = profile(entity);
+    if (!value) return;
+    if (!value->web_flight && value->kind != EntityKind::projectile) return;
+    if (!value->web_flight && !value->projectile_attached && !value->owner_life.valid() &&
+        !value->hostile) return;  // Display fixture.
     auto* live = store_.find(entity);
     if (!live || !live->alive) return;
     auto& flight = block.flights.emplace_back(Flight{live, *live});
-    if (!needs_live_positions(value)) advance(flight, value, block.nearby);
+    if (!needs_live_positions(*value)) advance(flight, *value, true);
   });
   auto flights = blocks | std::views::transform(&Block::flights) | std::views::join;
-  std::vector<std::size_t> nearby;
   for (auto& flight : flights) {
     const auto& body = flight.next;
-    if (flight.end == End::pending) advance(flight, profiles_.at(body.id), nearby);
+    if (flight.end == End::pending) advance(flight, profiles_.at(body.id), false);
     if (flight.end == End::flying || flight.end == End::expired) {
       *flight.live = body;
       refresh_entity_query(body.id);
@@ -515,6 +574,7 @@ core::EntityId WorldInstance::spawn_ground_petal(Petal kind, Rarity rarity, core
     }
   }
   record(event::GroundPetal{kind, radius}, entity, {}, position);
+  track_ground_petal(entity);
   return entity;
 }
 
@@ -631,6 +691,23 @@ void WorldInstance::refresh_web_slow(const TickTasks& tasks) {
 }
 
 void WorldInstance::update_ground_petals(double dt, const TickTasks& tasks) {
+  if (active_ground_petals_.empty()) return;
+  std::erase_if(active_ground_petals_, [&](core::EntityId id) {
+    const auto* value = profile(id);
+    return !value || value->kind != EntityKind::petal || value->orbit || !store_.find(id);
+  });
+  if (active_ground_petals_.empty()) {
+    ground_petals_order_dirty_ = false;
+    return;
+  }
+  if (ground_petals_order_dirty_) {
+    std::sort(active_ground_petals_.begin(), active_ground_petals_.end(),
+              [](core::EntityId a, core::EntityId b) { return a.slot < b.slot; });
+    active_ground_petals_.erase(
+        std::unique(active_ground_petals_.begin(), active_ground_petals_.end()),
+        active_ground_petals_.end());
+    ground_petals_order_dirty_ = false;
+  }
   const InteractionRules interactions(*this);
   struct Source {
     const sim::Body* body;
@@ -641,10 +718,12 @@ void WorldInstance::update_ground_petals(double dt, const TickTasks& tasks) {
   std::vector<Source> sources;
   std::vector<core::EntityId> expired;
   std::map<std::tuple<core::EntityId, core::LifeId, core::EntityId>, DamageEvent> electric_damage;
-  for (const auto& [entity, value] : profiles_) {
-    if (value.kind != EntityKind::petal || value.orbit) {
+  for (const auto entity : active_ground_petals_) {
+    const auto* found = profile(entity);
+    if (!found || found->kind != EntityKind::petal || found->orbit) {
       continue;
     }
+    const auto& value = *found;
     auto* body = store_.find(entity);
     if (!body) {
       continue;
@@ -675,7 +754,9 @@ void WorldInstance::update_ground_petals(double dt, const TickTasks& tasks) {
         return;
       }
       auto* part = profile(other.id);
-      if (!part || (other.position - body->position).length() > radius + part->radius) {
+      if (!part) return;
+      const double sum = radius + part->radius;
+      if ((other.position - body->position).squared_length() > sum * sum) {
         return;
       }
       const auto* target = &health_owner(*part);
@@ -710,7 +791,7 @@ void WorldInstance::update_ground_petals(double dt, const TickTasks& tasks) {
   // Bound temporary hit lists even for a field of overlapping webs. No slot
   // is retired until all windows have queued their damage.
   constexpr std::size_t slot_budget = 1024 * 1024;
-  const auto window = std::max<std::size_t>(1, slot_budget / (store_.size() + 1));
+  const auto window = std::max<std::size_t>(64, slot_budget / (store_.size() + 1));
   for (std::size_t begin = 0; begin < sources.size(); begin += window) {
     const auto count = std::min(window, sources.size() - begin);
     const ContactCandidates<16> hits(tasks, count, [&](std::size_t i, auto& pool) {
