@@ -471,6 +471,7 @@ void WorldInstance::settle_deaths(const TickTasks& tasks) {
       continue;
     }
     bool capacity_reached{};
+    DropEvictionCache eviction_cache;
     const std::uint64_t tier_multiplier =
         rarity == Rarity::eternal || rarity == Rarity::unique ? 10 : 1;
     const auto base_rolls = tier_multiplier * base_drop_multiplier();
@@ -479,7 +480,7 @@ void WorldInstance::settle_deaths(const TickTasks& tasks) {
       if (catalog_->rift_mode() && account != ranked.front().first) continue;
       const auto* recipient = players_.find_account(account);
       const auto recipient_life = recipient ? recipient->life : core::LifeId{};
-      auto first_drop = drops_.size();
+      std::size_t spawned_for_recipient = 0;
       std::uint32_t multiplier = 1;
       if (account.valid()) {
         if (client_rarity(rarity) <= client_rarity(Rarity::ultra) && drop_multiplier_handler_) {
@@ -502,8 +503,7 @@ void WorldInstance::settle_deaths(const TickTasks& tasks) {
           magic_cap = slot.rarity;
         }
       }
-      if (!definition.drops.empty() &&
-          (drops_.size() >= maximum_drops || store_.size() >= maximum_entities)) {
+      if (!definition.drops.empty() && store_.size() >= maximum_entities) {
         record(event::DropCapacity{}, id, life, position);
         break;
       }
@@ -532,20 +532,30 @@ void WorldInstance::settle_deaths(const TickTasks& tasks) {
               remaining, static_cast<std::uint64_t>(std::numeric_limits<std::uint32_t>::max()));
           const auto owner = catalog_->rift_mode() ? core::AccountId{} : account;
           bool skip_spawn = false;
-          const auto before_drops = drops_.size();
+          const std::size_t protected_from =
+              drops_.size() >= spawned_for_recipient ? drops_.size() - spawned_for_recipient : 0;
           if (try_merge_or_evict_owner_drop(reward.first, reward.second, position, owner, count,
-                                            skip_spawn)) {
-            if (drops_.size() < before_drops && first_drop > 0) --first_drop;
+                                            protected_from, high_rarity, skip_spawn)) {
             remaining -= count;
             continue;
           }
-          if (drops_.size() < before_drops && first_drop > 0) --first_drop;
-          if (drops_.size() >= maximum_drops || store_.size() >= maximum_entities) {
+          if (drops_.size() >= maximum_drops &&
+              (high_rarity || reward.second >= Rarity::super)) {
+            const std::size_t map_protected_from =
+                drops_.size() >= spawned_for_recipient ? drops_.size() - spawned_for_recipient : 0;
+            evict_map_drops_for(reward.second, map_protected_from, eviction_cache);
+          }
+          if (store_.size() >= maximum_entities) {
             record(event::DropCapacity{}, id, life, position);
             capacity_reached = true;
             break;
           }
+          if (drops_.size() >= maximum_drops) {
+            record(event::DropCapacity{}, id, life, position);
+            break;
+          }
           const auto drop = spawn_drop(reward.first, reward.second, position, owner, count);
+          ++spawned_for_recipient;
           record(event::DropCreated{count, id, owner}, drop, {}, position);
           remaining -= count;
         }
@@ -553,7 +563,9 @@ void WorldInstance::settle_deaths(const TickTasks& tasks) {
           break;
         }
       }
-      spread_drops(first_drop, position);
+      if (spawned_for_recipient > 0 && drops_.size() >= spawned_for_recipient) {
+        spread_drops(drops_.size() - spawned_for_recipient, position);
+      }
       if (capacity_reached) {
         break;
       }

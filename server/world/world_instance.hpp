@@ -995,9 +995,17 @@ class WorldInstance {
   }
   [[nodiscard]] std::optional<std::size_t> find_drop_index(core::EntityId id) const;
   void rebuild_drop_index_from(std::size_t start);
+  struct DropEvictionCache {
+    bool ready{};
+    std::array<std::vector<core::EntityId>, 7> buckets;
+    std::array<std::size_t, 7> cursors{};
+  };
   bool try_merge_or_evict_owner_drop(Petal kind, Rarity rarity, core::Vec2 position,
                                      core::AccountId owner, std::uint64_t count,
+                                     std::size_t protected_from, bool high_rarity_mob,
                                      bool& skip_spawn);
+  bool evict_map_drops_for(Rarity incoming_rarity, std::size_t protected_from,
+                           DropEvictionCache& cache);
   core::RngStreams rng_;
   CallbackDispatcher callback_dispatcher_;
   CombatRules combat_rules_;
