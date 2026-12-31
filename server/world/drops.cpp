@@ -187,12 +187,22 @@ void WorldInstance::update_drops(double dt, const TickTasks& tasks) {
   const double merge_radius_sq = merge_radius * merge_radius;
   if (crowded && elapsed_ >= next_crowded_lifetime_sweep_) {
     next_crowded_lifetime_sweep_ = elapsed_ + 1.0;
-    const double cap_lifetime = elapsed_ + limits::drop_crowded_low_rarity_lifetime;
+    const bool very_crowded = drops_.size() >= limits::maximum_drops / 2;
+    const double cap_rare_lifetime = elapsed_ + limits::drop_crowded_low_rarity_lifetime;
+    const double cap_epic_lifetime = elapsed_ + 45.0;
     for (const auto& drop : drops_) {
-      if (drop.rarity <= Rarity::rare && !drop.pickup_attempted) {
+      if (drop.pickup_attempted) continue;
+      if (drop.rarity <= Rarity::rare) {
         if (auto* prof = profile(drop.entity);
-            prof && !prof->map_pickup && !prof->pickup_reserved && prof->lifetime > cap_lifetime) {
-          prof->lifetime = cap_lifetime;
+            prof && !prof->map_pickup && !prof->pickup_reserved &&
+            prof->lifetime > cap_rare_lifetime) {
+          prof->lifetime = cap_rare_lifetime;
+        }
+      } else if (very_crowded && drop.rarity == Rarity::epic) {
+        if (auto* prof = profile(drop.entity);
+            prof && !prof->map_pickup && !prof->pickup_reserved &&
+            prof->lifetime > cap_epic_lifetime) {
+          prof->lifetime = cap_epic_lifetime;
         }
       }
     }
@@ -543,6 +553,7 @@ core::EntityId WorldInstance::spawn_drop(Petal kind, Rarity rarity, core::Vec2 p
 
 bool WorldInstance::try_merge_or_evict_owner_drop(Petal kind, Rarity rarity, core::Vec2 position,
                                                   core::AccountId owner, std::uint64_t count,
+                                                  std::size_t protected_from, bool high_rarity_mob,
                                                   bool& skip_spawn) {
   skip_spawn = false;
   if (!owner.valid() || count == 0 || catalog_->rift_mode()) return false;
@@ -556,8 +567,11 @@ bool WorldInstance::try_merge_or_evict_owner_drop(Petal kind, Rarity rarity, cor
   if (list_it == owner_drop_entities_.end() || list_it->second.empty()) return false;
   const auto& owned_ids = list_it->second;
 
-  const double radius =
-      over_owner_limit || crowded_world ? limits::drop_wide_merge_radius : limits::drop_merge_radius;
+  // Keep Super/Eternal/Unique drops (and non-capped high-rarity boss drops) localized
+  // near the killed mob instead of silently folding into an old stack 600px away.
+  const bool use_wide_merge =
+      rarity < Rarity::super && (over_owner_limit || (!high_rarity_mob && crowded_world));
+  const double radius = use_wide_merge ? limits::drop_wide_merge_radius : limits::drop_merge_radius;
   const double radius_sq = radius * radius;
   for (auto it = owned_ids.rbegin(); it != owned_ids.rend(); ++it) {
     const auto idx = find_drop_index(*it);
@@ -575,6 +589,13 @@ bool WorldInstance::try_merge_or_evict_owner_drop(Petal kind, Rarity rarity, cor
     if (count > std::numeric_limits<std::uint32_t>::max() - existing.count) continue;
     existing.count += count;
     prof->drop_count = static_cast<std::uint32_t>(existing.count);
+    if (prof->lifetime > 0) {
+      const double fresh =
+          elapsed_ + (crowded_world && rarity <= Rarity::rare
+                          ? limits::drop_crowded_low_rarity_lifetime
+                          : mob_drop_lifetime);
+      prof->lifetime = std::max(prof->lifetime, fresh);
+    }
     return true;
   }
   if (!over_owner_limit) return false;
@@ -586,7 +607,7 @@ bool WorldInstance::try_merge_or_evict_owner_drop(Petal kind, Rarity rarity, cor
   Rarity victim_rarity = Rarity::unique;
   for (const auto id : owned_ids) {
     const auto idx = find_drop_index(id);
-    if (!idx) continue;
+    if (!idx || *idx >= protected_from) continue;
     const auto& existing = drops_[*idx];
     if (existing.pickup_attempted) continue;
     if (existing.rarity >= Rarity::super || existing.rarity > rarity) continue;
@@ -602,13 +623,56 @@ bool WorldInstance::try_merge_or_evict_owner_drop(Petal kind, Rarity rarity, cor
     erase_entity(victim);
     return false;
   }
-  // All 256 active drops for this owner are already higher rarity (or Super+):
+  // All active drops for this owner are already higher rarity (or Super+):
   // suppress spawning low-rarity excess clutter instead of bypassing the cap.
   if (rarity < Rarity::super) {
     skip_spawn = true;
     return true;
   }
   return false;
+}
+
+bool WorldInstance::evict_map_drops_for(Rarity incoming_rarity, std::size_t protected_from,
+                                        DropEvictionCache& cache) {
+  if (catalog_->rift_mode() || drops_.size() < maximum_drops) return false;
+  const std::size_t max_tier =
+      incoming_rarity >= Rarity::super ? 7u : static_cast<std::size_t>(client_rarity(incoming_rarity));
+  if (max_tier == 0) return false;
+  if (!cache.ready) {
+    const std::size_t scan_end = std::min(protected_from, drops_.size());
+    for (std::size_t i = 0; i < scan_end; ++i) {
+      const auto& existing = drops_[i];
+      if (existing.pickup_attempted || existing.rarity >= Rarity::super) continue;
+      const auto tier = static_cast<std::size_t>(client_rarity(existing.rarity));
+      if (tier >= cache.buckets.size()) continue;
+      const auto* prof = profile(existing.entity);
+      if (!prof || prof->map_pickup || prof->pickup_reserved) continue;
+      cache.buckets[tier].push_back(existing.entity);
+    }
+    cache.ready = true;
+  }
+  // Evict a batch of up to 256 oldest lowest-rarity drops in a single compaction
+  // pass so a 100-player Eternal defeat at map capacity stays O(N) instead of O(N*M).
+  constexpr std::size_t batch_limit = 256;
+  std::vector<core::EntityId> victims;
+  victims.reserve(batch_limit);
+  for (std::size_t tier = 0; tier < max_tier && victims.size() < batch_limit; ++tier) {
+    auto& bucket = cache.buckets[tier];
+    auto& cursor = cache.cursors[tier];
+    while (cursor < bucket.size() && victims.size() < batch_limit) {
+      const auto id = bucket[cursor++];
+      const auto idx = find_drop_index(id);
+      if (!idx || *idx >= protected_from) continue;
+      const auto& existing = drops_[*idx];
+      if (existing.pickup_attempted || existing.rarity >= Rarity::super) continue;
+      const auto* prof = profile(existing.entity);
+      if (!prof || prof->map_pickup || prof->pickup_reserved) continue;
+      victims.push_back(id);
+    }
+  }
+  if (victims.empty()) return false;
+  erase_drops(victims);
+  return drops_.size() < maximum_drops;
 }
 
 void WorldInstance::spread_drops(std::size_t first_drop, core::Vec2 center) {

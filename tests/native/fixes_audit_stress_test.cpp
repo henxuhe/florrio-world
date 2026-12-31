@@ -590,8 +590,8 @@ void test_mound_timeout_and_drop_flood_stress() {
       }
     }
     require(inst.drops().size() <= world::limits::maximum_drops,
-            "Total map drops must never exceed maximum_drops (8192)");
-    require(inst.drops().size() <= 350,
+            "Total map drops must never exceed maximum_drops");
+    require(inst.drops().size() <= 260,
             "Single flooder's active drop stacks must stay strictly capped near soft limit (got " +
                 std::to_string(inst.drops().size()) + ")");
     require(super_kept == 10 && eternal_kept == 5,
@@ -605,6 +605,98 @@ void test_mound_timeout_and_drop_flood_stress() {
     std::cout << "[stress] drop-flood 600 Mythic kills -> active stacks=" << inst.drops().size()
               << ", super_rose=" << super_kept << ", eternal_ygg=" << eternal_kept
               << ", elapsed=" << stress_ms << "ms\n";
+  }
+
+  // Regression: Desert packed at maximum_drops must STILL drop Eternal mob loot for ALL qualifiers
+  // by batch-evicting older lower-rarity map clutter (never existing Super/Eternal drops), and
+  // owner drop merges must refresh lifetime so newly merged loot cannot expire immediately.
+  {
+    world::WorldInstance desert(core::WorldInstanceId(16), open_map("desert"), 88, shared_catalog());
+    desert.set_pickup_handler([](core::AccountId, const world::DroppedItem&) { return false; });
+    std::vector<core::AccountId> participants;
+    for (int i = 0; i < 40; ++i) {
+      const core::AccountId acc(9000 + i);
+      participants.push_back(acc);
+      desert.enqueue_loadout(acc, world::Loadout{});
+      desert.enqueue_join(acc, core::ConnectionId(9000 + i));
+    }
+    desert.step(0.05);
+    // Keep players safely away from the kill point so drops stay on the ground for inspection.
+    for (std::size_t i = 0; i < participants.size(); ++i) {
+      const auto* rec = desert.players().find_account(participants[i]);
+      if (rec) {
+        if (auto* body = desert.bodies().find(rec->body)) {
+          body->position = {500.0 + static_cast<double>(i) * 40.0, 500.0};
+        }
+      }
+    }
+    // Pre-existing protected Super & Eternal drops on the map.
+    const core::AccountId bystander(8888);
+    desert.spawn_drop(world::Petal::rose, world::Rarity::super, {1200.0, 1200.0}, bystander, 1);
+    desert.spawn_drop(world::Petal::yggdrasil, world::Rarity::eternal, {1250.0, 1200.0}, bystander, 1);
+    // Expiring drop owned by participant[0] right next to the kill spot to verify lifetime refresh.
+    const auto expiring = desert.spawn_drop(world::Petal::iris, world::Rarity::mythic,
+                                            {4020.0, 4000.0}, participants[0], 1);
+    desert.profile(expiring)->lifetime = desert.elapsed() + 0.5;
+    // Saturate the entire map to 100% maximum_drops with Epic/Legendary/Mythic clutter from unrelated accounts.
+    const std::size_t fill_needed = world::limits::maximum_drops - desert.drops().size();
+    for (std::size_t i = 0; i < fill_needed; ++i) {
+      const auto rarity = (i % 3 == 0) ? world::Rarity::epic
+                                       : ((i % 3 == 1) ? world::Rarity::legendary : world::Rarity::mythic);
+      desert.spawn_drop(world::Petal::basic, rarity,
+                        {6000.0 + static_cast<double>(i % 64) * 15.0,
+                         6000.0 + static_cast<double>((i / 64) % 64) * 15.0},
+                        core::AccountId(50000 + (i % 200)), 1);
+    }
+    require(desert.drops().size() == world::limits::maximum_drops,
+            "Desert fixture must start 100% saturated at maximum_drops");
+
+    // Spawn an Eternal Scorpion, give all 40 participants qualifying damage, and kill it!
+    const auto et_mob = desert.spawn_mob_from_catalog(world::Mob::scorpion, world::Rarity::eternal,
+                                                      {4000.0, 4000.0});
+    require(et_mob.valid(), "Eternal Scorpion must spawn");
+    auto* mob_prof = desert.profile(et_mob);
+    mob_prof->armor = 0;
+    mob_prof->damage = 0;
+    const double per_hit = mob_prof->max_health * 0.024;
+    for (std::size_t idx = 0; idx < participants.size(); ++idx) {
+      const auto acc = participants[idx];
+      const auto* rec = desert.players().find_account(acc);
+      const auto shot = desert.spawn_entity(world::EntityKind::projectile, "et-hit", {4000.0, 4000.0},
+                                            5, 1, acc, rec->life);
+      desert.profile(shot)->damage = (idx + 1 == participants.size()) ? mob_prof->max_health * 0.2 : per_hit;
+      desert.profile(shot)->lifetime = 1.0;
+    }
+    const auto t_et0 = std::chrono::steady_clock::now();
+    desert.step(0.05);
+    const double et_ms =
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_et0).count();
+    require(!desert.profile(et_mob), "Eternal Scorpion must be defeated");
+
+    std::set<core::AccountId> rewarded_owners;
+    bool bystander_super_kept = false;
+    bool bystander_eternal_kept = false;
+    for (const auto& d : desert.drops()) {
+      if (d.owner == bystander && d.rarity == world::Rarity::super) bystander_super_kept = true;
+      if (d.owner == bystander && d.rarity == world::Rarity::eternal) bystander_eternal_kept = true;
+      if (d.owner.value() >= 9000 && d.owner.value() < 9040 && d.entity != expiring) {
+        rewarded_owners.insert(d.owner);
+      }
+    }
+    require(desert.drops().size() <= world::limits::maximum_drops,
+            "Map drop count must remain <= maximum_drops after Eternal defeat at cap");
+    require(rewarded_owners.size() == participants.size(),
+            "ALL 40 Eternal contributors must receive drops even when map was 100% saturated (got " +
+                std::to_string(rewarded_owners.size()) + "/40)");
+    require(bystander_super_kept && bystander_eternal_kept,
+            "Map-wide eviction must NEVER evict existing Super or Eternal drops");
+    if (const auto* exp_prof = desert.profile(expiring); exp_prof && exp_prof->drop_count > 1) {
+      require(exp_prof->lifetime > desert.elapsed() + 30.0,
+              "Merging fresh loot into an expiring stack must refresh its lifetime");
+    }
+    std::cout << "[regression] 40-player Eternal Scorpion at 100% map cap (" << world::limits::maximum_drops
+              << ") -> all " << rewarded_owners.size() << "/40 rewarded, drops=" << desert.drops().size()
+              << ", elapsed=" << et_ms << "ms\n";
   }
 }
 
