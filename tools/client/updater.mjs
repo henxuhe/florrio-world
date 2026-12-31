@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import { mkdir, readdir, readFile, stat, unlink } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { adaptClient } from './adapt.mjs';
 import { createResources, isCdnResource, normalizeCdnPrefix, resourceBody } from './resources.mjs';
@@ -393,11 +393,21 @@ export function createUpdater({
     }
   };
 
+  const loadFreshAdaptClient = async () => {
+    const adaptPath = path.join(root, 'tools/client/adapt.mjs');
+    if (existsSync(adaptPath)) {
+      const mod = await import(`${pathToFileURL(adaptPath).href}?t=${now()}`);
+      if (typeof mod?.adaptClient === 'function') return mod.adaptClient;
+    }
+    return adaptClient;
+  };
+
   const defaultComputeExpectedCdnHashes = async (changedFiles) => {
     const expected = new Map();
     const manifest = JSON.parse(await readFile(path.join(root, 'reference/client-manifest.json'), 'utf8'));
     const resources = await createResources(manifest);
-    const adapted = adaptClient();
+    const freshAdaptClient = await loadFreshAdaptClient();
+    const adapted = freshAdaptClient();
     const wanted = new Set();
     for (const file of changedFiles) {
       if (file.startsWith('web/')) wanted.add(file.slice('web/'.length));
@@ -610,9 +620,15 @@ export function createUpdater({
     }
     const changes = classifyChangedFiles(changedFiles);
 
-    // Gitee vs GitHub mirror sync verification.
+    // Gitee vs GitHub mirror sync verification + CDN probe in parallel to cut RTT.
     let mirror;
     const upstreamSlug = githubRepo || parsedRemote.slug;
+    const shouldQueryGithub =
+      !parsedRemote.isGithub && Boolean((parsedRemote.isGitee || githubRepo) && upstreamSlug);
+    const [gh, cdnRaw] = await Promise.all([
+      shouldQueryGithub ? queryGithubHead(upstreamSlug, branch) : Promise.resolve(null),
+      queryCdnManifest(),
+    ]);
     if (parsedRemote.isGithub) {
       mirror = {
         state: 'same-origin',
@@ -626,8 +642,7 @@ export function createUpdater({
         githubCommittedAt: remoteCommit.committedAt,
         message: '当前远程已是 GitHub，无需检查镜像同步',
       };
-    } else if ((parsedRemote.isGitee || githubRepo) && upstreamSlug) {
-      const gh = await queryGithubHead(upstreamSlug, branch);
+    } else if (shouldQueryGithub && gh) {
       if (gh.ok) {
         const synced = gh.sha === remoteCommit.sha.toLowerCase();
         mirror = {
@@ -670,7 +685,6 @@ export function createUpdater({
       };
     }
 
-    const cdnRaw = await queryCdnManifest();
     const cdnStatus = {
       configured: cdnRaw.configured,
       url: cdnRaw.url,
@@ -756,7 +770,13 @@ export function createUpdater({
       state.previousSha = info.local.sha;
       state.targetSha = info.remoteCommit.sha;
 
-      if (backupDatabase) {
+      const binExistsBeforePull = binaryExistsFn ? binaryExistsFn(nativeBinary) : existsSync(nativeBinary);
+      const needsDatabaseBackup =
+        info.changes.needsBuild ||
+        forceRebuild ||
+        !binExistsBeforePull ||
+        info.changes.files.some((f) => f.startsWith('server/store/') || f.startsWith('data/'));
+      if (backupDatabase && needsDatabaseBackup) {
         state.phase = 'backup';
         appendLog('正在执行 SQLite 在线备份...');
         const backupFn = backupDatabaseFn ?? defaultBackupDatabase;
@@ -764,6 +784,8 @@ export function createUpdater({
         state.backupPath = backupPath;
         if (backupPath) appendLog(`数据库备份完成：${backupPath}`);
         else appendLog('未找到本地数据库文件，跳过备份。');
+      } else if (backupDatabase) {
+        appendLog('本次更新不涉及服务端 C++ 或数据库变更，跳过 SQLite 全量备份以加速更新。');
       }
 
       let effectiveChanges = info.changes;

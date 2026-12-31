@@ -38,8 +38,22 @@ class SparseEntity {
   explicit SparseEntity(std::uint32_t handle) : handle_(handle) {
     if (!handle) throw std::runtime_error("Invalid sparse entity handle");
     // Most deltas contain at most three fields and sixteen payload bytes.
-    fields_.reserve(3);
-    payload_.bytes.reserve(16);
+    fields_.reserve(4);
+    payload_.bytes.reserve(24);
+  }
+
+  void reset(std::uint32_t handle) {
+    if (!handle) throw std::runtime_error("Invalid sparse entity handle");
+    handle_ = handle;
+    fields_.clear();
+    payload_.bytes.clear();
+  }
+
+  [[nodiscard]] bool empty() const noexcept { return fields_.empty(); }
+
+  [[nodiscard]] bool has_field(std::uint32_t id) const noexcept {
+    return std::any_of(fields_.begin(), fields_.end(),
+                       [id](const Field& field) { return field.id == id; });
   }
 
   template <class WritePayload>
@@ -86,8 +100,12 @@ class SparseEntity {
   }
 
   std::vector<std::uint8_t> finish(std::span<const std::uint32_t> components = {}) {
-    std::sort(fields_.begin(), fields_.end(),
-              [](const Field& left, const Field& right) { return left.id < right.id; });
+    if (fields_.size() > 1 &&
+        !std::is_sorted(fields_.begin(), fields_.end(),
+                        [](const Field& left, const Field& right) { return left.id < right.id; })) {
+      std::sort(fields_.begin(), fields_.end(),
+                [](const Field& left, const Field& right) { return left.id < right.id; });
+    }
     Writer writer;
     writer.bytes.reserve(7 + (components.size() + fields_.size()) * 5 + payload_.bytes.size());
     writer.u32(handle_).u8(protocol::entity_header::xor_mask);

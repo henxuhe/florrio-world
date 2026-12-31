@@ -639,6 +639,107 @@ void respawn_during_departure_keeps_destination_input_fenced() {
   check(fixture.router.operations().at({account, "respawn-during-departure"}).phase ==
             app::TransferPhase::active, "departure receipt completed destination transfer");
 }
+
+void compact_wire_deltas_merge_fields_and_suppress_noise() {
+  auto instance = world::WorldInstance(core::WorldInstanceId(1), map("garden"), 71, catalog());
+  const auto account = core::AccountId(1);
+  instance.enqueue_loadout(account, {});
+  instance.enqueue_join(account, core::ConnectionId(1));
+  instance.step(.05);
+  const auto player = *instance.players().find_account(account);
+  const auto mob = instance.spawn_mob(world::Mob::rock, {560, 560}, 30, 10000);
+  instance.profile(mob)->armor = 0;
+
+  app::LogicalSession state;
+  state.account = account;
+  state.world = &instance;
+  state.playing = true;
+  state.life = player.life;
+  state.body = player.body;
+  state.entity_handle = app::limits::first_player_entity_handle;
+  state.event_cursor = instance.event_cursor();
+  app::PhaseDurations phases;
+  std::vector<app::Bytes> commands;
+
+  // 1. Baseline creation merges all appearance/health/player fields into 1 sparse record per entity.
+  {
+    app::PublishViews views(instance);
+    const auto baseline = app::world_baseline_records(state, phases, true, views);
+    const auto mob_handle = state.wire_handles.at(mob);
+    std::size_t mob_sparse = 0;
+    for (const auto& rec : baseline) {
+      wire::Reader r(rec);
+      const auto h = r.u32();
+      const auto hdr = r.u8();
+      if (h == mob_handle && hdr == wire::protocol::entity_header::xor_mask) ++mob_sparse;
+    }
+    check(mob_sparse == 1, "Mob creation must merge all sparse fields into a single record");
+  }
+
+  // 2. Sub-quantization HP change (10000 -> 9999 -> still 254/255? wait: 9999/10000*255=254.97->254,
+  //    then 9999 -> 9998 -> still 254!) and sub-pixel <0.25px jitter must emit ZERO mob delta bytes.
+  auto* mob_body = instance.bodies().find(mob);
+  auto* mob_prof = instance.profile(mob);
+  mob_prof->health = 9990;  // drops quantized byte 255 -> 254 (emits once)
+  {
+    app::PublishViews views(instance);
+    const auto first_drop = app::world_delta_records(state, phases, views, commands);
+    check(!first_drop.empty(), "First quantized HP drop must emit a delta");
+  }
+  mob_prof->health = 9985;  // still floor(9985/10000*255) == 254
+  mob_body->position.x += 0.10;  // < 0.25px deadzone
+  {
+    app::PublishViews views(instance);
+    const auto quiet = app::world_delta_records(state, phases, views, commands);
+    const auto mob_handle = state.wire_handles.at(mob);
+    bool saw_mob = false;
+    for (const auto& rec : quiet) {
+      wire::Reader r(rec);
+      if (r.u32() == mob_handle) saw_mob = true;
+    }
+    check(!saw_mob, "Unchanged quantized HP + sub-pixel jitter must emit zero mob bytes");
+  }
+
+  // 3. Drift-free deadzone: accumulating 0.10 + 0.10 + 0.10 = 0.30px >= 0.25px MUST emit position_x
+  //    ONLY (omitting unchanged position_y and angle) in a single compact record!
+  mob_body->position.x += 0.10;
+  {
+    app::PublishViews views(instance);
+    (void)app::world_delta_records(state, phases, views, commands);
+  }
+  mob_body->position.x += 0.10;
+  {
+    app::PublishViews views(instance);
+    const auto moved = app::world_delta_records(state, phases, views, commands);
+    const auto mob_handle = state.wire_handles.at(mob);
+    std::vector<app::Bytes> mob_recs;
+    for (const auto& rec : moved) {
+      wire::Reader r(rec);
+      if (r.u32() == mob_handle) mob_recs.push_back(rec);
+    }
+    check(mob_recs.size() == 1 && mob_recs[0].size() < 16,
+          "Accumulated X-only motion must emit 1 compact sparse record omitting Y and angle");
+  }
+
+  // 4. Simultaneous position + angle + radius + health + shield change merges into ONE SparseEntity record.
+  mob_body->position.x += 5.0;
+  mob_body->position.y += 4.0;
+  mob_body->facing = {0.0, 1.0};
+  mob_prof->health = 5000;
+  mob_prof->display_radius = 45.0;
+  mob_prof->status.shield = 2000.0;
+  {
+    app::PublishViews views(instance);
+    const auto multi = app::world_delta_records(state, phases, views, commands);
+    const auto mob_handle = state.wire_handles.at(mob);
+    std::size_t mob_count = 0;
+    for (const auto& rec : multi) {
+      wire::Reader r(rec);
+      if (r.u32() == mob_handle) ++mob_count;
+    }
+    check(mob_count == 1, "Multi-field delta must merge into a single SparseEntity record");
+  }
+}
 }  // namespace
 
 int main() {
@@ -658,6 +759,7 @@ int main() {
     forge_commits_before_freezing_and_next_simulation();
     transfer_waits_for_the_boundary_and_fences_old_receipts();
     respawn_during_departure_keeps_destination_input_fenced();
+    compact_wire_deltas_merge_fields_and_suppress_noise();
     std::cout << "frozen publication pipeline passed\n";
   } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

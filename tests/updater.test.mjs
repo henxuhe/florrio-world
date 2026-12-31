@@ -201,11 +201,12 @@ test('updater runs full synced pipeline: backup -> pull -> build -> CDN poll -> 
   );
 });
 
-test('pure frontend update skips C++ compile, waits CDN, and hot-reloads with zero server restart', async () => {
+test('pure frontend update skips C++ compile and DB backup, waits CDN, and hot-reloads with zero server restart', async () => {
   const targetSha = '4444444444444444444444444444444444444444';
   const newHash = 'b'.repeat(64);
   let reloaded = 0;
   let restarted = 0;
+  let backupCalled = 0;
   const env = createMockGitEnv({
     remoteSha: targetSha,
     changedFiles: ['web/local.js', 'web/admin.css'],
@@ -216,7 +217,10 @@ test('pure frontend update skips C++ compile, waits CDN, and hot-reloads with ze
     cdnPollIntervalMs: 5,
     sleep: async () => {},
     execCommand: env.execCommand,
-    backupDatabaseFn: async () => null,
+    backupDatabaseFn: async () => {
+      backupCalled += 1;
+      return '/tmp/should-not-run.sqlite';
+    },
     binaryExistsFn: () => true,
     computeExpectedCdnHashesFn: async () => new Map([['local.js', newHash]]),
     fetchImpl: async (url) => {
@@ -234,11 +238,12 @@ test('pure frontend update skips C++ compile, waits CDN, and hot-reloads with ze
     },
   });
 
-  const { promise } = updater.start({ delaySeconds: 10 });
+  const { promise } = updater.start({ delaySeconds: 10, backupDatabase: true });
   const final = await promise;
   assert.equal(final.phase, 'done');
   assert.equal(final.hotReloadedOnly, true);
   assert.equal(final.restartScheduled, false);
+  assert.equal(backupCalled, 0, 'Pure frontend update must skip 900MB SQLite backup');
   assert.equal(reloaded, 1);
   assert.equal(restarted, 0);
   assert.equal(
@@ -302,4 +307,68 @@ test('updater refuses diverged repo without resetHard, aborts cleanly on build e
   assert.equal(r3.needsServiceRestart, true);
   assert.equal(r3.restartScheduled, true);
   assert.equal(restartCalled, true);
+});
+
+test('updater dynamically reloads updated tools/client/adapt.mjs when computing expected CDN client.js hash', async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { createHash } = await import('node:crypto');
+  const path = await import('node:path');
+  const tmpRoot = mkdtempSync(path.join(tmpdir(), 'florrio-updater-adapt-'));
+  try {
+    mkdirSync(path.join(tmpRoot, 'tools/client'), { recursive: true });
+    mkdirSync(path.join(tmpRoot, 'reference'), { recursive: true });
+    mkdirSync(path.join(tmpRoot, 'web'), { recursive: true });
+    // Minimal manifest referencing nothing extra; resources.mjs adds /client.js & /local.js.
+    const realManifest = await import('node:fs/promises').then((fs) =>
+      fs.readFile(path.join(process.cwd(), 'reference/client-manifest.json'), 'utf8'),
+    );
+    writeFileSync(path.join(tmpRoot, 'reference/client-manifest.json'), realManifest);
+    const updatedClientSource = '// freshly pulled adapted client.js v2\n';
+    const expectedClientHash = createHash('sha256').update(updatedClientSource).digest('hex');
+    const adaptFile = path.join(tmpRoot, 'tools/client/adapt.mjs');
+    writeFileSync(adaptFile, `export function adaptClient() { return { source: ${JSON.stringify(updatedClientSource)} }; }\n`);
+
+    const targetSha = '6666666666666666666666666666666666666666';
+    const env = createMockGitEnv({
+      remoteSha: targetSha,
+      changedFiles: ['tools/client/adapt.mjs'],
+    });
+    const updater = createUpdater({
+      root: tmpRoot,
+      cdn: 'https://florrio-cdn.pages.dev/',
+      cdnWaitTimeoutMs: 2000,
+      cdnPollIntervalMs: 5,
+      sleep: async () => {},
+      execCommand: env.execCommand,
+      binaryExistsFn: () => true,
+      fetchImpl: async (url) => {
+        if (url.includes('api.github.com')) {
+          return { ok: true, status: 200, json: async () => ({ sha: targetSha, commit: { message: 'Update adapt.mjs' } }) };
+        }
+        // Return the dynamically-reloaded client.js hash + current real local.js hash.
+        const localBody = await import('node:fs/promises').then((fs) =>
+          fs.readFile(path.join(process.cwd(), 'web/local.js')),
+        );
+        const localHash = createHash('sha256').update(localBody).digest('hex');
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            files: [
+              { path: 'client.js', sha256: expectedClientHash },
+              { path: 'local.js', sha256: localHash },
+            ],
+          }),
+        };
+      },
+      triggerScheduledRestart: async () => {},
+    });
+
+    const final = await updater.start({ delaySeconds: 5, backupDatabase: true }).promise;
+    assert.equal(final.phase, 'done', `Expected done, got error: ${final.error}`);
+    assert.equal(final.needsServiceRestart, true);
+  } finally {
+    rmSync(tmpRoot, { recursive: true, force: true });
+  }
 });
