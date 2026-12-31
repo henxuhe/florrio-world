@@ -28,6 +28,7 @@ inline core::Vec2 world_interest_center(const LogicalSession& state, core::Vec2 
 // Event pointers borrow the same immutable publication as PublishViews.
 struct PublishEvents {
   using List = std::vector<const world::WorldEvent*>;
+  static constexpr std::uint32_t invalid_impact = ~std::uint32_t{0};
   struct Impact {
     std::uint64_t sequence;
     core::EntityId entity;
@@ -40,6 +41,9 @@ struct PublishEvents {
   [[nodiscard]] const world::WorldEvent* drop_after(core::EntityId id, std::uint64_t cursor) const;
   std::uint64_t floor;
   std::vector<Impact> impacts;
+  // Intrusive per-slot reverse chains (newest sequence first) for O(|visible|) impact queries.
+  std::vector<std::uint32_t> impact_head_by_slot;
+  std::vector<std::uint32_t> impact_next;
   List effects, drops;
 };
 

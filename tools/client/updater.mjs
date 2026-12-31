@@ -14,6 +14,8 @@ const MAX_BACKUPS_TO_KEEP = 5;
 const DEFAULT_CDN_WAIT_TIMEOUT_MS = 90_000;
 const DEFAULT_CDN_POLL_INTERVAL_MS = 4_000;
 const DEFAULT_FETCH_TIMEOUT_MS = 6_000;
+const DEFAULT_GITHUB_TIMEOUT_MS = 2_500;
+const DEFAULT_GITHUB_UNREACHABLE_CACHE_MS = 60_000;
 const DEFAULT_GIT_TIMEOUT_MS = 25_000;
 
 export function parseRepoSlug(remoteUrl) {
@@ -204,7 +206,9 @@ async function fetchJsonWithTimeout(fetchImpl, url, { timeoutMs = DEFAULT_FETCH_
       signal: controller.signal,
     });
     if (!response.ok) {
-      throw new Error(`HTTP ${response.status}`);
+      const err = new Error(`HTTP ${response.status}`);
+      err.status = response.status;
+      throw err;
     }
     return await response.json();
   } finally {
@@ -237,6 +241,8 @@ export function createUpdater({
   platform = process.platform,
   cdnWaitTimeoutMs = DEFAULT_CDN_WAIT_TIMEOUT_MS,
   cdnPollIntervalMs = DEFAULT_CDN_POLL_INTERVAL_MS,
+  githubTimeoutMs = DEFAULT_GITHUB_TIMEOUT_MS,
+  githubUnreachableCacheMs = DEFAULT_GITHUB_UNREACHABLE_CACHE_MS,
   allowHotReloadWithoutRestart = true,
   reloadAssets,
   triggerScheduledRestart,
@@ -298,15 +304,32 @@ export function createUpdater({
     return { sha, shortSha, committedAt, subject };
   };
 
-  const queryGithubHead = async (slug, branch) => {
+  let lastGithubFailure = null;
+
+  const queryGithubHead = async (slug, branch, { bypassCache = false } = {}) => {
+    const cacheKey = `${slug}@${branch}`;
+    if (
+      !bypassCache &&
+      lastGithubFailure &&
+      lastGithubFailure.key === cacheKey &&
+      now() - lastGithubFailure.at < githubUnreachableCacheMs
+    ) {
+      return {
+        ok: false,
+        error: lastGithubFailure.error,
+        cached: true,
+      };
+    }
+
     let apiError = '';
+    let shouldFallbackLsRemote = typeof fetchImpl !== 'function';
     if (typeof fetchImpl === 'function') {
       try {
         const data = await fetchJsonWithTimeout(
           fetchImpl,
           `https://api.github.com/repos/${slug}/commits/${encodeURIComponent(branch)}`,
           {
-            timeoutMs: DEFAULT_FETCH_TIMEOUT_MS,
+            timeoutMs: githubTimeoutMs,
             headers: {
               Accept: 'application/vnd.github+json',
               'User-Agent': 'florrio-world-updater',
@@ -314,6 +337,7 @@ export function createUpdater({
           },
         );
         if (typeof data?.sha === 'string' && /^[0-9a-f]{40}$/i.test(data.sha)) {
+          lastGithubFailure = null;
           return {
             ok: true,
             source: 'github-api',
@@ -323,33 +347,48 @@ export function createUpdater({
             committedAt: String(data.commit?.committer?.date || data.commit?.author?.date || ''),
           };
         }
+        apiError = 'invalid-github-response';
       } catch (error) {
         apiError = error instanceof Error ? error.message : String(error);
-      }
-    }
-    try {
-      const ls = await runGit(
-        ['ls-remote', `https://github.com/${slug}.git`, `refs/heads/${branch}`],
-        { timeoutMs: DEFAULT_FETCH_TIMEOUT_MS, allowFailure: true },
-      );
-      if (ls.code === 0) {
-        const first = ls.stdout.trim().split(/\s+/)[0] || '';
-        if (/^[0-9a-f]{40}$/i.test(first)) {
-          return {
-            ok: true,
-            source: 'github-ls-remote',
-            sha: first.toLowerCase(),
-            shortSha: first.slice(0, 7).toLowerCase(),
-            subject: '',
-            committedAt: '',
-          };
+        // Only fall back to `git ls-remote` when GitHub API is reachable but rate-limited
+        // (HTTP 403/429). Network errors/timeouts mean github.com is blocked or slow, where
+        // a sequential `git ls-remote` would double the wait time.
+        if (error?.status === 403 || error?.status === 429) {
+          shouldFallbackLsRemote = true;
         }
       }
-      const errDetail = (ls.stderr || '').trim();
-      return { ok: false, error: apiError || errDetail || 'github-unreachable' };
-    } catch (error) {
-      return { ok: false, error: apiError || (error instanceof Error ? error.message : String(error)) };
     }
+
+    if (shouldFallbackLsRemote) {
+      try {
+        const ls = await runGit(
+          ['ls-remote', `https://github.com/${slug}.git`, `refs/heads/${branch}`],
+          { timeoutMs: githubTimeoutMs, allowFailure: true },
+        );
+        if (ls.code === 0) {
+          const first = ls.stdout.trim().split(/\s+/)[0] || '';
+          if (/^[0-9a-f]{40}$/i.test(first)) {
+            lastGithubFailure = null;
+            return {
+              ok: true,
+              source: 'github-ls-remote',
+              sha: first.toLowerCase(),
+              shortSha: first.slice(0, 7).toLowerCase(),
+              subject: '',
+              committedAt: '',
+            };
+          }
+        }
+        const errDetail = (ls.stderr || '').trim();
+        apiError = apiError || errDetail || 'github-unreachable';
+      } catch (error) {
+        apiError = apiError || (error instanceof Error ? error.message : String(error));
+      }
+    }
+
+    const finalError = apiError || 'github-unreachable';
+    lastGithubFailure = { key: cacheKey, at: now(), error: finalError };
+    return { ok: false, error: finalError };
   };
 
   const queryCdnManifest = async () => {
@@ -569,28 +608,43 @@ export function createUpdater({
     }
   };
 
-  const check = async ({ branch: requestedBranch } = {}) => {
+  const check = async ({ branch: requestedBranch, skipGithubCheck = false } = {}) => {
     let branch = requestedBranch || defaultBranch;
     if (!branch) {
       const br = await runGit(['rev-parse', '--abbrev-ref', 'HEAD']);
       branch = br.stdout.trim();
       if (!branch || branch === 'HEAD') branch = 'online';
     }
-    const remoteUrlRes = await runGit(['remote', 'get-url', remote], { allowFailure: true });
+    const [remoteUrlRes, local, statusRes] = await Promise.all([
+      runGit(['remote', 'get-url', remote], { allowFailure: true }),
+      readCommitMeta('HEAD'),
+      runGit(['status', '--porcelain', '--untracked-files=no']),
+    ]);
     const remoteUrl = remoteUrlRes.code === 0 ? remoteUrlRes.stdout.trim() : '';
     const parsedRemote = parseRepoSlug(remoteUrl);
-    const local = await readCommitMeta('HEAD');
-    const statusRes = await runGit(['status', '--porcelain', '--untracked-files=no']);
     const dirtyTrackedFiles = statusRes.stdout
       .split(/\r?\n/)
       .map((line) => line.trim())
       .filter(Boolean);
 
-    await runGit(['fetch', '--no-tags', remote, branch], { timeoutMs: DEFAULT_GIT_TIMEOUT_MS });
-    const remoteRef = `${remote}/${branch}`;
-    const remoteCommit = await readCommitMeta(remoteRef);
+    // Run git fetch, GitHub mirror check, and CDN manifest probe in parallel so
+    // network stalls never serialize behind each other.
+    const upstreamSlug = githubRepo || parsedRemote.slug;
+    const shouldQueryGithub =
+      !skipGithubCheck &&
+      !parsedRemote.isGithub &&
+      Boolean((parsedRemote.isGitee || githubRepo) && upstreamSlug);
+    const [, gh, cdnRaw] = await Promise.all([
+      runGit(['fetch', '--no-tags', remote, branch], { timeoutMs: DEFAULT_GIT_TIMEOUT_MS }),
+      shouldQueryGithub ? queryGithubHead(upstreamSlug, branch) : Promise.resolve(null),
+      queryCdnManifest(),
+    ]);
 
-    const countsRes = await runGit(['rev-list', '--left-right', '--count', `HEAD...${remoteRef}`]);
+    const remoteRef = `${remote}/${branch}`;
+    const [remoteCommit, countsRes] = await Promise.all([
+      readCommitMeta(remoteRef),
+      runGit(['rev-list', '--left-right', '--count', `HEAD...${remoteRef}`]),
+    ]);
     const [aheadRaw = '0', behindRaw = '0'] = countsRes.stdout.trim().split(/\s+/);
     const aheadCount = Number.parseInt(aheadRaw, 10) || 0;
     const behindCount = Number.parseInt(behindRaw, 10) || 0;
@@ -620,15 +674,7 @@ export function createUpdater({
     }
     const changes = classifyChangedFiles(changedFiles);
 
-    // Gitee vs GitHub mirror sync verification + CDN probe in parallel to cut RTT.
     let mirror;
-    const upstreamSlug = githubRepo || parsedRemote.slug;
-    const shouldQueryGithub =
-      !parsedRemote.isGithub && Boolean((parsedRemote.isGitee || githubRepo) && upstreamSlug);
-    const [gh, cdnRaw] = await Promise.all([
-      shouldQueryGithub ? queryGithubHead(upstreamSlug, branch) : Promise.resolve(null),
-      queryCdnManifest(),
-    ]);
     if (parsedRemote.isGithub) {
       mirror = {
         state: 'same-origin',
@@ -641,6 +687,17 @@ export function createUpdater({
         githubSubject: remoteCommit.subject,
         githubCommittedAt: remoteCommit.committedAt,
         message: '当前远程已是 GitHub，无需检查镜像同步',
+      };
+    } else if (skipGithubCheck && Boolean((parsedRemote.isGitee || githubRepo) && upstreamSlug)) {
+      mirror = {
+        state: 'skipped',
+        remoteHost: parsedRemote.host || 'gitee.com',
+        upstreamSlug,
+        giteeSha: remoteCommit.sha,
+        giteeShortSha: remoteCommit.shortSha,
+        githubSha: null,
+        githubShortSha: null,
+        message: '已按选项跳过 GitHub 镜像核对（直接以 Gitee 为准）',
       };
     } else if (shouldQueryGithub && gh) {
       if (gh.ok) {
@@ -735,8 +792,10 @@ export function createUpdater({
   } = {}) => {
     try {
       state.phase = 'checking';
-      appendLog(`开始检查更新${actor ? `（操作人：${actor}）` : ''}...`);
-      const info = await check({ branch });
+      appendLog(
+        `正在从远程拉取最新提交并核对状态${actor ? `（操作人：${actor}）` : ''}...`,
+      );
+      const info = await check({ branch, skipGithubCheck: Boolean(ignoreMirrorLag) });
       appendLog(
         `本地 ${info.branch}@${info.local.shortSha} | 远程(${info.remote}) ${info.remoteCommit.shortSha} | 落后 ${info.behindCount} / 领先 ${info.aheadCount}`,
       );

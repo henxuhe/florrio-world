@@ -16,7 +16,9 @@
 namespace florr::app {
 
 namespace {
-constexpr std::size_t min_observers_per_job = 12;
+constexpr std::size_t min_capture_observers_per_job = 12;
+constexpr std::size_t min_projection_observers_per_job = 16;
+constexpr std::size_t max_projection_jobs_per_map = 4;
 
 struct WorldCapture {
   const world::WorldInstance& instance;
@@ -301,31 +303,53 @@ void Session::tick_world(Publication& publication, PhaseDurations& phases, Publi
     state_->receipt_floor = state_->world_tick + 1;
   }
   struct FeedbackEvent {
+    std::uint32_t index{};
+    std::uint8_t pass{};
     core::EntityId entity;
-    const world::event::Feedback* feedback;
+    const world::event::Feedback* feedback{};
     std::uint32_t handle{};
     double max_health{};
     world::EntityKind kind{world::EntityKind::projectile};
+    core::AccountId owner;
   };
-  std::vector<FeedbackEvent> feedback_events;
   const auto& events = views.events(state_->event_cursor);
-  const auto impacts = events.feedback_after(state_->event_cursor);
-  feedback_events.reserve(impacts.size());
-  for (const auto& event : impacts) {
-    if (event.feedback.damage() && !event.feedback.flash() &&
-        event.feedback.hit.source.account != state_->account) continue;
-    FeedbackEvent feedback{event.entity, &event.feedback};
-    if (const auto known = state_->wire_handles.find(event.entity);
-        known != state_->wire_handles.end()) {
-      feedback.handle = known->second;
+  const auto cursor = state_->event_cursor;
+  std::vector<FeedbackEvent> feedback_events;
+  const auto collect_visible_impacts = [&](std::uint8_t pass) {
+    if (events.impact_head_by_slot.empty()) return;
+    for (const auto& [entity, handle] : state_->wire_handles) {
+      if (entity.slot >= events.impact_head_by_slot.size()) continue;
+      std::uint32_t idx = events.impact_head_by_slot[entity.slot];
+      if (idx == PublishEvents::invalid_impact || events.impacts[idx].sequence <= cursor) {
+        continue;
+      }
+      double max_health = 0.0;
+      auto kind = world::EntityKind::projectile;
+      core::AccountId owner;
+      bool cached_loaded = false;
+      for (; idx != PublishEvents::invalid_impact; idx = events.impact_next[idx]) {
+        const auto& event = events.impacts[idx];
+        if (event.sequence <= cursor) break;
+        if (event.entity != entity) continue;
+        if (event.feedback.damage() && !event.feedback.flash() &&
+            !state_->owns_account(event.feedback.hit.source.account)) {
+          continue;
+        }
+        if (!cached_loaded) {
+          cached_loaded = true;
+          if (const auto cached = state_->last_entities.find(entity);
+              cached != state_->last_entities.end()) {
+            max_health = cached->second.max_health;
+            kind = cached->second.kind;
+            owner = cached->second.owner;
+          }
+        }
+        feedback_events.push_back(
+            {idx, pass, entity, &event.feedback, handle, max_health, kind, owner});
+      }
     }
-    if (const auto cached = state_->last_entities.find(event.entity);
-        cached != state_->last_entities.end()) {
-      feedback.max_health = cached->second.max_health;
-      feedback.kind = cached->second.kind;
-    }
-    feedback_events.push_back(std::move(feedback));
-  }
+  };
+  collect_visible_impacts(0);
   // A natural entrance already spent its cancelable 1000 ms in the source
   // simulation. Direct developer transfers retain that spin as presentation;
   // both paths keep the source image through native fade/view closure (~1040 ms).
@@ -360,8 +384,11 @@ void Session::tick_world(Publication& publication, PhaseDurations& phases, Publi
       state_->pending_deletions.clear();
     }
   }
+  const bool very_crowded_view = state_->wire_handles.size() > 240;
+  const bool extreme_crowded_view = state_->wire_handles.size() > 400;
   if (!departing) {
-    for (const auto* next : events.after(events.effects, state_->event_cursor)) {
+    collect_visible_impacts(1);
+    for (const auto* next : events.after(events.effects, cursor)) {
       const auto& event = *next;
       if (const auto* chat = event.get<world::event::NpcChat>();
           chat && state_->social_settings.local_chat && player) {
@@ -378,14 +405,17 @@ void Session::tick_world(Publication& publication, PhaseDurations& phases, Publi
         }
       }
       if (const auto* arc = event.get<world::event::LightningArc>();
-          arc && (state_->last_entities.contains(event.entity) ||
-                  state_->last_entities.contains(arc->source.entity))) {
+          arc && (!very_crowded_view || state_->owns_account(arc->source.account) ||
+                  event.entity == state_->body) &&
+          (state_->last_entities.contains(event.entity) ||
+           state_->last_entities.contains(arc->source.entity))) {
         commands.push_back(wire::lightning_arc_command(static_cast<float>(arc->from.x),
                                                        static_cast<float>(arc->from.y),
                                                        static_cast<float>(event.position.x),
                                                        static_cast<float>(event.position.y)));
       }
-      if (event.is<world::event::DamageDodged>()) {
+      if (event.is<world::event::DamageDodged>() &&
+          (!very_crowded_view || event.entity == state_->body)) {
         const auto target = state_->last_entities.find(event.entity);
         const auto handle = state_->wire_handles.find(event.entity);
         if (target != state_->last_entities.end() && handle != state_->wire_handles.end()) {
@@ -399,21 +429,31 @@ void Session::tick_world(Publication& publication, PhaseDurations& phases, Publi
     }
   }
   const auto tick = ++state_->world_tick;
+  if (!feedback_events.empty()) {
+    std::sort(feedback_events.begin(), feedback_events.end(),
+              [](const FeedbackEvent& a, const FeedbackEvent& b) {
+                return a.index != b.index ? a.index < b.index : a.pass < b.pass;
+              });
+    std::size_t write = 0;
+    for (std::size_t read = 0; read < feedback_events.size(); ++read) {
+      if (write > 0 && feedback_events[write - 1].index == feedback_events[read].index) {
+        auto& prev = feedback_events[write - 1];
+        const auto& dup = feedback_events[read];
+        if (!prev.handle) prev.handle = dup.handle;
+        if (prev.max_health <= 0 && dup.max_health > 0) {
+          prev.max_health = dup.max_health;
+          prev.kind = dup.kind;
+          prev.owner = dup.owner;
+        }
+        continue;
+      }
+      if (write != read) feedback_events[write] = feedback_events[read];
+      ++write;
+    }
+    feedback_events.resize(write);
+  }
   std::set<std::uint32_t> flashed;
-  for (auto& pending : feedback_events) {
-    if (!pending.handle) {
-      if (const auto known = state_->wire_handles.find(pending.entity);
-          known != state_->wire_handles.end()) {
-        pending.handle = known->second;
-      }
-    }
-    if (!pending.max_health) {
-      if (const auto cached = state_->last_entities.find(pending.entity);
-          cached != state_->last_entities.end()) {
-        pending.max_health = cached->second.max_health;
-        pending.kind = cached->second.kind;
-      }
-    }
+  for (const auto& pending : feedback_events) {
     if (!pending.handle || pending.max_health <= 0) {
       continue;
     }
@@ -435,14 +475,25 @@ void Session::tick_world(Publication& publication, PhaseDurations& phases, Publi
       // Hit flash also shakes the followed flower's camera. Continuous poison
       // and periodic Sponge repayments have no fresh impact; initial absorption
       // and immediate debt release still flash.
-      if (feedback.flash() && flashed.insert(pending.handle).second) {
+      const bool own_flash =
+          pending.entity == state_->body || state_->owns_account(hit.source.account);
+      if (feedback.flash() && (!extreme_crowded_view || own_flash || flashed.size() < 16) &&
+          flashed.insert(pending.handle).second) {
         commands.push_back(feedback.sponge
                                ? wire::hit_flash_command(pending.handle, std::uint8_t{0})
                                : wire::hit_flash_command(pending.handle, damage, pending.max_health));
       }
     } else if (pending.kind == world::EntityKind::player ||
                pending.kind == world::EntityKind::mob) {
-      commands.push_back(wire::healing_number_command(pending.handle, feedback.delta));
+      const bool keep_heal =
+          !very_crowded_view || pending.entity == state_->body ||
+          (pending.owner.valid() &&
+           (state_->owns_account(pending.owner) ||
+            std::ranges::find(state_->squad_accounts, pending.owner) !=
+                state_->squad_accounts.end()));
+      if (keep_heal) {
+        commands.push_back(wire::healing_number_command(pending.handle, feedback.delta));
+      }
     }
   }
   state_->event_cursor = world->event_cursor();
@@ -474,7 +525,8 @@ void Session::tick_world(Publication& publication, PhaseDurations& phases, Publi
 }
 
 void Session::append_profile_update(std::vector<Bytes>& frames, std::uint32_t tick,
-                                    bool allow_throttle) {
+                                    bool allow_throttle,
+                                    std::optional<std::uint64_t> known_version) {
   if (state_->profile_version == state_->sent_profile_version && !state_->ban_profile_pending &&
       !state_->profile_refresh_pending) {
     return;
@@ -490,8 +542,11 @@ void Session::append_profile_update(std::vector<Bytes>& frames, std::uint32_t ti
       return;
     }
   }
+  const auto effective_version =
+      (!state_->ban_profile_pending && !state_->profile_refresh_pending) ? known_version
+                                                                         : std::nullopt;
   std::vector<wire::ReliableCommand> commands;
-  if (!append_profile_commands(commands, tick)) return;
+  if (!append_profile_commands(commands, tick, effective_version)) return;
   queue_reliable(commands);
   const auto before = frames.size();
   flush_reliable(frames);
@@ -710,7 +765,7 @@ Result Session::tick_projection(const store::PublishProfiles& profiles, bool& ne
     state_->last_projection_tick = tick;
     state_->pending.push_back({records, deleted, tick, commands});
     std::vector<Bytes> frames;
-    append_profile_update(frames, tick);
+    append_profile_update(frames, tick, false, profile.version);
     frames.push_back(encode_snapshot(tick, deleted, records, commands));
     recycle_wire_handles(*state_, deleted);
     sent_ += frames.size();
@@ -721,7 +776,7 @@ Result Session::tick_projection(const store::PublishProfiles& profiles, bool& ne
       throw std::runtime_error("World tick exhausted");
     }
     Result result;
-    append_profile_update(result.frames, state_->world_tick + 1, true);
+    append_profile_update(result.frames, state_->world_tick + 1, true, profile.version);
     needs_world = true;
     return result;
   }
@@ -731,7 +786,7 @@ Result Session::tick_projection(const store::PublishProfiles& profiles, bool& ne
   }
   const auto tick = ++state_->world_tick;
   std::vector<Bytes> frames;
-  append_profile_update(frames, tick);
+  append_profile_update(frames, tick, false, profile.version);
   frames.push_back(encode_snapshot(tick, {}, {}));
   sent_ += frames.size();
   return {std::move(frames), false, {}};
@@ -892,7 +947,7 @@ void Sessions::publish(std::span<Publication> batch, const PublishOptions& optio
     }
   };
   if (options.freeze_worlds && router_ && router_->simulation_threads() > 1 &&
-      accounts.size() >= min_observers_per_job && router_->worlds().size() > 1) {
+      accounts.size() >= min_capture_observers_per_job && router_->worlds().size() > 1) {
     // The WAL read and grid preparation share no mutable state. Join both
     // before any socket can resume, disconnect or prepare its next input.
     std::vector<std::function<void()>> jobs{read_profiles};
@@ -981,7 +1036,7 @@ void Sessions::publish(std::span<Publication> batch, const PublishOptions& optio
     std::vector<std::function<void()>> captures;
     const auto threads = router_ ? router_->simulation_threads() : 1;
     const world::TickTasks serial;
-    const auto& tasks = router_ ? router_->capture_tasks(accounts.size() / min_observers_per_job)
+    const auto& tasks = router_ ? router_->capture_tasks(accounts.size() / min_capture_observers_per_job)
                                 : serial;
     for (const auto& [world, floor] : floors) {
       auto& target = publication_worlds_[world];
@@ -992,7 +1047,7 @@ void Sessions::publish(std::span<Publication> batch, const PublishOptions& optio
             capture.observers.push_back(member->session->state_.get());
         }
       }
-      const auto lanes = std::min(threads, capture.observers.size() / min_observers_per_job);
+      const auto lanes = std::min(threads, capture.observers.size() / min_capture_observers_per_job);
       capture.parts.resize(lanes > 1 ? lanes * 2 : 1);
       auto& seed = map_views[world];
       captures.emplace_back([world, floor, &capture, &target, &tasks, &seed] {
@@ -1029,8 +1084,10 @@ void Sessions::publish(std::span<Publication> batch, const PublishOptions& optio
   {
     PhaseTimer timer{phases.world_projection};
     const auto threads = router_ ? router_->simulation_threads() : 1;
+    const auto max_map_jobs = std::min(threads, max_projection_jobs_per_map);
     for (auto& [world, members] : groups) {
-      const auto count = std::clamp(members.size() / min_observers_per_job, std::size_t{1}, threads);
+      const auto count =
+          std::clamp(members.size() / min_projection_observers_per_job, std::size_t{1}, max_map_jobs);
       auto& prepared = map_views[world];
       auto& seed = prepared ? *prepared : prepared.emplace(read_world(world));
       if (count > 1 && !options.freeze_worlds) {

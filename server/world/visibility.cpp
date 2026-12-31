@@ -361,14 +361,19 @@ void WorldInstance::InterestGrid::rebuild(const WorldInstance& world) {
   }
   padding = 0;
   for (const auto& [id, value] : world.profiles_) {
+    // Private drops belong to a single account and are queried directly via
+    // owner_drop_entities_[observer], keeping thousands of other players' drops
+    // out of every viewer's InterestGrid cell scan.
+    if (value.kind == EntityKind::drop && value.owner.valid()) {
+      continue;
+    }
     const auto* body = world.store_.find(id);
     if (!body) {
       continue;
     }
     const auto x = cell(body->position.x, bounds.min_x, bounds.max_x);
     const auto y = cell(body->position.y, bounds.min_y, bounds.max_y);
-    cells[y * width + x].push_back(
-        {id, &value, value.kind == EntityKind::drop ? value.owner : core::AccountId{}});
+    cells[y * width + x].push_back({id, &value, {}});
     padding = std::max(padding, value.display_radius);
   }
 }
@@ -478,10 +483,27 @@ std::vector<core::EntityId> WorldInstance::interest_ids_impl(
         // Profile addresses stay stable for live bodies. Check the generation before
         // following the profile pointer, including after a transfer.
         for (const auto& entry : grid.cells[y * grid.width + x]) {
-          if (observer.valid() && entry.private_owner.valid() && entry.private_owner != observer)
-            continue;
           if (const auto* body = store_.find(entry.id)) {
             consider(*body, entry.profile);
+          }
+        }
+      }
+    }
+    if (observer.valid()) {
+      if (const auto owned = owner_drop_entities_.find(observer);
+          owned != owner_drop_entities_.end()) {
+        for (const auto id : owned->second) {
+          if (const auto* body = store_.find(id)) {
+            consider(*body, profile(id));
+          }
+        }
+      }
+    } else {
+      for (const auto& [owner_id, ids] : owner_drop_entities_) {
+        (void)owner_id;
+        for (const auto id : ids) {
+          if (const auto* body = store_.find(id)) {
+            consider(*body, profile(id));
           }
         }
       }

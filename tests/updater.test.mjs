@@ -372,3 +372,72 @@ test('updater dynamically reloads updated tools/client/adapt.mjs when computing 
     rmSync(tmpRoot, { recursive: true, force: true });
   }
 });
+
+test('updater avoids sequential GitHub timeout stalls, caches unreachable status, and skips GitHub when ignoreMirrorLag is set', async () => {
+  const targetSha = '7777777777777777777777777777777777777777';
+  let githubCalls = 0;
+  let lsRemoteCalls = 0;
+  let fetchStartedBeforeGithubSettled = false;
+  let githubPending = false;
+  let fakeNow = 1_000_000;
+
+  const baseEnv = createMockGitEnv({
+    remoteSha: targetSha,
+    changedFiles: ['web/local.js'],
+  });
+  const execCommand = async (cmd, args) => {
+    if (cmd === 'git' && args[0] === 'ls-remote') {
+      lsRemoteCalls += 1;
+      return { code: 1, stdout: '', stderr: 'should-not-run' };
+    }
+    if (cmd === 'git' && args[0] === 'fetch') {
+      await new Promise((r) => setTimeout(r, 15));
+      if (githubPending) fetchStartedBeforeGithubSettled = true;
+    }
+    return baseEnv.execCommand(cmd, args);
+  };
+
+  const updater = createUpdater({
+    execCommand,
+    githubTimeoutMs: 80,
+    githubUnreachableCacheMs: 60_000,
+    now: () => fakeNow,
+    binaryExistsFn: () => true,
+    reloadAssets: async () => 'ver-fast',
+    fetchImpl: async (url, init) => {
+      if (url.includes('api.github.com')) {
+        githubCalls += 1;
+        githubPending = true;
+        try {
+          await new Promise((_, reject) => {
+            init?.signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+          });
+        } finally {
+          githubPending = false;
+        }
+      }
+      return { ok: false, status: 404, json: async () => ({}) };
+    },
+  });
+
+  // 1. Cold check: GitHub times out quickly without falling back to a second sequential git ls-remote,
+  //    and git fetch runs concurrently with the GitHub probe.
+  const chk1 = await updater.check();
+  assert.equal(chk1.mirror.state, 'unreachable');
+  assert.equal(githubCalls, 1);
+  assert.equal(lsRemoteCalls, 0, 'Timeout/network error must not trigger sequential git ls-remote');
+  assert.equal(fetchStartedBeforeGithubSettled, true, 'git fetch must run in parallel with GitHub probe');
+
+  // 2. Follow-up check/start within cache TTL reuses negative cache (0 extra GitHub probes).
+  fakeNow += 5_000;
+  const chk2 = await updater.check();
+  assert.equal(chk2.mirror.state, 'unreachable');
+  assert.equal(githubCalls, 1, 'Cached GitHub unreachability must skip duplicate network timeout');
+
+  // 3. After cache expires, starting with ignoreMirrorLag skips GitHub completely.
+  fakeNow += 120_000;
+  const run = await updater.start({ ignoreMirrorLag: true, backupDatabase: false }).promise;
+  assert.equal(run.phase, 'done');
+  assert.equal(run.check.mirror.state, 'skipped');
+  assert.equal(githubCalls, 1, 'ignoreMirrorLag must skip GitHub probe completely');
+});
