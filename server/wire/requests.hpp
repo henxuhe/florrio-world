@@ -45,6 +45,88 @@ struct ReliableRequestBatch {
   }
 };
 
+// Remaining build-52618cae native reliable client commands audited directly from
+// reference/52618cae/client.wasm. Decoding their exact wire boundaries keeps
+// unimplemented native UI/keybind/telemetry requests from entering opaque_tail
+// (which leaves request_ack stalled, emits "This action is not available yet.",
+// and blocks all subsequent movement/action inputs on the retransmit queue).
+inline constexpr bool is_ignored_native_client_command(std::uint32_t command) noexcept {
+  if constexpr (protocol::build == "52618caec8c835bda88ce34c17aa6214ef3f7f84") {
+    switch (command) {
+      case 20U:
+      case 24U:
+      case 26U:
+      case 30U:
+      case 32U:
+      case 36U:
+      case 37U:
+      case 55U:
+      case 79U:
+      case 80U:
+      case 86U:
+      case 92U:
+      case 94U:
+      case 100U:
+        return true;
+      default:
+        return false;
+    }
+  } else {
+    return false;
+  }
+}
+
+inline bool decode_ignored_native_client_command(std::uint32_t command, Reader& reader) {
+  if constexpr (protocol::build == "52618caec8c835bda88ce34c17aa6214ef3f7f84") {
+    switch (command) {
+      case 30U:   // f2416+1260: key action (0x581cbc), empty payload.
+      case 32U:   // f2416+1630: key action (0x581cbb), empty payload.
+      case 55U:   // f3969+8844: main UI action, empty payload.
+      case 86U:   // f3779+36451: Shop UI action, empty payload.
+        return true;
+      case 20U:   // f636+26: 1 varuint.
+      case 37U:   // f3969+567883: 1 varuint.
+      case 80U:   // f3969+566124: 1 varuint.
+      case 94U:   // f2106+8659: 1 varuint.
+        (void)reader.varuint();
+        return true;
+      case 79U:   // f1525+65: key action (0x581cdc), 1 f32.
+        (void)reader.f32();
+        return true;
+      case 36U:   // f1961+2260: chat petal descriptor (f493).
+        if (reader.varuint()) {
+          (void)reader.u8();
+        }
+        return true;
+      case 100U:  // f1475+2341: Shop UI C string (f544).
+        (void)reader.cstring();
+        return true;
+      case 26U:   // f3537+6727: 1 varuint + 1 C string (f544).
+        (void)reader.varuint();
+        (void)reader.cstring();
+        return true;
+      case 24U:   // f2347+1801: 4 C strings (f544 x4).
+        (void)reader.cstring();
+        (void)reader.cstring();
+        (void)reader.cstring();
+        (void)reader.cstring();
+        return true;
+      case 92U:   // f2347+787: 3 C strings (f544 x3) + 1 f64 (8 bytes).
+        (void)reader.cstring();
+        (void)reader.cstring();
+        (void)reader.cstring();
+        (void)reader.take(8);
+        return true;
+      default:
+        return false;
+    }
+  } else {
+    (void)command;
+    (void)reader;
+    return false;
+  }
+}
+
 // f2361 writes the reliable opcode, epoch, then XOR([sequence, command, fields]...)
 // with the frozen 256-byte reliable payload key. Sequence 0 is allowed for transient
 // records; it must not advance the cumulative request ACK.
@@ -249,9 +331,12 @@ inline ReliableRequestBatch parse_client_requests(std::span<const std::uint8_t> 
         (void)reader.cstring();
         break;
       default: {
-        const auto tail = reader.take(reader.remaining());
-        result.opaque_tail = OpaqueRequestTail{sequence, command, {tail.begin(), tail.end()}};
-        return result;
+        if (!decode_ignored_native_client_command(command, reader)) {
+          const auto tail = reader.take(reader.remaining());
+          result.opaque_tail = OpaqueRequestTail{sequence, command, {tail.begin(), tail.end()}};
+          return result;
+        }
+        break;
       }
     }
     const auto payload = std::span<const std::uint8_t>(plaintext).subspan(

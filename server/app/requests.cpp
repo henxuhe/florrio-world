@@ -206,7 +206,8 @@ Result Session::receive_reliable(const Bytes& frame) {
                request.command != client_command::input &&
                request.command != client_command::renderer_state &&
                request.command != client_command::renderer_scale &&
-               request.command != client_command::ready;
+               request.command != client_command::ready &&
+               !wire::is_ignored_native_client_command(request.command);
       })) {
     // Bound retained feedback before accepting any new durable side effects.
     // Closing this socket preserves earlier results for the native resume path.
@@ -296,6 +297,7 @@ Result Session::receive_reliable(const Bytes& frame) {
 
 void Session::handle_request(const wire::ClientRequest& request, Feedback& feedback) {
   if (update_ban()) return;
+  if (wire::is_ignored_native_client_command(request.command)) return;
   if (sessions_.rift_mode()) {
     switch (request.command) {
       case client_command::passkey_challenge:
