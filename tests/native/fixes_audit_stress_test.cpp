@@ -283,8 +283,9 @@ void test_officer_leave_and_guild_merge(const std::filesystem::path& dir) {
           "guild_ui_state must report shared alliance total and own manageable members separately");
   require(ui_b.leader_name == "LeaderB (BT)" &&
               std::ranges::find(ui_a.leader_names, "LeaderB (BT)") != ui_a.leader_names.end() &&
-              std::ranges::find(ui_a.officer_names, "OfficerB (BT)") != ui_a.officer_names.end(),
-          "Sub-guild members must show with (SubGuildTag) suffix in shared guild roster");
+              std::ranges::find(ui_a.officer_names, "OfficerB (BT)") == ui_a.officer_names.end() &&
+              std::ranges::find(ui_b.officer_names, "OfficerB (BT)") != ui_b.officer_names.end(),
+          "Sub-guild members must show (SubGuildTag) while officer_names only exposes viewer's own guild officers");
   // Management isolation: Main leader cannot kick or demote sub-guild members, and vice versa.
   require(!guests.kick_guild(leader_a->identity, member_b->identity).committed &&
               !guests.set_guild_officer(leader_a->identity, member_b->identity, true).committed &&
@@ -1207,6 +1208,24 @@ void test_guild_sort_kick_bits_squad_policy_and_alliance_notices(
               rows_b[2].name == "OfficerB (BT)" && rows_b[3].name == "MemberA" &&
               rows_b[4].name == "MemberB (BT)" && rows_b[5].name == "OfficerA",
           "BetaGuild roster must place Beta officer above members and sort Alpha officer with members");
+
+  // Only viewer's own guild officers show the officer badge (bits 2 & 8) and appear in officer_names;
+  // other guilds' officers must NOT show an officer badge, while all guild leaders keep bit 2.
+  require((rows_a[0].flags & 2) != 0 && (rows_a[0].flags & 8) == 0 &&
+              (rows_a[1].flags & 2) != 0 && (rows_a[1].flags & 8) == 0 &&
+              (rows_a[2].flags & 2) != 0 && (rows_a[2].flags & 8) != 0 &&
+              (rows_a[5].flags & 2) == 0 && (rows_a[5].flags & 8) == 0,
+          "AlphaGuild viewer must see officer badge only on own OfficerA, not Beta OfficerB");
+  require((rows_b[0].flags & 2) != 0 && (rows_b[0].flags & 8) == 0 &&
+              (rows_b[1].flags & 2) != 0 && (rows_b[1].flags & 8) == 0 &&
+              (rows_b[2].flags & 2) != 0 && (rows_b[2].flags & 8) != 0 &&
+              (rows_b[5].flags & 2) == 0 && (rows_b[5].flags & 8) == 0,
+          "BetaGuild viewer must see officer badge only on own OfficerB, not Alpha OfficerA");
+  const auto guild_ui_a = sessions.guild_ui_state(leader_a->identity);
+  const auto guild_ui_b = sessions.guild_ui_state(leader_b->identity);
+  require(guild_ui_a.officer_names.size() == 1 && guild_ui_a.officer_names[0] == "OfficerA" &&
+              guild_ui_b.officer_names.size() == 1 && guild_ui_b.officer_names[0] == "OfficerB (BT)",
+          "guild_ui_state.officer_names must include only viewer's own guild officers");
 
   // 2. Kick disable bit 64 (0x40):
   // LeaderA can kick ONLY OfficerA (row 2) and MemberA (row 3); self & Beta rows have bit 64 set!

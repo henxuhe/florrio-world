@@ -602,9 +602,10 @@ Sessions::GuildUiState Sessions::guild_ui_state(const std::string& identity) con
   result.is_leader = guild->leader == identity;
   for (const auto& member : roster) {
     const auto shown = display_for(member);
+    const bool same_guild = member.guild_id.empty() || member.guild_id == guild->id;
     if (member.guild_leader || (!member.sub_guild && member.account == guild->leader)) {
       result.leader_names.push_back(shown);
-    } else if (member.officer) {
+    } else if (member.officer && same_guild) {
       result.officer_names.push_back(shown);
     }
   }
@@ -2439,17 +2440,18 @@ LogicalSession::PendingProjection Sessions::project_social(
       const bool is_leader = member.guild_leader;
       const bool is_officer = member.officer && !is_leader;
       const bool same_guild = member.guild_id == guild->id;
+      const bool show_officer = is_officer && same_guild;
       const bool can_kick =
           same_guild && member.public_id != state.public_id &&
           (viewer_is_leader || (viewer_is_officer && !is_leader && !is_officer));
       const bool can_squad = world.valid() && member.world == world &&
                              member.public_id != state.public_id &&
                              roster->allows_incoming_squad_from(member.guild_id, guild->id);
-      // Bit 1 (2): native badge; bit 2 (4): online; bit 3 (8): officer row;
+      // Bit 1 (2): native badge; bit 2 (4): online; bit 3 (8): officer row (own guild only);
       // bit 5 (32): native Squad button; bit 6 (64): Kick button disabled/greyed out.
       member_flags[index] = static_cast<std::uint8_t>(
-          1 | ((is_leader || is_officer) ? 2 : 0) | (member.account.valid() ? 4 : 0) |
-          (is_officer ? 8 : 0) | (can_squad ? 32 : 0) | (!can_kick ? 64 : 0));
+          1 | ((is_leader || show_officer) ? 2 : 0) | (member.account.valid() ? 4 : 0) |
+          (show_officer ? 8 : 0) | (can_squad ? 32 : 0) | (!can_kick ? 64 : 0));
     }
     if (!state.social_projection.contains(22) || !state.projected_roster ||
         state.projected_guild_world != world || state.projected_guild_flowers != flowers ||
