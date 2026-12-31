@@ -337,7 +337,8 @@ class WorldInstance {
   using DefeatBatch = std::function<std::optional<bool>(std::span<const MobDefeat>)>;
   using PickupBatch = std::function<std::optional<std::vector<bool>>(std::span<const PickupRequest>)>;
   [[nodiscard]] bool rewards_pending() const {
-    return !pending_mob_defeats_.empty() || !pending_pickups_.empty();
+    return !pending_mob_defeats_.empty() || !pending_pickups_.empty() ||
+           !pending_checkpoints_.empty();
   }
   // At shutdown the writer has drained and new batches execute inline.
   void finish_rewards();
@@ -1051,6 +1052,17 @@ class WorldInstance {
   std::map<core::AccountId, double> second_chance_ready_;
   std::map<core::AccountId, std::string> names_, pending_names_;
   std::map<core::AccountId, CheckpointProgress> checkpoints_;
+  struct PendingCheckpoint {
+    core::AccountId owner;
+    CheckpointProgress progress;
+    core::EntityId body;
+    core::LifeId life;
+    core::Vec2 position;
+    bool from_touch{};
+  };
+  std::vector<PendingCheckpoint> pending_checkpoints_;
+  void queue_checkpoint_commit(PendingCheckpoint entry);
+  void commit_checkpoints();
   std::map<core::AccountId, core::Vec2> reentry_points_;
   std::map<core::AccountId, core::Vec2> restart_spawn_points_;
   CheckpointHandler checkpoint_handler_;

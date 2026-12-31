@@ -443,19 +443,27 @@ void WorldInstance::apply_death(core::LifeId life) {
     try_sacrifice(*player, petal_slots_[*sacrifice], slots, store_.find(result.body)->position);
   }
   if (owner_account(player->account) == player->account) {
-    if (auto found = checkpoints_.find(player->account); found != checkpoints_.end()) {
-      auto next = found->second;
-      ++next.death_count;
-      bool committed = true;
-      try {
-        if (checkpoint_handler_) {
-          committed = external_call([&] { return checkpoint_handler_(player->account, next); });
-        }
-      } catch (const std::exception&) {
-        committed = false;
+    std::optional<CheckpointProgress> next;
+    for (const auto& pending : pending_checkpoints_) {
+      if (pending.owner == player->account) {
+        next = pending.progress;
+        break;
       }
-      if (committed) {
-        found->second = next;
+    }
+    if (!next) {
+      if (const auto found = checkpoints_.find(player->account); found != checkpoints_.end()) {
+        next = found->second;
+      }
+    }
+    if (next) {
+      ++next->death_count;
+      if (!checkpoint_handler_) {
+        checkpoints_[player->account] = *next;
+      } else {
+        const auto* dead_body = store_.find(result.body);
+        queue_checkpoint_commit(
+            {player->account, std::move(*next), result.body, player->life,
+             dead_body ? dead_body->position : core::Vec2{}, false});
       }
     }
   }
@@ -785,7 +793,10 @@ void WorldInstance::update_knockback(double dt, const TickTasks& tasks) {
     auto* entry = profiles_.find_slot(slot);
     if (!entry) return;
     auto& [entity, value] = *entry;
-    value.knockback_displacement = {};
+    if (value.kind == EntityKind::drop) return;
+    if (value.knockback_displacement != core::Vec2{}) {
+      value.knockback_displacement = {};
+    }
     const bool ground_uranium = value.kind == EntityKind::petal &&
                                 value.petal == Petal::uranium && !value.orbit;
     const bool ground_throwable =

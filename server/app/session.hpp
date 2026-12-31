@@ -670,6 +670,7 @@ class Sessions {
   std::map<core::WorldInstanceId, GuildTagCache> guild_tag_cache_;
   std::uint64_t publication_guild_revision_{};
   std::map<const store::Guild*, std::shared_ptr<const GuildRoster>> publication_guilds_;
+  std::map<std::string, std::string> publication_offline_names_;
   using SquadCandidates = std::map<const world::WorldInstance*,
                                    std::vector<std::shared_ptr<LogicalSession>>>;
   std::optional<SquadCandidates> publication_candidates_;
@@ -752,7 +753,7 @@ class Sessions {
   bool invite_squad(LogicalSession& state, const std::string& target);
   void join_squad(Squad& squad, LogicalSession& state);
   void accept_squad(LogicalSession& state);
-  void match_squad(LogicalSession& state);
+  void match_squad(LogicalSession& state, const store::PublishProfiles& profiles);
   void cancel_squad_invites(const std::string& identity);
   void leave_squad(const std::string& identity);
   void reconcile_squads();

@@ -103,6 +103,7 @@ void WorldInstance::collect_retryable_rewards(std::set<std::string>& keys) const
 
 void WorldInstance::finish_rewards() {
   next_defeat_commit_ = 0;
+  commit_checkpoints();
   commit_mob_defeats();
   commit_pickups();
 }

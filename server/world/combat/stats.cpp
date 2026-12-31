@@ -468,6 +468,16 @@ void WorldInstance::update_statuses(double dt, const TickTasks& tasks) {
     auto* entry = profiles_.find_slot(slot);
     if (!entry) return;
     auto& [entity, value] = *entry;
+    if (value.kind == EntityKind::drop || value.kind == EntityKind::projectile) {
+      return;
+    }
+    const bool active_sponge =
+        value.kind == EntityKind::petal && value.petal == Petal::sponge &&
+        (!value.sponge_damage.empty() || value.petal_counter > 0);
+    if (!active_sponge && value.map_object != MapObjectKind::target_dummy &&
+        !value.status.has_active_effect()) {
+      return;
+    }
     auto* body = store_.find(entity);
     if (!body || !body->alive) {
       return;

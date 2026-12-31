@@ -507,10 +507,12 @@ struct Guild {
 };
 struct PublishProfile {
   std::uint64_t version{};
+  std::uint32_t level{};
   bool administrator{};
   std::shared_ptr<const Guild> guild;
   std::string invite_tag, invite_name;
   std::string standalone_guild_tag;
+  std::vector<std::string> blocked;
   [[nodiscard]] std::string guild_tag() const {
     return guild ? guild->display_tag() : standalone_guild_tag;
   }

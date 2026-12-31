@@ -71,46 +71,114 @@ void WorldInstance::set_restart_spawn_point(core::AccountId account,
   }
 }
 
+void WorldInstance::queue_checkpoint_commit(PendingCheckpoint entry) {
+  for (auto& existing : pending_checkpoints_) {
+    if (existing.owner != entry.owner) continue;
+    if (!entry.from_touch) {
+      existing.progress.death_count = entry.progress.death_count;
+      return;
+    }
+    existing = std::move(entry);
+    return;
+  }
+  pending_checkpoints_.push_back(std::move(entry));
+}
+
+void WorldInstance::commit_checkpoints() {
+  if (pending_checkpoints_.empty()) return;
+  auto batch = std::move(pending_checkpoints_);
+  pending_checkpoints_.clear();
+  for (auto& item : batch) {
+    bool committed = true;
+    try {
+      if (checkpoint_handler_) {
+        committed = checkpoint_handler_(item.owner, item.progress);
+      }
+    } catch (const std::exception&) {
+      committed = false;
+    }
+    if (!committed) {
+      if (item.from_touch) {
+        record(event::CheckpointPending{item.progress.tier, item.progress.checkpoint_id},
+               item.body, item.life, item.position);
+      }
+      continue;
+    }
+    checkpoints_[item.owner] = item.progress;
+    if (item.from_touch) {
+      record(event::Checkpoint{item.progress.tier, item.progress.checkpoint_id},
+             item.body, item.life, item.position);
+    }
+  }
+}
+
 void WorldInstance::update_checkpoints() {
   if (map_->checkpoints().empty()) return;
+  struct Candidate {
+    const MapCheckpoint* checkpoint{};
+    core::EntityId body;
+    core::LifeId life;
+    core::Vec2 position;
+    bool is_primary{};
+  };
+  struct OwnerTouch {
+    bool keeping_current{};
+    std::optional<Candidate> best;
+  };
+  std::map<core::AccountId, OwnerTouch> touches;
   for (const auto& [account, player] : players_.present()) {
     const auto* body = store_.find(player.body);
     if (player.phase != sim::PlayerPhase::alive || !body || !body->alive) {
       continue;
     }
     const auto checkpoint_owner = owner_account(account);
+    const auto* previous = checkpoint_progress(checkpoint_owner);
+    const bool same_map = previous && previous->map_id == map_->map_id();
+    const bool is_primary = account == checkpoint_owner;
     for (const auto& checkpoint : map_->checkpoints()) {
       if (!checkpoint.contains(body->position)) {
         continue;
       }
-      const auto* previous = checkpoint_progress(checkpoint_owner);
-      if (previous && previous->map_id == map_->map_id() &&
-          (previous->checkpoint_id == checkpoint.id || previous->tier > checkpoint.level)) {
+      auto& touch = touches[checkpoint_owner];
+      if (same_map && previous->checkpoint_id == checkpoint.id) {
+        touch.keeping_current = true;
         continue;
       }
-      CheckpointProgress next{map_->map_id(),
-                              checkpoint.id,
-                              checkpoint.level,
-                              tick_,
-                              previous ? previous->death_count : 0,
-                              true};
-      bool committed = true;
-      try {
-        if (checkpoint_handler_) {
-          committed = external_call([&] { return checkpoint_handler_(checkpoint_owner, next); });
-        }
-      } catch (const std::exception&) {
-        committed = false;
-      }
-      if (!committed) {
-        record(event::CheckpointPending{checkpoint.level, checkpoint.id},
-               player.body, player.life, body->position);
+      if (same_map && previous->tier > checkpoint.level) {
         continue;
       }
-      checkpoints_[checkpoint_owner] = next;
-      record(event::Checkpoint{checkpoint.level, checkpoint.id},
-             player.body, player.life, body->position);
+      if (!touch.best || checkpoint.level > touch.best->checkpoint->level ||
+          (checkpoint.level == touch.best->checkpoint->level && is_primary &&
+           !touch.best->is_primary)) {
+        touch.best = Candidate{&checkpoint, player.body, player.life, body->position, is_primary};
+      }
     }
+  }
+  for (const auto& [checkpoint_owner, touch] : touches) {
+    if (!touch.best) continue;
+    const auto* previous = checkpoint_progress(checkpoint_owner);
+    const bool same_map = previous && previous->map_id == map_->map_id();
+    // Prevent same-tier checkpoint ping-pong when two split flowers stand in
+    // different equal-tier checkpoints or one flower sits in overlapping bounds.
+    if (touch.keeping_current && same_map && touch.best->checkpoint->level <= previous->tier) {
+      continue;
+    }
+    const auto& cp = *touch.best->checkpoint;
+    CheckpointProgress next{map_->map_id(),
+                            cp.id,
+                            cp.level,
+                            tick_,
+                            previous ? previous->death_count : 0,
+                            true};
+    if (!checkpoint_handler_) {
+      checkpoints_[checkpoint_owner] = next;
+      record(event::Checkpoint{cp.level, cp.id}, touch.best->body, touch.best->life,
+             touch.best->position);
+      continue;
+    }
+    queue_checkpoint_commit(
+        {checkpoint_owner, std::move(next), touch.best->body, touch.best->life,
+         touch.best->position, true});
   }
 }
 

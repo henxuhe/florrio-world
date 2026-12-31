@@ -502,10 +502,13 @@ PublishProfiles Guests::publish_profiles(std::span<const std::string> accounts,
     return profiles;
   }
   std::lock_guard lock(mutex_);
+  const auto prog = progression();
   if (memory_) {
     for (const auto& token : accounts) {
       const auto* account = memory_->find(token);
-      profiles[token].version = account ? account->version : 0;
+      auto& profile = profiles[token];
+      profile.version = account ? account->version : 0;
+      profile.level = prog.level(account ? account->score : 0);
     }
     for (const auto& token : guild_tag_accounts) profiles.try_emplace(token);
     return profiles;
@@ -541,7 +544,7 @@ PublishProfiles Guests::publish_profiles(std::span<const std::string> accounts,
     return it->second;
   };
   if (has_active_invites) {
-    Statement query(db_, "SELECT p.version,m.guild_id,g.tag,g.name,a.is_admin FROM profiles p "
+    Statement query(db_, "SELECT p.version,p.experience,m.guild_id,g.tag,g.name,a.is_admin FROM profiles p "
                          "JOIN guests a ON a.token=p.account "
                          "LEFT JOIN guild_members m ON m.account=p.account "
                          "LEFT JOIN guild_invites i ON i.account=p.account AND "
@@ -552,15 +555,16 @@ PublishProfiles Guests::publish_profiles(std::span<const std::string> accounts,
       query.bind(1, account);
       if (query.step() == SQLITE_ROW) {
         profile.version = static_cast<std::uint64_t>(sqlite3_column_int64(query.value, 0));
-        profile.guild = resolve_guild(column_text(query.value, 1));
-        profile.invite_tag = column_text(query.value, 2);
-        profile.invite_name = column_text(query.value, 3);
-        profile.administrator = sqlite3_column_int(query.value, 4) != 0;
+        profile.level = prog.level(sqlite3_column_int64(query.value, 1));
+        profile.guild = resolve_guild(column_text(query.value, 2));
+        profile.invite_tag = column_text(query.value, 3);
+        profile.invite_name = column_text(query.value, 4);
+        profile.administrator = sqlite3_column_int(query.value, 5) != 0;
       }
       check(sqlite3_reset(query.value), db_);
     }
   } else {
-    Statement query(db_, "SELECT p.version,m.guild_id,a.is_admin FROM profiles p "
+    Statement query(db_, "SELECT p.version,p.experience,m.guild_id,a.is_admin FROM profiles p "
                          "JOIN guests a ON a.token=p.account "
                          "LEFT JOIN guild_members m ON m.account=p.account "
                          "WHERE p.account=?1");
@@ -569,10 +573,20 @@ PublishProfiles Guests::publish_profiles(std::span<const std::string> accounts,
       query.bind(1, account);
       if (query.step() == SQLITE_ROW) {
         profile.version = static_cast<std::uint64_t>(sqlite3_column_int64(query.value, 0));
-        profile.guild = resolve_guild(column_text(query.value, 1));
-        profile.administrator = sqlite3_column_int(query.value, 2) != 0;
+        profile.level = prog.level(sqlite3_column_int64(query.value, 1));
+        profile.guild = resolve_guild(column_text(query.value, 2));
+        profile.administrator = sqlite3_column_int(query.value, 3) != 0;
       }
       check(sqlite3_reset(query.value), db_);
+    }
+  }
+  {
+    Statement blocks(db_, "SELECT account,target FROM blocked_accounts ORDER BY account,target");
+    while (blocks.step() == SQLITE_ROW) {
+      const auto account = column_text(blocks.value, 0);
+      if (const auto found = profiles.find(account); found != profiles.end()) {
+        found->second.blocked.push_back(column_text(blocks.value, 1));
+      }
     }
   }
   if (!guild_tag_accounts.empty()) {

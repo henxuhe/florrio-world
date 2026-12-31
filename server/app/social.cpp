@@ -2619,7 +2619,7 @@ void Sessions::accept_squad(LogicalSession& state) {
   }
   join_squad(squads_.at(squad_id), state);
 }
-void Sessions::match_squad(LogicalSession& state) {
+void Sessions::match_squad(LogicalSession& state, const store::PublishProfiles& profiles) {
   const bool allow_split = allow_split_squads();
   if ((!allow_split && state.is_split()) || !state.social_settings.auto_join_squads ||
       !state.playing || state.squad_auto_after > std::chrono::steady_clock::now() ||
@@ -2656,12 +2656,33 @@ void Sessions::match_squad(LogicalSession& state) {
   if (found == publication_candidates_->end()) return;
   const auto level_limit = guests_.squad_level_limit();
   const auto self_slots = squad_member_slots(state.identity);
+  const auto self_profile_it = profiles.find(state.identity);
+  const auto* self_profile = self_profile_it != profiles.end() ? &self_profile_it->second : nullptr;
+  const auto guild_allows = [&](const std::string& target_id, const store::PublishProfile* target_p,
+                                const std::string& inviter_id,
+                                const store::PublishProfile* inviter_p) -> bool {
+    if (target_id == inviter_id) return true;
+    if (target_p && inviter_p) {
+      if (!target_p->guild) return true;
+      const auto roster_it = publication_guilds_.find(target_p->guild.get());
+      if (roster_it != publication_guilds_.end() && roster_it->second) {
+        const std::string& inviter_guild_id = inviter_p->guild ? inviter_p->guild->id : std::string{};
+        return roster_it->second->allows_incoming_squad_from(inviter_guild_id, target_p->guild->id);
+      }
+    }
+    return guests_.guild_allows_incoming_squad(target_id, inviter_id);
+  };
+  const auto is_blocked_in = [](const std::vector<std::string>& list, const std::string& id) {
+    return std::binary_search(list.begin(), list.end(), id);
+  };
   std::optional<std::uint32_t> level;
-  std::vector<std::string> blocked;
+  std::vector<std::string> fallback_blocked;
+  const std::vector<std::string>* blocked_ptr = self_profile ? &self_profile->blocked : nullptr;
+  const auto now = std::chrono::steady_clock::now();
   for (const auto& candidate : found->second) {
     const auto& identity = candidate->identity;
     if (identity == state.identity || candidate->connections.empty() ||
-        candidate->squad_auto_after > std::chrono::steady_clock::now() ||
+        candidate->squad_auto_after > now ||
         !nearby(state, *candidate) || squad_invites_.contains(identity)) continue;
     auto membership = squad_members_.find(identity);
     if (membership != squad_members_.end()) {
@@ -2672,16 +2693,29 @@ void Sessions::match_squad(LogicalSession& state) {
       continue;
     }
     if (!level) {
-      level = guests_.level(state.identity);
-      blocked = guests_.blocked_accounts(state.identity);
+      level = self_profile ? self_profile->level : guests_.level(state.identity);
+      if (!blocked_ptr) {
+        fallback_blocked = guests_.blocked_accounts(state.identity);
+        blocked_ptr = &fallback_blocked;
+      }
     }
-    if (std::find(blocked.begin(), blocked.end(), identity) != blocked.end()) continue;
-    const auto other_level = guests_.level(identity);
+    if (is_blocked_in(*blocked_ptr, identity)) continue;
+    const auto other_profile_it = profiles.find(identity);
+    const auto* other_profile = other_profile_it != profiles.end() ? &other_profile_it->second : nullptr;
+    const auto other_level = other_profile ? other_profile->level : guests_.level(identity);
     if (std::max(*level, other_level) - std::min(*level, other_level) > level_limit) continue;
-    const auto other_blocks = guests_.blocked_accounts(identity);
-    if (std::find(other_blocks.begin(), other_blocks.end(), state.identity) != other_blocks.end()) continue;
-    if (!guests_.guild_allows_incoming_squad(identity, state.identity) ||
-        !guests_.guild_allows_incoming_squad(state.identity, identity)) continue;
+    if (other_profile) {
+      if (is_blocked_in(other_profile->blocked, state.identity)) continue;
+    } else {
+      const auto other_blocks = guests_.blocked_accounts(identity);
+      if (std::find(other_blocks.begin(), other_blocks.end(), state.identity) != other_blocks.end()) {
+        continue;
+      }
+    }
+    if (!guild_allows(identity, other_profile, state.identity, self_profile) ||
+        !guild_allows(state.identity, self_profile, identity, other_profile)) {
+      continue;
+    }
     if (membership == squad_members_.end()) {
       const auto id = next_squad_++;
       squads_.emplace(id, Squad{id, {identity}, squad_scope(social_world(state))});
@@ -2841,8 +2875,10 @@ void Sessions::prepare_social_finish(std::span<Publication> batch,
   const auto now = std::chrono::steady_clock::now();
   std::erase_if(squad_invites_, [now](const auto& entry) { return entry.second.expires <= now; });
   publication_guild_revision_ = guests_.guild_revision();
+  publication_offline_names_.clear();
   // Pre-build every active guild roster and per-map guild tag table once on the
-  // main thread so per-session social projection can run read-only in parallel.
+  // main thread so per-session social projection can run read-only in parallel
+  // without ever touching SQLite or contending on Guests::mutex_.
   for (const auto& [identity, profile] : profiles) {
     (void)identity;
     if (profile.guild) {
@@ -2861,8 +2897,8 @@ void Sessions::prepare_social_finish(std::span<Publication> batch,
       cache = {tick, publication_guild_revision_, {}};
     }
     const auto profile = profiles.find(state->identity);
-    if (profile == profiles.end()) continue;
-    const auto tag = profile->second.guild_tag();
+    const auto tag = profile != profiles.end() ? profile->second.guild_tag()
+                                               : guests_.guild_tag(state->identity);
     cache.tags.insert_or_assign(state->account, tag);
     if (state->is_split()) {
       for (const auto& part : state->split_parts) {
@@ -2880,7 +2916,15 @@ void Sessions::prepare_social_finish(std::span<Publication> batch,
     auto& state = *item.session->state_;
     if (state.rift_close || state.pending.size() >= 32) continue;
     if (!squads_allowed(read_world(social_world(state)))) leave_squad(state.identity);
-    match_squad(state);
+    match_squad(state, profiles);
+  }
+  for (const auto& [id, squad] : squads_) {
+    (void)id;
+    for (const auto& member_identity : squad.members) {
+      if (!present(member_identity) && !publication_offline_names_.contains(member_identity)) {
+        publication_offline_names_.emplace(member_identity, guests_.name(member_identity));
+      }
+    }
   }
 }
 
@@ -3084,7 +3128,15 @@ LogicalSession::PendingProjection Sessions::project_social(
     for (std::size_t m = 0; m < teammate_count && index < wire::limits::squad_capacity; ++m) {
       const auto& identity = others[m];
       auto player = present(identity);
-      const auto name = player ? display_name(*player) : guests_.name(identity);
+      std::string name;
+      if (player) {
+        name = display_name(*player);
+      } else if (const auto cached = publication_offline_names_.find(identity);
+                 cached != publication_offline_names_.end()) {
+        name = cached->second;
+      } else {
+        name = guests_.name(identity);
+      }
       const auto member = profiles.find(identity);
       const auto guild_tag = member == profiles.end() ? guests_.guild_tag(identity)
                                                       : member->second.guild_tag();
