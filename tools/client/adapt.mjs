@@ -38,6 +38,24 @@ const edits = [
     purpose:
       'Use the supported startup hostname while retaining the real page origin and Passkey RP ID.',
   },
+  {
+    id: 'pooled-offscreen-canvases',
+    before:
+      'case 0:let G=d(),I=d(),S=d(),B=c(),M;B&4?M=new OffscreenCanvas(I,S):(M=document.createElement("canvas"),M.width=I,M.height=S);const W=M.getContext("2d",{storage:B&1?"discardable":"persistent",\r\nalpha:!!(B&2),willReadFrequently:!1});x[G]=W;M.oncontextlost=function(){Ya();x[G]==W&&bc(G)};M.oncontextrestored=function(){Ya();x[G]==W&&cc(G)};break;case 1:let ha=d(),T=x[ha].canvas;T.oncontextlost=null;T.oncontextrestored=null;T.width=0;T.height=0;x[ha]=null;break;',
+    after:
+      'case 0:let G=d(),I=d(),S=d(),B=c();const W=window.__worldLocal.acquireCanvas(I,S,B),M=W.canvas;x[G]=W;M.oncontextlost=function(){Ya();x[G]==W&&bc(G)};M.oncontextrestored=function(){Ya();x[G]==W&&cc(G)};break;case 1:let ha=d();window.__worldLocal.releaseCanvas(x[ha]);x[ha]=null;break;',
+    purpose:
+      'Reuse short-lived exact-size 2D <canvas> surfaces across frames instead of destroying GPU textures on every case 1.',
+  },
+  {
+    id: 'pooled-layer-canvases',
+    before:
+      'case 75:let wc=d(),xc=e(),yc=e(),Rh=d(),Sh=d(),ja=x[wc],Cb=document.createElement("canvas");Cb.width=Rh;Cb.height=\r\nSh;let ea=Cb.getContext("2d");ea.direction=ja.direction;ea.fillStyle=ja.fillStyle;ea.strokeStyle=ja.strokeStyle;ea.lineWidth=ja.lineWidth;ea.lineCap=ja.lineCap;ea.lineJoin=ja.lineJoin;ea.miterLimit=ja.miterLimit;ea.font=ja.font;ea.textAlign=ja.textAlign;ea.setLineDash(ja.getLineDash());ea.lineDashOffset=ja.lineDashOffset;ea.imageSmoothingEnabled=ja.imageSmoothingEnabled;let Ba=ja.getTransform();ea.setTransform(Ba.a,Ba.b,Ba.c,Ba.d,Ba.e-xc,Ba.f-yc);ea.cp6LayerParent=ja;ea.cp6LayerX=xc;ea.cp6LayerY=\r\nyc;x[wc]=ea;break;case 76:let zc=d(),xa=x[zc],Ja=xa.cp6LayerParent;x[zc]=Ja;xa.cp6LayerParent=null;Ja.save();Ja.setTransform(1,0,0,1,0,0);Ja.drawImage(xa.canvas,xa.cp6LayerX,xa.cp6LayerY);Ja.restore();xa.canvas.width=0;xa.canvas.height=0;break;',
+    after:
+      'case 75:let wc=d(),xc=e(),yc=e(),Rh=d(),Sh=d();x[wc]=window.__worldLocal.beginLayer(x[wc],xc,yc,Rh,Sh);break;case 76:let zc=d();x[zc]=window.__worldLocal.endLayer(x[zc]);break;',
+    purpose:
+      'Pool 64px-bucketed temporary opacity layers with strict sub-rect clipping and 9-arg drawImage blits to avoid per-frame D3D11/Skia texture churn.',
+  },
 ];
 
 export function adaptClient({ source = readFileSync(snapshot) } = {}) {
