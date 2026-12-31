@@ -105,8 +105,18 @@ void serialization_and_zeroes() {
   metrics.cpu.usage_percent = 0;
   metrics.cpu.sample_window_ms = 1000;
   metrics.cpu.sampled_at = now;
+  app::PhaseSummary phases;
+  phases.host_network.available = true;
+  phases.host_network.interface_name = "enp10s0";
+  phases.host_network.public_rx_mbps = 12.5;
+  phases.host_network.public_tx_mbps = 95.25;
+  phases.host_network.loopback_mbps = 180.0;
+  phases.host_network.tcp_out_segs_per_sec = 50000;
+  phases.host_network.tcp_retrans_per_sec = 25;
+  phases.host_network.tcp_retrans_percent = 0.05;
+  phases.host_network.sample_window_ms = 1000;
   const auto result = florr::core::parse_json(
-      app::performance_record(metrics, tick.summarize(20ms, now), publish.summarize(50ms, now)));
+      app::performance_record(metrics, tick.summarize(20ms, now), publish.summarize(50ms, now), {}, phases));
   check(result.at("windowMs").as_integer() == 60'000 &&
             result.at("sampleLimit").as_integer() == app::TimingWindow::sample_limit,
         "the response declares its retention window and sample cap");
@@ -132,6 +142,11 @@ void serialization_and_zeroes() {
             cpu.at("cores").at(1).at("id").as_integer() == 7 &&
             cpu.at("cores").at(1).at("usagePercent").as_number() == 0,
         "CPU serialization preserves unknown samples, logical ids and idle cores");
+  const auto& hn = result.at("hostNetwork");
+  check(hn.at("available").as_bool() && hn.at("interface").as_string() == "enp10s0" &&
+            std::abs(hn.at("publicTxMbps").as_number() - 95.25) < 1e-6 &&
+            std::abs(hn.at("tcpRetransPercent").as_number() - 0.05) < 1e-6,
+        "hostNetwork serialization preserves NIC throughput and TCP retransmit metrics");
 }
 }  // namespace
 

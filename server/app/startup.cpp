@@ -339,6 +339,17 @@ std::string performance_record(const HealthMetrics& metrics, const TimingSummary
       ",\"avgFrameBytes\":" + number(bw.avg_frame_bytes) +
       ",\"connections\":" + std::to_string(bw.connections) +
       ",\"playingSessions\":" + std::to_string(bw.playing_sessions) + "}";
+  const auto& hn = phases.host_network;
+  const std::string host_network_json =
+      "{\"available\":" + std::string(hn.available ? "true" : "false") +
+      ",\"interface\":" + core::quote_json(hn.interface_name) +
+      ",\"publicRxMbps\":" + number(hn.public_rx_mbps) +
+      ",\"publicTxMbps\":" + number(hn.public_tx_mbps) +
+      ",\"loopbackMbps\":" + number(hn.loopback_mbps) +
+      ",\"tcpOutSegsPerSec\":" + number(hn.tcp_out_segs_per_sec) +
+      ",\"tcpRetransPerSec\":" + number(hn.tcp_retrans_per_sec) +
+      ",\"tcpRetransPercent\":" + number(hn.tcp_retrans_percent) +
+      ",\"sampleWindowMs\":" + number(hn.sample_window_ms) + "}";
   return "{\"windowMs\":" +
          std::to_string(
              std::chrono::duration_cast<std::chrono::milliseconds>(TimingWindow::window).count()) +
@@ -347,6 +358,7 @@ std::string performance_record(const HealthMetrics& metrics, const TimingSummary
          ",\"worldWorkerThreads\":" + std::to_string(metrics.world_worker_threads) +
          ",\"cpu\":" + cpu_record(metrics.cpu) +
          ",\"bandwidth\":" + bandwidth_json +
+         ",\"hostNetwork\":" + host_network_json +
          ",\"tick\":" + timing_record(tick) +
          ",\"publish\":" + timing_record(publish) + ",\"cycle\":" + timing_record(loop.cycle) +
          ",\"tickInterval\":" + timing_record(loop.tick_interval) +

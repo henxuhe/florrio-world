@@ -111,6 +111,7 @@ export async function startWorldHost({
       assetVersions,
       dynamicVersions,
       clientVersion,
+      gzipCache: new Map(),
     };
   };
   const activeAssetsLoader =
@@ -545,6 +546,7 @@ export async function startWorldHost({
         const etag = `"${resource.sha256}"`;
         headers['Cache-Control'] = 'public, max-age=0, must-revalidate';
         headers.ETag = etag;
+        headers.Vary = 'Accept-Encoding';
         const validators = (request.headers['if-none-match'] ?? '')
           .split(',')
           .map((value) => value.trim().replace(/^W\//, ''));
@@ -554,7 +556,8 @@ export async function startWorldHost({
         }
       }
       let body = await resourceBody(route, resource, currentAssets.adapted);
-      if (resource.contentType.startsWith('text/html')) {
+      const isHtml = resource.contentType.startsWith('text/html');
+      if (isHtml) {
         headers['Cache-Control'] = 'no-store, no-cache, must-revalidate';
         headers.Pragma = 'no-cache';
         body = renderPage(body, {
@@ -567,11 +570,34 @@ export async function startWorldHost({
           clientVersion: staticOnly ? undefined : currentAssets.clientVersion,
         });
       }
+      const compressible =
+        !isHtml &&
+        body.length >= 4096 &&
+        (route === '/client.wasm' ||
+          route.endsWith('.ttf') ||
+          resource.contentType.startsWith('text/') ||
+          resource.contentType.startsWith('application/javascript') ||
+          resource.contentType.startsWith('application/json') ||
+          resource.contentType.startsWith('image/svg+xml'));
+      if (compressible) {
+        headers.Vary = 'Accept-Encoding';
+      }
+      let payload = body;
+      if (compressible && acceptsGzip(request)) {
+        const cache = currentAssets.gzipCache ?? (currentAssets.gzipCache = new Map());
+        let compressed = cache.get(route);
+        if (!compressed) {
+          compressed = gzipSync(body, { level: 6 });
+          cache.set(route, compressed);
+        }
+        payload = compressed;
+        headers['Content-Encoding'] = 'gzip';
+      }
       response.writeHead(200, {
         ...headers,
-        'Content-Length': body.length,
+        'Content-Length': payload.length,
       });
-      response.end(request.method === 'HEAD' ? undefined : body);
+      response.end(request.method === 'HEAD' ? undefined : payload);
     } catch {
       response.writeHead(500).end('Missing preview resource');
     }

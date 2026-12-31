@@ -1296,6 +1296,11 @@ std::vector<Bytes> world_delta_records(LogicalSession& state, PhaseDurations& ph
     return std::binary_search(newly_visible.begin(), newly_visible.end(), id);
   };
   namespace ef = wire::protocol::entity_field;
+  const double vision = 1.0 + world->player_stats(state.life).vision_delta;
+  const double zoom =
+      std::clamp(player ? player->camera_zoom : 1.0, 1.0, std::max(1.0, 1.2 * vision));
+  const core::Vec2 visible_half{1040.0 * vision / zoom, 590.0 * vision / zoom};
+  const bool crowded_aoi = entities.size() > 120;
   wire::SparseEntity delta(1);
   for (std::size_t i = 0; i < entities.size(); ++i) {
     const auto& entity = *entities[i].entity;
@@ -1469,9 +1474,9 @@ std::vector<Bytes> world_delta_records(LogicalSession& state, PhaseDurations& ph
       delta.f32(ef::radius, r);
     }
 
-    // Sparse per-axis position & angle diff with drift-free sub-pixel deadzone
-    // for non-self entities (preserving unsent coordinates in *last so slow drift
-    // always emits once cumulative motion crosses the threshold).
+    // Sparse per-axis position & angle diff with drift-free deadzones and
+    // crowded-AOI decorative other-petal staggering (preserving unsent values in
+    // *last so slow drift or staggered petals emit exact coordinates next tick).
     const bool teleported = last->teleport_revision != entity.teleport_revision;
     const bool attach_changed = last->projectile_attached != entity.projectile_attached;
     const auto prev_pos = last->projectile_attached ? last->projectile_offset : last->position;
@@ -1482,19 +1487,42 @@ std::vector<Bytes> world_delta_records(LogicalSession& state, PhaseDurations& ph
     const float next_y = static_cast<float>(next_pos.y);
     const auto prev_angle = wire_angle(*last);
     const auto next_angle = wire_angle(entity);
+    const bool is_own =
+        entity.id == state.body || (entity.owner.valid() && state.owns_account(entity.owner));
     const bool exact_transform = teleported || attach_changed || entity.id == state.body;
+    const bool is_other_decor_petal = entity.kind == world::EntityKind::petal && !is_own &&
+                                      entity.owner.valid() &&
+                                      !always_visible_other_petal(entity.petal);
+    const bool is_squad_flower =
+        entity.kind == world::EntityKind::player &&
+        std::ranges::find(state.squad_accounts, entity.owner) != state.squad_accounts.end();
+    const bool offscreen_margin =
+        !exact_transform && !is_own && !is_squad_flower && !entity.projectile_attached &&
+        (std::abs(entity.position.x - interest_center.x) > visible_half.x + entity.radius ||
+         std::abs(entity.position.y - interest_center.y) > visible_half.y + entity.radius);
+    const bool stagger_skip = crowded_aoi && is_other_decor_petal && !teleported &&
+                              !attach_changed && (((state.world_tick + entity.id.slot) & 1u) != 0);
+    const float pos_deadzone = offscreen_margin       ? 16.0f
+                               : is_other_decor_petal ? 1.5f
+                                                      : 0.25f;
+    const std::uint16_t angle_deadzone = offscreen_margin       ? 2048u
+                                         : is_other_decor_petal ? 512u
+                                                                : 64u;
     const bool send_x =
-        teleported || attach_changed ||
-        (exact_transform ? (next_x != prev_x) : (std::abs(next_x - prev_x) >= 0.25f));
+        !stagger_skip &&
+        (teleported || attach_changed ||
+         (exact_transform ? (next_x != prev_x) : (std::abs(next_x - prev_x) >= pos_deadzone)));
     const bool send_y =
-        teleported || attach_changed ||
-        (exact_transform ? (next_y != prev_y) : (std::abs(next_y - prev_y) >= 0.25f));
+        !stagger_skip &&
+        (teleported || attach_changed ||
+         (exact_transform ? (next_y != prev_y) : (std::abs(next_y - prev_y) >= pos_deadzone)));
     const auto ang_diff = static_cast<std::uint16_t>(next_angle - prev_angle);
     const auto ang_dist =
         std::min<std::uint16_t>(ang_diff, static_cast<std::uint16_t>(0u - ang_diff));
     const bool send_angle =
-        teleported ||
-        (exact_transform ? (next_angle != prev_angle) : (ang_dist >= 64u));
+        !stagger_skip &&
+        (teleported ||
+         (exact_transform ? (next_angle != prev_angle) : (ang_dist >= angle_deadzone)));
     if (send_x) {
       if (!std::isfinite(next_x)) throw std::runtime_error("Invalid basic entity projection");
       delta.f32(ef::position_x, next_x);

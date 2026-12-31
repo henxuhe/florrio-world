@@ -3,6 +3,7 @@
 #include <charconv>
 #include <map>
 #include <sstream>
+#include <string_view>
 #include <thread>
 #include <utility>
 
@@ -19,11 +20,25 @@
 #elif defined(__linux__)
 #include <fstream>
 #include <set>
-#include <string_view>
 #endif
 
 namespace florr::app {
 namespace {
+std::string trimmed(std::string_view value) {
+  const auto begin = value.find_first_not_of(" \t\r\n");
+  if (begin == std::string_view::npos) {
+    return {};
+  }
+  return std::string(value.substr(begin, value.find_last_not_of(" \t\r\n") - begin + 1));
+}
+
+bool is_virtual_interface(std::string_view name) {
+  return name.starts_with("veth") || name.starts_with("docker") || name.starts_with("br-") ||
+         name.starts_with("virbr") || name.starts_with("cni") || name.starts_with("flannel") ||
+         name.starts_with("cali") || name.starts_with("kube") || name.starts_with("podman") ||
+         name.starts_with("dummy");
+}
+
 #if defined(__APPLE__)
 std::string sysctl_string(const char* name) {
   std::size_t size{};
@@ -50,14 +65,6 @@ unsigned sysctl_count(const char* name) {
   return value;
 }
 #elif defined(__linux__)
-std::string trimmed(std::string_view value) {
-  const auto begin = value.find_first_not_of(" \t\r\n");
-  if (begin == std::string_view::npos) {
-    return {};
-  }
-  return std::string(value.substr(begin, value.find_last_not_of(" \t\r\n") - begin + 1));
-}
-
 void linux_cpu_info(RuntimeInfo& info) {
   std::ifstream input("/proc/cpuinfo");
   std::set<std::pair<std::string, std::string>> cores;
@@ -257,6 +264,169 @@ void CpuUsageSampler::update(CpuSnapshot snapshot) {
   }
   if (complete && total > 0) {
     next.usage_percent = 100.0 * busy / total;
+  }
+  previous_ = std::move(snapshot);
+  usage_ = std::move(next);
+}
+
+std::vector<NetworkInterfaceCounters> parse_linux_net_dev(std::istream& input) {
+  std::vector<NetworkInterfaceCounters> interfaces;
+  std::string line;
+  while (std::getline(input, line)) {
+    const auto colon = line.find(':');
+    if (colon == std::string::npos) {
+      continue;
+    }
+    const auto name = trimmed(std::string_view(line).substr(0, colon));
+    if (name.empty()) {
+      continue;
+    }
+    std::istringstream row(line.substr(colon + 1));
+    std::array<std::uint64_t, 9> cols{};
+    std::size_t count{};
+    while (count < cols.size() && row >> cols[count]) {
+      ++count;
+    }
+    if (count == cols.size()) {
+      interfaces.push_back({name, cols[0], cols[8]});
+    }
+  }
+  return interfaces;
+}
+
+TcpSnmpCounters parse_linux_tcp_snmp(std::istream& input) {
+  std::string header;
+  while (std::getline(input, header)) {
+    if (!header.starts_with("Tcp:")) {
+      continue;
+    }
+    std::string values;
+    if (!std::getline(input, values) || !values.starts_with("Tcp:")) {
+      return {};
+    }
+    std::istringstream header_stream(header.substr(4));
+    std::istringstream values_stream(values.substr(4));
+    std::string key;
+    std::string raw_val;
+    bool has_out{};
+    bool has_retrans{};
+    TcpSnmpCounters result;
+    while (header_stream >> key && values_stream >> raw_val) {
+      if (key == "OutSegs" || key == "RetransSegs") {
+        std::uint64_t parsed{};
+        const auto [end, ec] =
+            std::from_chars(raw_val.data(), raw_val.data() + raw_val.size(), parsed);
+        if (ec != std::errc{} || end != raw_val.data() + raw_val.size()) {
+          return {};
+        }
+        if (key == "OutSegs") {
+          result.out_segs = parsed;
+          has_out = true;
+        } else {
+          result.retrans_segs = parsed;
+          has_retrans = true;
+        }
+      }
+    }
+    result.valid = has_out && has_retrans;
+    return result;
+  }
+  return {};
+}
+
+namespace {
+HostNetworkSnapshot read_host_network_snapshot() {
+  HostNetworkSnapshot snapshot;
+#if defined(__linux__)
+  if (std::ifstream net_dev("/proc/net/dev"); net_dev) {
+    snapshot.interfaces = parse_linux_net_dev(net_dev);
+  }
+  if (std::ifstream snmp("/proc/net/snmp"); snmp) {
+    snapshot.tcp = parse_linux_tcp_snmp(snmp);
+  }
+#endif
+  snapshot.sampled_at = std::chrono::steady_clock::now();
+  return snapshot;
+}
+}  // namespace
+
+void HostNetworkSampler::sample() {
+  update(read_host_network_snapshot());
+}
+
+void HostNetworkSampler::update(HostNetworkSnapshot snapshot) {
+  HostNetworkUsage next;
+  next.sampled_at = snapshot.sampled_at;
+  const bool comparable = previous_ && !previous_->interfaces.empty() &&
+                          !snapshot.interfaces.empty() &&
+                          snapshot.sampled_at > previous_->sampled_at;
+  if (comparable) {
+    const double dt_sec =
+        std::chrono::duration<double>(snapshot.sampled_at - previous_->sampled_at).count();
+    next.sample_window_ms = dt_sec * 1000.0;
+    std::map<std::string_view, const NetworkInterfaceCounters*> prev_by_name;
+    for (const auto& iface : previous_->interfaces) {
+      prev_by_name.emplace(iface.name, &iface);
+    }
+    bool has_primary_non_virtual{};
+    for (const auto& iface : snapshot.interfaces) {
+      if (iface.name != "lo" && !is_virtual_interface(iface.name) &&
+          prev_by_name.contains(iface.name)) {
+        has_primary_non_virtual = true;
+        break;
+      }
+    }
+    std::uint64_t public_rx_bytes{};
+    std::uint64_t public_tx_bytes{};
+    std::uint64_t lo_tx_bytes{};
+    std::uint64_t best_bytes{};
+    std::string best_iface;
+    bool matched_any{};
+    for (const auto& iface : snapshot.interfaces) {
+      const auto it = prev_by_name.find(iface.name);
+      if (it == prev_by_name.end()) continue;
+      matched_any = true;
+      const auto rx_delta =
+          iface.rx_bytes >= it->second->rx_bytes ? (iface.rx_bytes - it->second->rx_bytes) : 0;
+      const auto tx_delta =
+          iface.tx_bytes >= it->second->tx_bytes ? (iface.tx_bytes - it->second->tx_bytes) : 0;
+      if (iface.name == "lo") {
+        lo_tx_bytes += tx_delta;
+        continue;
+      }
+      if (has_primary_non_virtual && is_virtual_interface(iface.name)) {
+        continue;
+      }
+      public_rx_bytes += rx_delta;
+      public_tx_bytes += tx_delta;
+      const auto combined = rx_delta + tx_delta;
+      if (best_iface.empty() || combined > best_bytes) {
+        best_bytes = combined;
+        best_iface = iface.name;
+      }
+    }
+    if (matched_any && dt_sec > 0.0) {
+      const auto to_mbps = [dt_sec](std::uint64_t bytes) {
+        return static_cast<double>(bytes) * 8.0 / (dt_sec * 1e6);
+      };
+      next.available = true;
+      next.interface_name = std::move(best_iface);
+      next.public_rx_mbps = to_mbps(public_rx_bytes);
+      next.public_tx_mbps = to_mbps(public_tx_bytes);
+      next.loopback_mbps = to_mbps(lo_tx_bytes);
+      if (previous_->tcp.valid && snapshot.tcp.valid &&
+          snapshot.tcp.out_segs >= previous_->tcp.out_segs &&
+          snapshot.tcp.retrans_segs >= previous_->tcp.retrans_segs) {
+        const auto out_delta = snapshot.tcp.out_segs - previous_->tcp.out_segs;
+        const auto retrans_delta = snapshot.tcp.retrans_segs - previous_->tcp.retrans_segs;
+        next.tcp_out_segs_per_sec = static_cast<double>(out_delta) / dt_sec;
+        next.tcp_retrans_per_sec = static_cast<double>(retrans_delta) / dt_sec;
+        next.tcp_retrans_percent =
+            out_delta > 0
+                ? 100.0 * static_cast<double>(retrans_delta) / static_cast<double>(out_delta)
+                : 0.0;
+      }
+    }
   }
   previous_ = std::move(snapshot);
   usage_ = std::move(next);

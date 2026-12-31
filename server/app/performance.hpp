@@ -1,5 +1,7 @@
 #pragma once
 
+#include "app/runtime_info.hpp"
+
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -163,6 +165,7 @@ struct PhaseSummary {
   std::vector<MapDiagnostic> map_diagnostics;
   std::vector<OverBudgetSpike> recent_spikes;
   BandwidthSummary bandwidth;
+  HostNetworkUsage host_network;
 };
 
 struct PipelineCycle {

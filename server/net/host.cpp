@@ -90,6 +90,7 @@ struct Connection : std::enable_shared_from_this<Connection> {
   florr::app::Session app;
   Host& host;
   std::deque<florr::app::Bytes> outgoing;
+  std::vector<florr::app::Result> pending_paced;
   std::size_t queued_bytes{};
   std::size_t deferred_frames{}, deferred_bytes{};
   bool stopped{}, closing{}, latency{}, upgraded{};
@@ -101,7 +102,10 @@ struct Connection : std::enable_shared_from_this<Connection> {
   void dispatch_request(std::chrono::steady_clock::time_point retry_until);
   void read();
   void receive_frame(florr::app::Bytes bytes, bool paused);
+  void enqueue_paced(florr::app::Result result);
+  void flush_paced();
   void deliver(florr::app::Result result);
+  void deliver_now(florr::app::Result result);
   void write();
   void close();
   void stop();
@@ -117,6 +121,9 @@ struct Host {
   asio::steady_timer world_timer;
   asio::steady_timer cpu_timer;
   asio::steady_timer lifecycle_timer;
+  asio::steady_timer pace_timer;
+  std::array<std::vector<std::weak_ptr<Connection>>, 4> paced_slices;
+  std::size_t paced_next_slice{4};
   std::chrono::steady_clock::time_point started_at{std::chrono::steady_clock::now()};
   florr::app::ScheduledLifecycle::Mode lifecycle_mode{florr::app::ScheduledLifecycle::Mode::none};
   std::chrono::steady_clock::time_point lifecycle_deadline{};
@@ -127,6 +134,7 @@ struct Host {
   std::chrono::steady_clock::time_point next_operation_cleanup{
       std::chrono::steady_clock::now() + std::chrono::seconds(10)};
   florr::app::CpuUsageSampler cpu_usage;
+  florr::app::HostNetworkSampler host_network;
   florr::app::TimingWindow tick_timings, publish_timings;
   florr::app::LoopTimings loop_timings;
   florr::app::TimingWindow database_timings, aoi_timings, encoding_timings;
@@ -182,7 +190,7 @@ struct Host {
         router(world, startup.content, world_threads, florr::core::random_seed),
         sessions(guests, &world, "pickup/1:" + startup.rules.identity().sha256, &router,
                  florr::auth::PasskeyConfig::for_origin(origin)),
-        world_timer(io), cpu_timer(io), lifecycle_timer(io), startup(startup),
+        world_timer(io), cpu_timer(io), lifecycle_timer(io), pace_timer(io), startup(startup),
         intervals(startup.intervals), origin(std::move(origin)) {
     pipeline_enabled = pipeline;
     sessions.set_passive_profile_interval(std::chrono::milliseconds(1000));
@@ -238,6 +246,7 @@ struct Host {
     configure_dev_access();
     configure_server_lifecycle();
     cpu_usage.sample();
+    host_network.sample();
     schedule_cpu();
     schedule_world(asio::steady_timer::clock_type::now() +
                    std::chrono::nanoseconds(intervals.simulation_step));
@@ -306,6 +315,9 @@ struct Host {
     finishing = true;
     world_timer.cancel();
     lifecycle_timer.cancel();
+    pace_timer.cancel();
+    for (auto& slice : paced_slices) slice.clear();
+    paced_next_slice = paced_slices.size();
     std::exception_ptr simulation_error;
     try { router.wait_step(true); } catch (...) { simulation_error = std::current_exception(); }
     if (!startup.rift && !restart_snapshot_path.empty()) {
@@ -338,12 +350,44 @@ struct Host {
         return;
       }
       cpu_usage.sample();
+      host_network.sample();
       const auto now = std::chrono::steady_clock::now();
       if (now >= next_operation_cleanup) {
         at_boundary([this] { sessions.prune_operations(); });
         next_operation_cleanup = now + std::chrono::seconds(10);
       }
       schedule_cpu();
+    });
+  }
+  void deliver_paced_slice(std::size_t slice) {
+    auto items = std::exchange(paced_slices[slice], {});
+    for (auto& weak : items) {
+      if (auto connection = weak.lock()) {
+        connection->flush_paced();
+      }
+    }
+  }
+  void flush_paced_deliveries() {
+    pace_timer.cancel();
+    for (std::size_t s = 0; s < paced_slices.size(); ++s) {
+      if (!paced_slices[s].empty()) {
+        deliver_paced_slice(s);
+      }
+    }
+    paced_next_slice = paced_slices.size();
+  }
+  void schedule_paced_delivery(std::chrono::nanoseconds interval) {
+    while (paced_next_slice < paced_slices.size() && paced_slices[paced_next_slice].empty()) {
+      ++paced_next_slice;
+    }
+    if (paced_next_slice >= paced_slices.size() || finishing) return;
+    pace_timer.expires_after(interval);
+    pace_timer.async_wait([this, interval](beast::error_code error) {
+      if (error || finishing) return;
+      if (paced_next_slice < paced_slices.size()) {
+        deliver_paced_slice(paced_next_slice++);
+      }
+      schedule_paced_delivery(interval);
     });
   }
   void schedule_world(asio::steady_timer::time_point deadline) {
@@ -374,6 +418,7 @@ struct Host {
     });
   }
   void publish_world_tick(const florr::app::PublishOptions& options = {}) {
+    flush_paced_deliveries();
     const auto publish_start = std::chrono::steady_clock::now();
     std::vector<std::shared_ptr<Connection>> publishers;
     std::vector<florr::app::Publication> batch;
@@ -388,13 +433,28 @@ struct Host {
     }
     sessions.publish(batch, options);
     const auto delivery_start = std::chrono::steady_clock::now();
+    // Spread socket writes across 4 stable per-client slices within the publish
+    // interval so 800+ simultaneous snapshots do not create 110ms TCP microbursts.
+    const bool pace =
+        publishers.size() >= 16 && !manual_clock && intervals.publish >= 20'000'000;
+    const std::size_t slices = pace ? paced_slices.size() : 1;
+    bool has_paced = false;
     for (std::size_t i = 0; i < batch.size(); ++i) {
       const auto& connection = publishers[i];
       try {
         if (batch[i].error) {
           std::rethrow_exception(batch[i].error);
         }
-        connection->deliver(std::move(batch[i].result));
+        const std::size_t slice =
+            pace ? ((connection->app.group() ? connection->app.group() : connection->id) % slices)
+                 : 0;
+        if (slice == 0 || batch[i].result.close || !batch[i].result.reason.empty()) {
+          connection->deliver(std::move(batch[i].result));
+        } else if (!batch[i].result.frames.empty()) {
+          connection->enqueue_paced(std::move(batch[i].result));
+          paced_slices[slice].push_back(connection);
+          has_paced = true;
+        }
       } catch (const std::exception& error) {
         ++projection_failures;
         auto rejection = connection->app.reject(
@@ -403,6 +463,12 @@ struct Host {
         sessions.invalidate_session(connection->app);
         connection->deliver(std::move(rejection));
       }
+    }
+    if (has_paced) {
+      paced_next_slice = 1;
+      const auto slice_interval = std::chrono::nanoseconds(
+          std::max<std::int64_t>(5'000'000, intervals.publish / static_cast<std::int64_t>(slices)));
+      schedule_paced_delivery(slice_interval);
     }
     const auto publish_end = std::chrono::steady_clock::now();
     publish_timings.record(publish_end - publish_start, publish_end);
@@ -1215,6 +1281,7 @@ void Connection::dispatch_request(std::chrono::steady_clock::time_point retry_un
             }
             phases.bandwidth =
                 host.bandwidth_window.summarize(host.connections.size(), playing_sessions, now);
+            phases.host_network = host.host_network.usage();
             phases.recent_spikes.assign(host.recent_spikes.rbegin(), host.recent_spikes.rend());
             return florr::app::performance_record(
                 {host.router.simulation_threads(), host.router.worker_threads(),
@@ -1372,7 +1439,42 @@ void Connection::receive_frame(florr::app::Bytes bytes, bool paused) {
   }
   host.pending_frames.push_back({shared_from_this(), std::move(bytes), paused});
 }
+void Connection::enqueue_paced(florr::app::Result result) {
+  if (stopped || closing) {
+    return;
+  }
+  if (result.close || !result.reason.empty()) {
+    deliver(std::move(result));
+    return;
+  }
+  if (result.frames.empty()) {
+    return;
+  }
+  pending_paced.push_back(std::move(result));
+}
+void Connection::flush_paced() {
+  if (pending_paced.empty()) {
+    return;
+  }
+  auto queued = std::exchange(pending_paced, {});
+  for (auto& item : queued) {
+    if (stopped || closing) {
+      break;
+    }
+    deliver_now(std::move(item));
+  }
+}
 void Connection::deliver(florr::app::Result result) {
+  if (stopped || closing) {
+    return;
+  }
+  if (result.frames.empty() && !result.close && result.reason.empty()) {
+    return;
+  }
+  flush_paced();
+  deliver_now(std::move(result));
+}
+void Connection::deliver_now(florr::app::Result result) {
   if (stopped || closing) {
     return;
   }
@@ -1470,6 +1572,7 @@ void Connection::stop() {
     return;
   }
   stopped = true;
+  pending_paced.clear();
   timer.cancel();
   write_deadline.cancel();
   host.at_boundary([self = shared_from_this()] { self->app.disconnect(); });
