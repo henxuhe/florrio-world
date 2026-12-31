@@ -210,6 +210,7 @@ void WorldInstance::update_drops(double dt, const TickTasks& tasks) {
   }
   if (!merge || std::ranges::all_of(due, [](const auto& block) { return block.empty(); })) return;
   if (large_floor) next_drop_merge_sweep_ = elapsed_ + 0.25;
+  constexpr std::size_t max_drop_merges_per_tick = 512;
   std::vector<core::EntityId> merged;
   std::vector<std::uint8_t> retired(drops_.size());
   Indices candidates;
@@ -219,6 +220,7 @@ void WorldInstance::update_drops(double dt, const TickTasks& tasks) {
   };
   const double idle_retry = crowded ? limits::drop_idle_retry_seconds * 2.0
                                     : limits::drop_idle_retry_seconds;
+  bool merge_budget_exhausted = false;
   const auto merge_into = [&](std::size_t index) {
     if (retired[index]) return;
     auto* target = &drops_[index];
@@ -268,11 +270,21 @@ void WorldInstance::update_drops(double dt, const TickTasks& tasks) {
              source.entity, {}, target->position);
       retired[i] = 1;
       merged.push_back(source.entity);
+      if (merged.size() >= max_drop_merges_per_tick) {
+        target->next_merge_time = elapsed_ + std::max(dt, 0.001);
+        merge_budget_exhausted = true;
+        break;
+      }
     }
   };
   for (auto block = due.rbegin(); block != due.rend(); ++block) {
-    for (auto i = block->rbegin(); i != block->rend(); ++i) merge_into(*i);
+    for (auto i = block->rbegin(); i != block->rend(); ++i) {
+      if (merge_budget_exhausted) break;
+      merge_into(*i);
+    }
+    if (merge_budget_exhausted) break;
   }
+  if (merge_budget_exhausted && large_floor) next_drop_merge_sweep_ = elapsed_ + std::max(dt, 0.001);
   std::sort(merged.begin(), merged.end());
   erase_drops(merged);
 }
