@@ -811,6 +811,198 @@ void pyramid_native_projection(florr::store::Guests& guests,
   check(!instance.pyramid_has_map(account), "The maze reset retained a departed player's Map");
 }
 
+void restart_recovery_map_position_and_squad(florr::store::Guests& guests,
+                                             const std::shared_ptr<world::WorldCatalog>& catalog) {
+  const auto make_map = [](std::string name) {
+    return world::GardenMap::load_from_text(
+        R"({"schema":"world.compiled-map/1","mapId":")" + name + R"(",
+        "source":{"sha256":"restart-recovery"},"grid":{"width":8,"height":8,"tileWidth":512},
+        "bounds":{"minX":0,"minY":0,"maxX":4096,"maxY":4096},
+        "playableRegion":{"minX":0,"minY":0,"maxX":4096,"maxY":4096},
+        "spawn":[256,256],"collision":[],"spawnAreas":[],"checkpoints":[],"warps":[],"respawnAreas":[]})");
+  };
+  const auto snapshot_path =
+      std::filesystem::temp_directory_path() / "world_restart_recovery_test.json";
+  std::error_code ec;
+  std::filesystem::remove(snapshot_path, ec);
+
+  const auto alice_token = guests.identify("").token;
+  const auto bob_token = guests.identify("").token;
+  const auto carol_token = guests.identify("").token;
+  const auto dave_token = guests.identify("").token;
+  check(guests.set_name(alice_token, "RecAlice").committed, "Cannot name RecAlice");
+  check(guests.set_name(bob_token, "RecBob").committed, "Cannot name RecBob");
+  check(guests.set_name(carol_token, "RecCarol").committed, "Cannot name RecCarol");
+  check(guests.set_name(dave_token, "RecDave").committed, "Cannot name RecDave");
+
+  const core::Vec2 alice_pos{2800.0, 2400.0};
+  const core::Vec2 bob_pos{2860.0, 2440.0};
+  const core::Vec2 carol_pos{2920.0, 2480.0};
+  const core::Vec2 dave_pos{1800.0, 1900.0};
+
+  // Phase 1: Players are farming deep inside Sewers in a 3-person squad [Alice, Bob, Carol]
+  //          plus solo player Dave, then the server saves a graceful restart snapshot.
+  {
+    world::WorldInstance garden(core::WorldInstanceId(500), make_map("garden"), 1, catalog);
+    app::WorldRouter router(garden, catalog, 1);
+    router.register_map(std::make_shared<world::GardenMap>(make_map("garden")));
+    router.register_map(std::make_shared<world::GardenMap>(make_map("desert")));
+    router.register_map(std::make_shared<world::GardenMap>(make_map("sewers")));
+    app::Sessions sessions(guests, &garden, "restart-before", &router);
+
+    Client alice(sessions), bob(sessions), carol(sessions), dave(sessions);
+    alice.hello(alice_token);
+    bob.hello(bob_token);
+    carol.hello(carol_token);
+    dave.hello(dave_token);
+    alice.send(request(1, client_command::ready, {1}));
+    bob.send(request(1, client_command::ready, {1}));
+    carol.send(request(1, client_command::ready, {1}));
+    dave.send(request(1, client_command::ready, {1}));
+    router.step(0.05);
+    alice.tick();
+    bob.tick();
+    carol.tick();
+    dave.tick();
+
+    // Move all four to exact non-spawn positions inside Sewers (a non-home sub-map!).
+    check(sessions.teleport_admin_player(alice_token, "sewers", alice_pos).ok,
+          "Cannot move Alice to Sewers");
+    check(sessions.teleport_admin_player(bob_token, "sewers", bob_pos).ok,
+          "Cannot move Bob to Sewers");
+    check(sessions.teleport_admin_player(carol_token, "sewers", carol_pos).ok,
+          "Cannot move Carol to Sewers");
+    check(sessions.teleport_admin_player(dave_token, "sewers", dave_pos).ok,
+          "Cannot move Dave to Sewers");
+    router.step(0.05);
+    alice.tick();
+    bob.tick();
+    carol.tick();
+    dave.tick();
+
+    // Form a 3-player squad: Alice invites Bob & Carol.
+    alice.send(request(2, client_command::squad_invite, wire::Writer{}.cstring("RecBob").bytes));
+    bob.send(request(2, client_command::squad_accept));
+    alice.send(request(3, client_command::squad_invite, wire::Writer{}.cstring("RecCarol").bytes));
+    carol.send(request(2, client_command::squad_accept));
+    router.step(0.05);
+    alice.tick();
+    bob.tick();
+    carol.tick();
+    check(sessions.squad_members_for(alice_token) ==
+              std::vector<std::string>({alice_token, bob_token, carol_token}),
+          "Pre-restart 3-player squad was not established");
+
+    sessions.save_restart_snapshot(snapshot_path);
+    check(std::filesystem::exists(snapshot_path), "Restart snapshot file was not written");
+  }
+
+  // Phase 2: Fresh server process starts, loads the snapshot, and players reconnect out of order
+  //          (Bob -> Carol -> Alice) while Dave manually picks Garden before Ready.
+  {
+    world::WorldInstance garden(core::WorldInstanceId(600), make_map("garden"), 2, catalog);
+    app::WorldRouter router(garden, catalog, 1);
+    router.register_map(std::make_shared<world::GardenMap>(make_map("garden")));
+    router.register_map(std::make_shared<world::GardenMap>(make_map("desert")));
+    router.register_map(std::make_shared<world::GardenMap>(make_map("sewers")));
+    app::Sessions sessions(guests, &garden, "restart-after", &router);
+
+    check(sessions.load_restart_snapshot(snapshot_path) == 4,
+          "Expected all 4 live players in restart snapshot");
+    check(!std::filesystem::exists(snapshot_path),
+          "Restart snapshot file must be unlinked once loaded");
+    check(sessions.pending_restart_squad_count() == 1,
+          "Expected 1 saved squad in restart snapshot");
+
+    // Bob reconnects FIRST (was member index 1, not leader).
+    Client bob(sessions);
+    bob.hello(bob_token);
+    check(bob.session.active_world() && bob.session.active_world()->map().map_id() == "sewers",
+          "Bob must route directly back to Sewers on reconnect");
+    bob.send(request(1, client_command::ready, {1}));
+    router.step(0.05);
+    bob.tick();
+    auto* sewers = router.find_world("sewers");
+    check(sewers != nullptr, "Sewers instance must exist after restore");
+    const auto bob_acc = bob.session.account();
+    const auto* bob_rec = sewers->players().find_account(bob_acc);
+    check(bob_rec != nullptr && bob_rec->phase == florr::sim::PlayerPhase::alive,
+          "Bob must spawn alive in Sewers");
+    const auto* bob_body = std::as_const(*sewers).bodies().find(bob_rec->body);
+    check(bob_body && (bob_body->position - bob_pos).length() <= 256.0,
+          "Bob must respawn near his exact pre-restart Sewers coordinates");
+    const auto* bob_prof = sewers->profile(bob_rec->body);
+    check(bob_prof && bob_prof->status.invulnerable_until >= sewers->elapsed() + 5.5,
+          "Restart recovery spawn must grant >= 6s spawn immunity");
+
+    // Carol reconnects SECOND -> restored squad forms immediately with [Bob, Carol]!
+    Client carol(sessions);
+    carol.hello(carol_token);
+    carol.send(request(1, client_command::ready, {1}));
+    router.step(0.05);
+    bob.tick();
+    carol.tick();
+    const auto carol_acc = carol.session.account();
+    const auto* carol_rec = sewers->players().find_account(carol_acc);
+    const auto* carol_body =
+        carol_rec ? std::as_const(*sewers).bodies().find(carol_rec->body) : nullptr;
+    check(carol_body && (carol_body->position - carol_pos).length() <= 256.0,
+          "Carol must respawn near her exact pre-restart Sewers coordinates");
+    check(sessions.squad_members_for(bob_token) == std::vector<std::string>({bob_token, carol_token}),
+          "Returning teammates must automatically reform their pre-restart squad");
+
+    // Alice (original leader!) reconnects THIRD -> joins and reclaims leader slot 0!
+    Client alice(sessions);
+    alice.hello(alice_token);
+    alice.send(request(1, client_command::ready, {1}));
+    router.step(0.05);
+    alice.tick();
+    bob.tick();
+    carol.tick();
+    const auto alice_acc = alice.session.account();
+    const auto* alice_rec = sewers->players().find_account(alice_acc);
+    const auto* alice_body =
+        alice_rec ? std::as_const(*sewers).bodies().find(alice_rec->body) : nullptr;
+    check(alice_body && (alice_body->position - alice_pos).length() <= 256.0,
+          "Alice must respawn near her exact pre-restart Sewers coordinates");
+    check(sessions.squad_members_for(alice_token) ==
+              std::vector<std::string>({alice_token, bob_token, carol_token}),
+          "Original leader returning third must join and reclaim leader position 0");
+
+    // Dave manually selects Garden (selector 0) on the start screen before Ready -> cancels recovery!
+    Client dave(sessions);
+    dave.hello(dave_token);
+    check(dave.session.active_world() && dave.session.active_world()->map().map_id() == "sewers",
+          "Dave initially routes to Sewers");
+    dave.send(request(1, client_command::select_map, {0}));
+    check(dave.session.active_world() && dave.session.active_world()->map().map_id() == "garden",
+          "Manual select_map must cancel restart recovery and switch to Garden");
+    dave.send(request(2, client_command::ready, {1}));
+    router.step(0.05);
+    dave.tick();
+    const auto dave_acc = dave.session.account();
+    const auto* dave_rec = garden.players().find_account(dave_acc);
+    const auto* dave_body =
+        dave_rec ? std::as_const(garden).bodies().find(dave_rec->body) : nullptr;
+    check(dave_body && (dave_body->position - garden.spawn_point()).length() <= 256.0,
+          "Dave choosing Garden must spawn at Garden's normal spawn point");
+
+    // Restart spawn point is strictly one-shot: leaving and re-entering spawns at Sewers' normal spawn.
+    bob.send(request(2, client_command::leave_run));
+    router.step(0.05);
+    bob.tick();
+    bob.send(request(3, client_command::ready, {1}));
+    router.step(0.05);
+    bob.tick();
+    const auto* bob_re = sewers->players().find_account(bob_acc);
+    const auto* bob_re_body =
+        bob_re ? std::as_const(*sewers).bodies().find(bob_re->body) : nullptr;
+    check(bob_re_body && (bob_re_body->position - sewers->spawn_point()).length() <= 256.0,
+          "One-shot restart spawn point must be cleared after first spawn");
+  }
+  std::filesystem::remove(snapshot_path, ec);
+}
+
 int main(int argc, char** argv) {
   frozen_publication = argc == 2 && std::string_view(argv[1]) == "--frozen";
   const auto database =
@@ -1088,6 +1280,7 @@ int main(int argc, char** argv) {
       termite_mound_projection(guests, catalog, root);
       scorpion_projectile_projection(guests, catalog, root);
       pyramid_native_projection(guests, catalog);
+      restart_recovery_map_position_and_squad(guests, catalog);
     }
     {
       florr::store::Guests guests(database);

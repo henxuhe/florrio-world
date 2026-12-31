@@ -85,6 +85,8 @@ class WorldRouter {
   [[nodiscard]] world::WorldInstance* admin_world(const std::string& map);
   [[nodiscard]] world::WorldInstance* world_for(core::AccountId account) const;
   [[nodiscard]] world::WorldInstance* exterior_world(world::WorldInstance* instance) const;
+  [[nodiscard]] std::optional<core::Vec2> mound_exterior_position(
+      world::WorldInstance* instance) const;
   [[nodiscard]] std::string persistent_map(core::AccountId account) const;
   [[nodiscard]] std::string selected_map(core::AccountId account) const;
   [[nodiscard]] const auto& worlds() const { return worlds_; }
@@ -92,6 +94,7 @@ class WorldRouter {
   [[nodiscard]] const auto& operations() const { return operations_; }
   void remember(core::AccountId account, world::WorldInstance& world);
   bool restore_map(core::AccountId account, const std::string& map);
+  bool restore_restart_map(core::AccountId account, const std::string& map);
   void reset_document(core::AccountId account, const std::string& saved_map);
   // The authenticated start-page session checks discovery and idle state.
   bool select_start_map(core::AccountId account, const std::string& map);

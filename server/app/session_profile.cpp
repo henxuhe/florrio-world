@@ -3,12 +3,16 @@
 #include "app/world_router.hpp"
 #include "app/world_projection.hpp"
 #include "core/hash.hpp"
+#include "core/json.hpp"
 #include "core/npc_rules.hpp"
 #include "wire/combat_projection.hpp"
 #include "wire/shop.hpp"
 
 #include <algorithm>
 #include <cmath>
+#include <fstream>
+#include <iomanip>
+#include <sstream>
 
 namespace florr::app {
 
@@ -460,14 +464,320 @@ void Sessions::bind_identity(LogicalSession& state, const std::string& identity)
     state.last_confirmed_tick = 0;
   }
   state.world_progress_pending = true;
+  state.restart_recovery_pending = false;
+  state.restart_recovery_squad_key = 0;
   enqueue_progression(state, guests_);
-  const auto spawn = state.world->map().spawn_point();
+  auto spawn = state.world->map().spawn_point();
+  if (!rift_mode()) {
+    const double now_unix = unix_seconds();
+    prune_restart_recovery(now_unix);
+    if (const auto rec_it = pending_restart_players_.find(identity);
+        rec_it != pending_restart_players_.end()) {
+      const auto& rec = rec_it->second;
+      bool routed = true;
+      if (router_) {
+        const std::string target_map =
+            router_->hel_locked(state.account) ? std::string("hel") : rec.map_id;
+        routed = router_->restore_restart_map(state.account, target_map);
+        if (routed) {
+          state.world = router_->world_for(state.account);
+          enqueue_progression(state, guests_);
+        }
+      } else {
+        routed = state.world && state.world->map().map_id() == rec.map_id;
+      }
+      if (routed && state.world && rec.position.finite()) {
+        state.world->set_restart_spawn_point(state.account, rec.position);
+        spawn = rec.position;
+        state.restart_recovery_pending = true;
+        state.restart_recovery_squad_key = rec.squad_key;
+      }
+    }
+  }
   state.entity_x = static_cast<float>(spawn.x);
   state.entity_y = static_cast<float>(spawn.y);
   if (!state.name.empty()) {
     state.world->enqueue_name(state.account, state.name);
   }
   state.world->enqueue_loadout(state.account, world_loadout(state.equipment));
+}
+
+void Sessions::prune_restart_recovery(double now_unix) {
+  std::erase_if(pending_restart_players_, [&](const auto& entry) {
+    return now_unix - entry.second.saved_at_unix > restart_recovery_ttl_seconds ||
+           entry.second.saved_at_unix > now_unix + 60.0;
+  });
+  std::erase_if(pending_restart_squads_, [&](const auto& entry) {
+    const bool expired = now_unix - entry.second.saved_at_unix > restart_recovery_ttl_seconds ||
+                         entry.second.saved_at_unix > now_unix + 60.0 ||
+                         entry.second.members.size() < 2;
+    if (expired) {
+      restored_squad_ids_.erase(entry.first);
+      restored_squad_waiting_.erase(entry.first);
+    }
+    return expired;
+  });
+}
+
+void Sessions::consume_restart_player_recovery(const std::string& identity) {
+  pending_restart_players_.erase(identity);
+}
+
+void Sessions::clear_restart_recovery(const std::string& identity) {
+  pending_restart_players_.erase(identity);
+  cancel_restart_squad_member(identity);
+}
+
+void Sessions::save_restart_snapshot(const std::filesystem::path& path) {
+  if (rift_mode() || path.empty()) return;
+  const double now_unix = unix_seconds();
+  prune_restart_recovery(now_unix);
+
+  std::map<std::string, RestartPlayerRecovery> saved_players = pending_restart_players_;
+  std::vector<RestartSquadRecovery> saved_squads;
+  std::map<std::string, std::uint64_t> member_to_key;
+  std::uint64_t next_key = 1;
+
+  // 1. Capture currently active squads (>= 2 members) first so live squads take precedence.
+  for (const auto& [id, squad] : squads_) {
+    (void)id;
+    if (squad.members.size() < 2 || !squad.scope) continue;
+    const auto scope_id = squad.scope->map().map_id();
+    if (scope_id.empty()) continue;
+    RestartSquadRecovery rec;
+    rec.key = next_key++;
+    rec.scope = scope_id;
+    rec.members = squad.members;
+    rec.saved_at_unix = now_unix;
+    for (const auto& member : rec.members) {
+      member_to_key[member] = rec.key;
+    }
+    saved_squads.push_back(std::move(rec));
+  }
+
+  // 2. Preserve still-unexpired pending squads from a prior quick restart for members
+  //    who have not yet joined another live squad.
+  for (const auto& [old_key, old_squad] : pending_restart_squads_) {
+    (void)old_key;
+    std::vector<std::string> remaining;
+    for (const auto& member : old_squad.members) {
+      if (!member_to_key.contains(member)) remaining.push_back(member);
+    }
+    if (remaining.size() < 2) continue;
+    RestartSquadRecovery rec;
+    rec.key = next_key++;
+    rec.scope = old_squad.scope;
+    rec.members = std::move(remaining);
+    rec.saved_at_unix = old_squad.saved_at_unix;
+    for (const auto& member : rec.members) {
+      member_to_key[member] = rec.key;
+    }
+    saved_squads.push_back(std::move(rec));
+  }
+
+  // Update squad keys on carried-over pending players.
+  for (auto& [identity, rec] : saved_players) {
+    const auto found = member_to_key.find(identity);
+    rec.squad_key = found != member_to_key.end() ? found->second : 0;
+  }
+
+  // 3. Capture all currently playing, alive players' exact map & coordinates.
+  for (const auto& [identity, weak] : by_identity_) {
+    const auto state = weak.lock();
+    if (!state || !state->playing || !state->world || state->rift) continue;
+    auto* world = state->world;
+    std::optional<core::Vec2> live_pos;
+    if (state->is_split()) {
+      const auto try_part = [&](std::size_t idx) -> bool {
+        if (idx >= state->split_parts.size()) return false;
+        const auto* rec = world->players().find_account(state->split_parts[idx].account);
+        if (!rec || rec->phase != sim::PlayerPhase::alive) return false;
+        const auto* body = std::as_const(*world).bodies().find(rec->body);
+        if (!body || !body->alive || !body->position.finite()) return false;
+        live_pos = body->position;
+        return true;
+      };
+      if (!try_part(state->active_split_part)) {
+        for (std::size_t i = 0; i < state->split_parts.size(); ++i) {
+          if (try_part(i)) break;
+        }
+      }
+    } else {
+      const auto* rec = world->players().find_account(state->account);
+      if (rec && rec->phase == sim::PlayerPhase::alive) {
+        if (const auto* body = std::as_const(*world).bodies().find(rec->body);
+            body && body->alive && body->position.finite()) {
+          live_pos = body->position;
+        }
+      }
+    }
+    if (!live_pos) {
+      // Dead player: do not preserve stale pre-death restart point.
+      saved_players.erase(identity);
+      continue;
+    }
+    std::string map_id = world->map().map_id();
+    core::Vec2 save_pos = *live_pos;
+    if (router_) {
+      if (auto* exterior = router_->exterior_world(world); exterior && exterior != world) {
+        map_id = exterior->map().map_id();
+        save_pos = router_->mound_exterior_position(world).value_or(exterior->map().spawn_point());
+      } else if (router_->hel_locked(state->account)) {
+        map_id = "hel";
+      }
+    }
+    if (map_id.empty() || map_id == "br/main" || map_id == "br/hel" || map_id == "br/victory") {
+      continue;
+    }
+    const auto sq_it = member_to_key.find(identity);
+    saved_players[identity] = RestartPlayerRecovery{
+        std::move(map_id), save_pos, sq_it != member_to_key.end() ? sq_it->second : 0, now_unix};
+  }
+
+  std::error_code ec;
+  if (saved_players.empty() && saved_squads.empty()) {
+    std::filesystem::remove(path, ec);
+    return;
+  }
+
+  std::ostringstream out;
+  out << std::fixed << std::setprecision(3);
+  out << "{\"version\":1,\"savedAtUnix\":" << now_unix << ",\"players\":[";
+  bool first = true;
+  for (const auto& [identity, rec] : saved_players) {
+    if (!first) out << ',';
+    first = false;
+    out << "{\"identity\":" << core::quote_json(identity)
+        << ",\"map\":" << core::quote_json(rec.map_id)
+        << ",\"x\":" << rec.position.x
+        << ",\"y\":" << rec.position.y
+        << ",\"squadKey\":" << rec.squad_key
+        << ",\"savedAtUnix\":" << rec.saved_at_unix << '}';
+  }
+  out << "],\"squads\":[";
+  first = true;
+  for (const auto& squad : saved_squads) {
+    if (!first) out << ',';
+    first = false;
+    out << "{\"key\":" << squad.key
+        << ",\"scope\":" << core::quote_json(squad.scope)
+        << ",\"savedAtUnix\":" << squad.saved_at_unix
+        << ",\"members\":[";
+    for (std::size_t i = 0; i < squad.members.size(); ++i) {
+      if (i > 0) out << ',';
+      out << core::quote_json(squad.members[i]);
+    }
+    out << "]}";
+  }
+  out << "]}\n";
+
+  const auto tmp_path = path.string() + ".tmp";
+  if (path.has_parent_path()) {
+    std::filesystem::create_directories(path.parent_path(), ec);
+  }
+  {
+    std::ofstream file(tmp_path, std::ios::binary | std::ios::trunc);
+    if (!file) return;
+    const auto text = out.str();
+    file.write(text.data(), static_cast<std::streamsize>(text.size()));
+    file.flush();
+    if (!file.good()) return;
+  }
+  std::filesystem::rename(tmp_path, path, ec);
+  if (ec) {
+    std::filesystem::remove(path, ec);
+    ec.clear();
+    std::filesystem::rename(tmp_path, path, ec);
+  }
+}
+
+std::size_t Sessions::load_restart_snapshot(const std::filesystem::path& path) {
+  if (rift_mode() || path.empty()) return 0;
+  std::error_code ec;
+  if (!std::filesystem::exists(path, ec)) return 0;
+  core::JsonValue doc;
+  try {
+    doc = core::load_json(path, 8 * 1024 * 1024);
+  } catch (const std::exception&) {
+    std::filesystem::remove(path, ec);
+    return 0;
+  }
+  std::filesystem::remove(path, ec);
+  if (!doc.is_object()) return 0;
+  const auto* ver = doc.find("version");
+  const auto* saved_at = doc.find("savedAtUnix");
+  if (!ver || !ver->is_number() || ver->as_integer() != 1 || !saved_at || !saved_at->is_number()) {
+    return 0;
+  }
+  const double now_unix = unix_seconds();
+  const double file_saved_at = saved_at->as_number();
+  if (!std::isfinite(file_saved_at) || now_unix - file_saved_at > restart_recovery_ttl_seconds) {
+    return 0;
+  }
+
+  pending_restart_players_.clear();
+  pending_restart_squads_.clear();
+  restored_squad_ids_.clear();
+  restored_squad_waiting_.clear();
+
+  if (const auto* squads = doc.find("squads"); squads && squads->is_array()) {
+    for (const auto& item : squads->items()) {
+      if (!item.is_object()) continue;
+      const auto* key_val = item.find("key");
+      const auto* scope_val = item.find("scope");
+      const auto* members_val = item.find("members");
+      if (!key_val || !key_val->is_number() || !scope_val || !scope_val->is_string() ||
+          !members_val || !members_val->is_array()) {
+        continue;
+      }
+      const auto key_int = key_val->as_integer();
+      if (key_int <= 0) continue;
+      const double sq_saved =
+          (item.find("savedAtUnix") && item.find("savedAtUnix")->is_number())
+              ? item.find("savedAtUnix")->as_number()
+              : file_saved_at;
+      if (!std::isfinite(sq_saved) || now_unix - sq_saved > restart_recovery_ttl_seconds) continue;
+      RestartSquadRecovery rec;
+      rec.key = static_cast<std::uint64_t>(key_int);
+      rec.scope = scope_val->as_string();
+      rec.saved_at_unix = sq_saved;
+      for (const auto& m : members_val->items()) {
+        if (m.is_string() && !m.as_string().empty()) rec.members.push_back(m.as_string());
+      }
+      if (!rec.scope.empty() && rec.members.size() >= 2) {
+        pending_restart_squads_[rec.key] = std::move(rec);
+      }
+    }
+  }
+
+  if (const auto* players = doc.find("players"); players && players->is_array()) {
+    for (const auto& item : players->items()) {
+      if (!item.is_object()) continue;
+      const auto* id_val = item.find("identity");
+      const auto* map_val = item.find("map");
+      const auto* x_val = item.find("x");
+      const auto* y_val = item.find("y");
+      if (!id_val || !id_val->is_string() || !map_val || !map_val->is_string() ||
+          !x_val || !x_val->is_number() || !y_val || !y_val->is_number()) {
+        continue;
+      }
+      const core::Vec2 pos{x_val->as_number(), y_val->as_number()};
+      if (id_val->as_string().empty() || map_val->as_string().empty() || !pos.finite()) continue;
+      const double pl_saved =
+          (item.find("savedAtUnix") && item.find("savedAtUnix")->is_number())
+              ? item.find("savedAtUnix")->as_number()
+              : file_saved_at;
+      if (!std::isfinite(pl_saved) || now_unix - pl_saved > restart_recovery_ttl_seconds) continue;
+      std::uint64_t sq_key = 0;
+      if (const auto* sq = item.find("squadKey"); sq && sq->is_number() && sq->as_integer() > 0) {
+        const auto candidate = static_cast<std::uint64_t>(sq->as_integer());
+        if (pending_restart_squads_.contains(candidate)) sq_key = candidate;
+      }
+      pending_restart_players_[id_val->as_string()] =
+          RestartPlayerRecovery{map_val->as_string(), pos, sq_key, pl_saved};
+    }
+  }
+  return pending_restart_players_.size();
 }
 
 void Sessions::refresh_shop_projection(const world::WorldCatalog& catalog) {
@@ -949,6 +1259,11 @@ std::string Session::select_start_map(std::uint32_t selector) {
   if (!selectable_main_map(sessions_.router_, state_->world, map) ||
       !sessions_.router_->select_start_map(state_->account, map)) {
     return "map-unavailable";
+  }
+  if (state_->restart_recovery_pending || state_->restart_recovery_squad_key != 0) {
+    sessions_.clear_restart_recovery(state_->identity);
+    state_->restart_recovery_pending = false;
+    state_->restart_recovery_squad_key = 0;
   }
   state_->world_progress_pending = true;
   sync_world(true);

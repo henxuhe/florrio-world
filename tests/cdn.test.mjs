@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -10,6 +11,7 @@ import { exportCdn } from '../tools/client/export-cdn.mjs';
 import { normalizeCdnPrefix } from '../tools/client/resources.mjs';
 import { startWorldHost } from '../tools/client/serve.mjs';
 import { installVersionWatcher } from '../tools/client/version-watcher.mjs';
+import { accountFixture } from './account-fixture.mjs';
 
 test('CDN prefixes retain subdirectories and reject ambiguous or executable URLs', async () => {
   assert.equal(normalizeCdnPrefix(undefined), undefined);
@@ -288,4 +290,134 @@ test('version watcher strips one-shot ?__v marker and reloads cleanly with loop 
   assert.equal(await third.window.__worldCheckClientVersion('poll'), true);
   assert.equal(third.reloads.length, 0);
   assert.equal(third.replaces.length, 0);
+});
+
+test('scheduled restart (exit code 42) reloads client assets, updates /world/client-version and CDN ?v= hashes, and stays resilient to reload errors', { timeout: 30000 }, async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'world-cdn-restart-'));
+  const database = path.join(directory, 'guests.sqlite');
+  const cdn = 'https://static.example/game/';
+  let loadCalls = 0;
+  let initialVersion = '';
+  const updatedLocalHash = 'feedface1234';
+  const updatedClientVersion = 'a1b2c3d4e5f60708';
+  let host;
+  try {
+    host = await startWorldHost({
+      cdn,
+      database,
+      loadAssets: async (defaultLoad) => {
+        loadCalls += 1;
+        if (loadCalls === 3) {
+          throw new Error('simulated transient asset read failure');
+        }
+        const base = await defaultLoad();
+        if (loadCalls === 1) {
+          initialVersion = base.clientVersion;
+          return base;
+        }
+        const nextAssetVersions = new Map(base.assetVersions);
+        nextAssetVersions.set('/local.js', updatedLocalHash);
+        return {
+          ...base,
+          assetVersions: nextAssetVersions,
+          clientVersion: updatedClientVersion,
+        };
+      },
+    });
+    assert.equal(loadCalls, 1);
+    assert.equal(host.clientVersion, initialVersion);
+    assert.deepEqual(await (await fetch(host.url + 'world/client-version')).json(), {
+      version: initialVersion,
+    });
+
+    // Promote an admin user and trigger a real scheduled restart (exit code 42).
+    const admin = await accountFixture(database, 'RestartAdmin', 'test-password', 200);
+    execFileSync(
+      'python3',
+      [
+        '-c',
+        'import sqlite3,sys\nwith sqlite3.connect(sys.argv[1]) as db:\n db.execute("UPDATE guests SET is_admin=1 WHERE token=?", (sys.argv[2],))\n',
+        database,
+        admin.token,
+      ],
+      { encoding: 'utf8' },
+    );
+
+    // Verify /world/admin/server/update/* enforces authoritative Admin authentication.
+    assert.equal((await fetch(host.url + 'world/admin/server/update/status')).status, 401);
+    const regular = await accountFixture(database, 'RegularUser', 'test-password', 200);
+    assert.equal(
+      (await fetch(host.url + 'world/admin/server/update/status', {
+        headers: { Authorization: 'Bearer ' + regular.token },
+      })).status,
+      403,
+    );
+    const adminStatus = await fetch(host.url + 'world/admin/server/update/status', {
+      headers: { Authorization: 'Bearer ' + admin.token },
+    });
+    assert.equal(adminStatus.status, 200);
+    assert.equal((await adminStatus.json()).phase, 'idle');
+
+    const triggerRestart = async (reason) => {
+      const res = await fetch(host.url + 'world/admin/server/restart', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer ' + admin.token,
+        },
+        body: JSON.stringify({ delaySeconds: 0, reason }),
+      });
+      assert.equal(res.status, 200);
+    };
+
+    const waitHealthy = async (expectedCalls) => {
+      const deadline = Date.now() + 12000;
+      await new Promise((r) => setTimeout(r, 250));
+      while (Date.now() < deadline) {
+        if (loadCalls >= expectedCalls) {
+          try {
+            const st = await fetch(host.url + 'world/admin/server/status', {
+              headers: { Authorization: 'Bearer ' + admin.token },
+            });
+            if (st.status === 200) {
+              const body = await st.json();
+              if (body.scheduled === null) return;
+            }
+          } catch {
+            /* backend restarting */
+          }
+        }
+        await new Promise((r) => setTimeout(r, 120));
+      }
+      assert.fail(`Expected scheduled restart #${expectedCalls - 1} to complete and respawn world_host`);
+    };
+
+    // Restart #1: succeeds, reloads real disk assets via defaultLoad() fast-path, and updates version + ?v= hash.
+    await triggerRestart('reload-assets-check');
+    await waitHealthy(2);
+    assert.equal(loadCalls, 2);
+    assert.equal(host.clientVersion, updatedClientVersion);
+    assert.deepEqual(await (await fetch(host.url + 'world/client-version')).json(), {
+      version: updatedClientVersion,
+    });
+    const html = await (await fetch(host.url)).text();
+    assert.ok(html.includes(`src="${cdn}local.js?v=${updatedLocalHash}"`), 'Expected updated local.js?v= hash in HTML');
+    assert.ok(html.includes(updatedClientVersion), 'Expected updated clientVersion in version watcher');
+
+    // Restart #2: transient reload error must NOT block world_host respawn or corrupt the last good version.
+    await triggerRestart('reload-error-resilience');
+    await waitHealthy(3);
+    assert.equal(loadCalls, 3);
+    assert.equal(host.clientVersion, updatedClientVersion);
+    assert.deepEqual(await (await fetch(host.url + 'world/client-version')).json(), {
+      version: updatedClientVersion,
+    });
+    assert.ok(
+      host.nativeLog.includes('Client asset reload failed on scheduled restart: simulated transient asset read failure'),
+      'Expected reload error to be recorded in nativeLog',
+    );
+  } finally {
+    await host?.close();
+    await rm(directory, { recursive: true, force: true });
+  }
 });

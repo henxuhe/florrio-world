@@ -89,8 +89,19 @@ void WorldInstance::start_hel_second_chance_cooldown(core::AccountId account) {
 }
 
 std::optional<core::Vec2> WorldInstance::available_spawn(core::AccountId account) {
-  if (map_->map_id() == "hel" || map_->map_id() == "br/main" ||
-      map_->map_id() == "br/hel") return available_mark_spawn(account);
+  const bool rift_arena = map_->map_id() == "br/main" || map_->map_id() == "br/hel";
+  if (!rift_arena) {
+    if (const auto saved = restart_spawn_points_.find(account);
+        saved != restart_spawn_points_.end()) {
+      if (const auto point = safe_near(saved->second, 256)) {
+        return point;
+      }
+      if (const auto wider = safe_near(saved->second, 1024)) {
+        return wider;
+      }
+    }
+  }
+  if (map_->map_id() == "hel" || rift_arena) return available_mark_spawn(account);
   if (const auto entrance = reentry_points_.find(account); entrance != reentry_points_.end()) {
     return safe_near(entrance->second, 256);
   }
@@ -139,6 +150,7 @@ void WorldInstance::apply_join(const JoinQueueEntry& entry) {
   const auto* previous = players_.find_account(entry.account);
   const auto previous_life = previous ? previous->life : core::LifeId{};
   const bool new_life = !previous || previous->phase == sim::PlayerPhase::departed;
+  const bool used_restart_spawn = new_life && restart_spawn_points_.contains(entry.account);
   const auto spawn = new_life ? available_spawn(entry.account) : std::optional{map_->spawn_point()};
   if (!spawn) {
     record(event::JoinRejected{event::SpawnRejection::no_safe_spawn}, {}, {}, map_->spawn_point());
@@ -149,6 +161,9 @@ void WorldInstance::apply_join(const JoinQueueEntry& entry) {
     record(event::JoinRejected{event::SpawnRejection::player_state}, {}, {}, map_->spawn_point());
     return;
   }
+  if (used_restart_spawn) {
+    restart_spawn_points_.erase(entry.account);
+  }
   if (!profile(result.body)) {
     loadouts_.try_emplace(entry.account);
     profiles_[result.body] = new_player_profile(entry.account, result.life);
@@ -157,8 +172,10 @@ void WorldInstance::apply_join(const JoinQueueEntry& entry) {
     equip_initial_petals(result.life);
     recompute_player_stats(result.life);
     profiles_.at(result.body).health = profiles_.at(result.body).max_health;
-    profiles_.at(result.body).status.invulnerable_until =
-        elapsed_ + combat_rules_.respawn_protection;
+    const double protection =
+        used_restart_spawn ? std::max(combat_rules_.respawn_protection, 6.0)
+                           : combat_rules_.respawn_protection;
+    profiles_.at(result.body).status.invulnerable_until = elapsed_ + protection;
     recharge_petals(result.life);
   }
   const auto* body = store_.find(result.body);

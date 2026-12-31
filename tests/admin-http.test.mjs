@@ -75,7 +75,11 @@ test(
       ]) {
         const response = await fetch(host.url + route);
         assert.equal(response.status, 200);
-        assert.equal(response.headers.get('cache-control'), 'no-store');
+        if (response.headers.get('content-type')?.startsWith('text/html')) {
+          assert.equal(response.headers.get('cache-control'), 'no-store, no-cache, must-revalidate');
+        } else {
+          assert.equal(response.headers.get('cache-control'), 'no-store');
+        }
         assert.equal(response.headers.get('referrer-policy'), 'no-referrer');
       }
       admin = await register('AdminUser');

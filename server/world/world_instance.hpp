@@ -315,6 +315,7 @@ class WorldInstance {
   void restore_checkpoint(core::AccountId account, const CheckpointProgress& progress);
   void clear_checkpoint(core::AccountId account) { checkpoints_.erase(account); }
   void set_reentry_point(core::AccountId account, std::optional<core::Vec2> position);
+  void set_restart_spawn_point(core::AccountId account, std::optional<core::Vec2> position);
   using CheckpointHandler = std::function<bool(core::AccountId, const CheckpointProgress&)>;
   void set_checkpoint_handler(CheckpointHandler handler) {
     checkpoint_handler_ = std::move(handler);
@@ -1049,6 +1050,7 @@ class WorldInstance {
   std::map<core::AccountId, std::string> names_, pending_names_;
   std::map<core::AccountId, CheckpointProgress> checkpoints_;
   std::map<core::AccountId, core::Vec2> reentry_points_;
+  std::map<core::AccountId, core::Vec2> restart_spawn_points_;
   CheckpointHandler checkpoint_handler_;
   SacrificeHandler sacrifice_handler_;
   std::string sacrifice_key(core::LifeId life) const {

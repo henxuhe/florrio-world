@@ -2298,10 +2298,115 @@ void Sessions::cancel_squad_invites(const std::string& identity) {
   squad_invites_.erase(identity);
   std::erase_if(squad_invites_, [&](const auto& entry) { return entry.second.inviter == identity; });
 }
+std::vector<std::string> Sessions::squad_members_for(const std::string& identity) const {
+  const auto it = squad_members_.find(identity);
+  if (it == squad_members_.end()) return {};
+  const auto sq = squads_.find(it->second);
+  return sq == squads_.end() ? std::vector<std::string>{} : sq->second.members;
+}
+
+void Sessions::cancel_restart_squad_member(const std::string& identity) {
+  for (auto it = restored_squad_waiting_.begin(); it != restored_squad_waiting_.end();) {
+    if (it->second == identity) it = restored_squad_waiting_.erase(it);
+    else ++it;
+  }
+  for (auto it = pending_restart_squads_.begin(); it != pending_restart_squads_.end();) {
+    std::erase(it->second.members, identity);
+    if (it->second.members.size() < 2) {
+      restored_squad_ids_.erase(it->first);
+      restored_squad_waiting_.erase(it->first);
+      it = pending_restart_squads_.erase(it);
+    } else {
+      ++it;
+    }
+  }
+}
+
+Sessions::RestartSquadOutcome Sessions::restore_restart_squad(LogicalSession& state) {
+  const auto key = state.restart_recovery_squad_key;
+  state.restart_recovery_squad_key = 0;
+  if (!key || rift_mode()) return RestartSquadOutcome::none;
+  prune_restart_recovery(unix_seconds());
+  const auto rec_it = pending_restart_squads_.find(key);
+  if (rec_it == pending_restart_squads_.end()) return RestartSquadOutcome::none;
+  const auto& rec = rec_it->second;
+  if (std::ranges::find(rec.members, state.identity) == rec.members.end()) {
+    return RestartSquadOutcome::none;
+  }
+  if (!squad_eligible(state) || squad_members_.contains(state.identity)) {
+    return RestartSquadOutcome::none;
+  }
+  auto* scope = squad_scope(social_world(state));
+  if (!scope || scope->map().map_id() != rec.scope) {
+    return RestartSquadOutcome::none;
+  }
+  const auto original_rank = [&](const std::string& id) -> std::size_t {
+    const auto pos = std::ranges::find(rec.members, id);
+    return pos == rec.members.end() ? rec.members.size()
+                                    : static_cast<std::size_t>(pos - rec.members.begin());
+  };
+  const auto reorder_by_original = [&](Squad& squad) {
+    std::stable_sort(squad.members.begin(), squad.members.end(),
+                     [&](const std::string& a, const std::string& b) {
+                       return original_rank(a) < original_rank(b);
+                     });
+  };
+  const auto self_slots = squad_member_slots(state.identity);
+
+  // Case 1: Restored squad is already live with >= 2 teammates -> join it directly.
+  if (const auto live_it = restored_squad_ids_.find(key); live_it != restored_squad_ids_.end()) {
+    if (const auto sq_it = squads_.find(live_it->second); sq_it != squads_.end()) {
+      auto& squad = sq_it->second;
+      if (squad.scope == scope &&
+          squad.members.size() + 1 <= wire::limits::squad_capacity &&
+          squad_total_slots(squad) + self_slots <= wire::limits::squad_capacity) {
+        join_squad(squad, state);
+        reorder_by_original(squad);
+        return RestartSquadOutcome::joined;
+      }
+      return RestartSquadOutcome::none;
+    }
+    restored_squad_ids_.erase(live_it);
+  }
+
+  // Case 2: One earlier teammate is waiting -> form the restored squad now.
+  if (const auto wait_it = restored_squad_waiting_.find(key);
+      wait_it != restored_squad_waiting_.end() && wait_it->second != state.identity) {
+    const auto partner = present(wait_it->second);
+    if (partner && partner->playing && squad_eligible(*partner) &&
+        !squad_members_.contains(partner->identity) &&
+        squad_scope(social_world(*partner)) == scope &&
+        squad_member_slots(partner->identity) + self_slots <= wire::limits::squad_capacity) {
+      const auto squad_id = next_squad_++;
+      std::vector<std::string> members{partner->identity, state.identity};
+      if (original_rank(state.identity) < original_rank(partner->identity)) {
+        std::swap(members[0], members[1]);
+      }
+      squads_.emplace(squad_id, Squad{squad_id, members, scope});
+      squad_members_[partner->identity] = squad_id;
+      squad_members_[state.identity] = squad_id;
+      squad_invites_.erase(partner->identity);
+      squad_invites_.erase(state.identity);
+      restored_squad_ids_[key] = squad_id;
+      restored_squad_waiting_.erase(wait_it);
+      queue_social(*partner, localized_notice("Chat/Squad/Created"));
+      queue_social(*partner, localized_notice("Chat/Squad/MemberJoined", {display_name(state)}));
+      queue_social(state, localized_notice("Chat/Squad/Joined"));
+      return RestartSquadOutcome::joined;
+    }
+    restored_squad_waiting_.erase(wait_it);
+  }
+
+  // Case 3: First returning member of this squad -> park in waiting map until a teammate returns.
+  restored_squad_waiting_[key] = state.identity;
+  return RestartSquadOutcome::waiting;
+}
+
 void Sessions::leave_squad(const std::string& identity) {
   cancel_squad_invites(identity);
   const auto membership = squad_members_.find(identity);
   if (membership == squad_members_.end()) return;
+  cancel_restart_squad_member(identity);
   const auto id = membership->second;
   auto& members = squads_.at(id).members;
   std::erase(members, identity);

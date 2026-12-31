@@ -170,6 +170,7 @@ struct Host {
   std::unique_ptr<florr::auth::RiftRewardSigner> rift_signer;
   std::string rift_trusted_keys = environment("WORLD_RIFT_PUBLIC_KEYS");
   std::string rift_main_url = environment("WORLD_RIFT_MAIN_URL");
+  std::filesystem::path restart_snapshot_path;
   Host(const asio::ip::address& address, unsigned short port, std::filesystem::path database,
        std::string origin, const florr::app::StartupIdentity& startup,
        std::size_t world_threads = 0, bool pipeline = true)
@@ -227,6 +228,10 @@ struct Host {
       configure_instance(instance, combat_rules);
     });
     configure_instance(world, combat_rules);
+    if (!startup.rift && !database.empty() && database != ":memory:") {
+      restart_snapshot_path = database.string() + ".restart-recovery.json";
+      sessions.load_restart_snapshot(restart_snapshot_path);
+    }
     configure_dev_access();
     configure_server_lifecycle();
     cpu_usage.sample();
@@ -300,6 +305,13 @@ struct Host {
     lifecycle_timer.cancel();
     std::exception_ptr simulation_error;
     try { router.wait_step(true); } catch (...) { simulation_error = std::current_exception(); }
+    if (!startup.rift && !restart_snapshot_path.empty()) {
+      try {
+        sessions.save_restart_snapshot(restart_snapshot_path);
+      } catch (const std::exception& error) {
+        std::cerr << "Restart recovery snapshot save failed: " << error.what() << '\n';
+      }
+    }
     const auto remaining_connections = connections;
     for (const auto& connection : remaining_connections) connection->stop();
     drain_boundary();

@@ -18,6 +18,7 @@
 #include <chrono>
 #include <deque>
 #include <exception>
+#include <filesystem>
 #include <functional>
 #include <map>
 #include <memory>
@@ -145,6 +146,8 @@ struct LogicalSession {
   // session state is the server's authority over that transition; it is not
   // inferred from a view flag or written into browser memory.
   bool playing{}, spawn_pending{}, start_page_pending{}, start_page_map_pending{};
+  bool restart_recovery_pending{};
+  std::uint64_t restart_recovery_squad_key{};
   bool rift{}, rift_revive_used{}, rift_revive_pending{}, rift_eliminated{};
   bool rift_close{};
   double rift_dead_at{-1};
@@ -499,6 +502,21 @@ class Sessions {
   void log_raw_activity(std::string_view event, std::string_view account_pub, std::string_view name,
                         std::string_view ip, std::string_view ua, std::string_view map,
                         std::string detail_json) const;
+  static constexpr double restart_recovery_ttl_seconds = 1800.0;
+  enum class RestartSquadOutcome { none, waiting, joined };
+  void save_restart_snapshot(const std::filesystem::path& path);
+  std::size_t load_restart_snapshot(const std::filesystem::path& path);
+  void consume_restart_player_recovery(const std::string& identity);
+  void clear_restart_recovery(const std::string& identity);
+  RestartSquadOutcome restore_restart_squad(LogicalSession& state);
+  void cancel_restart_squad_member(const std::string& identity);
+  [[nodiscard]] std::size_t pending_restart_player_count() const {
+    return pending_restart_players_.size();
+  }
+  [[nodiscard]] std::size_t pending_restart_squad_count() const {
+    return pending_restart_squads_.size();
+  }
+  [[nodiscard]] std::vector<std::string> squad_members_for(const std::string& identity) const;
   [[nodiscard]] ServerRuntimeStatus server_runtime_status() const;
   bool schedule_server_lifecycle(ScheduledLifecycle::Mode mode, std::uint32_t delay_seconds,
                                  std::string reason, std::string requested_by);
@@ -662,6 +680,23 @@ class Sessions {
   std::map<std::uint64_t, Squad> squads_;
   std::map<std::string, std::uint64_t> squad_members_;
   std::map<std::string, SquadInvite> squad_invites_;
+  struct RestartPlayerRecovery {
+    std::string map_id;
+    core::Vec2 position;
+    std::uint64_t squad_key{};
+    double saved_at_unix{};
+  };
+  struct RestartSquadRecovery {
+    std::uint64_t key{};
+    std::string scope;
+    std::vector<std::string> members;
+    double saved_at_unix{};
+  };
+  std::map<std::string, RestartPlayerRecovery> pending_restart_players_;
+  std::map<std::uint64_t, RestartSquadRecovery> pending_restart_squads_;
+  std::map<std::uint64_t, std::uint64_t> restored_squad_ids_;
+  std::map<std::uint64_t, std::string> restored_squad_waiting_;
+  void prune_restart_recovery(double now_unix);
   struct GuildMergeRequest {
     std::string initiator;
     std::string initiator_guild_id;
