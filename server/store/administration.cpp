@@ -2201,6 +2201,7 @@ AdminResult Guests::admin_set_name(const std::string& actor, const std::string& 
       "修改玩家昵称：" + (old_name.empty() ? std::string("(未命名)") : old_name) + " -> " + next_name,
       public_account_id(account), next_name, false, "");
   transaction.commit();
+  ++guild_revision_;
   return {true, {}, audit_id};
 }
 

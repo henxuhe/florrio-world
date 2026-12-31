@@ -568,6 +568,7 @@ class WorldInstance {
     double petals_ms{};
     double mobs_ms{};
     double projectiles_ms{};
+    double ground_petals_ms{};
     double contacts_ms{};
     double drops_ms{};
     double spawning_ms{};
@@ -576,6 +577,7 @@ class WorldInstance {
     std::size_t wild_mobs{};
     std::size_t drops{};
     std::size_t projectiles{};
+    std::size_t ground_petals{};
     std::size_t entities{};
   };
   [[nodiscard]] AdminEntityCounts admin_entity_counts() const;

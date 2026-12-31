@@ -899,6 +899,62 @@ void offscreen_margin_and_crowded_other_petal_throttling() {
   check(own_emits == 4, "Own petals must remain full-rate even in crowded AOI");
   check(other_emits == 2, "Other players' decorative petals must stagger to half-rate in crowded AOI");
 }
+
+void split_checkpoint_commits_to_owner_without_retry_stall() {
+  auto cp_map = world::GardenMap::load_from_text(R"({
+    "schema":"world.compiled-map/1","mapId":"ocean",
+    "source":{"sha256":"pipeline-cp"},"grid":{"width":8,"height":8,"tileWidth":512},
+    "bounds":{"minX":0,"minY":0,"maxX":4096,"maxY":4096},
+    "playableRegion":{"minX":0,"minY":0,"maxX":4096,"maxY":4096},
+    "spawn":[512,512],"collision":[],"spawnAreas":[],
+    "checkpoints":[{
+      "id":"cp-1","x":1536,"y":1536,"width":512,"height":512,"center":[1792,1792],"level":1,
+      "shape":{"kind":"rectangle","points":[[1536,1536],[2048,1536],[2048,2048],[1536,2048]]}
+    }],
+    "warps":[],"respawnAreas":[]})");
+  auto instance = world::WorldInstance(core::WorldInstanceId(1), std::move(cp_map), 79, catalog());
+  const auto owner = core::AccountId(42);
+  const auto conn = core::ConnectionId(42);
+  world::Loadout loadout{};
+  loadout[0] = {world::Petal::splitter, world::Rarity::super};
+  instance.enqueue_loadout(owner, loadout);
+  instance.enqueue_join(owner, conn);
+  instance.step(.05);
+
+  const std::array<world::Loadout, 2> part_loadouts{loadout, {}};
+  const std::array<world::TalentSet, 2> part_talents{};
+  check(instance.sync_split_group(owner, conn, 2, 0, part_loadouts, part_talents),
+        "Expected split group creation");
+  const auto sibling = world::split_part_account(owner, 1);
+  const auto* sibling_rec = instance.players().find_account(sibling);
+  check(sibling_rec != nullptr && sibling_rec->body.valid(), "Expected live split sibling");
+  check(!instance.map().checkpoints().empty(), "Expected garden checkpoints");
+
+  // Move split sibling directly into a checkpoint rectangle and install a
+  // checkpoint handler that ONLY accepts the real owner account (matching
+  // Sessions::commit_checkpoint).
+  const auto& cp = instance.map().checkpoints().front();
+  const core::Vec2 cp_pos = cp.center;
+  check(cp.contains(cp_pos), "Expected center inside checkpoint");
+  instance.bodies().find(sibling_rec->body)->position = cp_pos;
+
+  std::size_t handler_calls = 0;
+  instance.set_checkpoint_handler([&](core::AccountId acc, const world::CheckpointProgress&) {
+    ++handler_calls;
+    return acc == owner;
+  });
+
+  // 5 consecutive ticks while the split sibling stands in the checkpoint must
+  // invoke checkpoint_handler_ AT MOST ONCE (for owner), never stalling every tick!
+  for (int i = 0; i < 5; ++i) {
+    instance.step(.05);
+  }
+  check(handler_calls == 1,
+        "Split sibling standing inside checkpoint must commit once to owner and never retry every tick");
+  const auto* saved = instance.checkpoint_progress(owner);
+  check(saved != nullptr && saved->checkpoint_id == cp.id,
+        "Owner checkpoint progress must be recorded");
+}
 }  // namespace
 
 int main() {
@@ -921,6 +977,7 @@ int main() {
     compact_wire_deltas_merge_fields_and_suppress_noise();
     passive_profile_coalescing_and_bandwidth_metrics();
     offscreen_margin_and_crowded_other_petal_throttling();
+    split_checkpoint_commits_to_owner_without_retry_stall();
     std::cout << "frozen publication pipeline passed\n";
   } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

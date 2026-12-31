@@ -34,6 +34,7 @@ struct SocialSquadProjection {
   std::array<std::uint32_t, limits::squad_capacity> member_flowers{}, member_ids{};
   std::array<std::string, limits::squad_capacity> member_names{}, member_guild_tags{};
   std::array<std::uint8_t, limits::squad_capacity> member_flags{};
+  bool operator==(const SocialSquadProjection&) const = default;
 };
 
 struct SocialGuildProjection {

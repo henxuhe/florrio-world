@@ -72,16 +72,18 @@ void WorldInstance::set_restart_spawn_point(core::AccountId account,
 }
 
 void WorldInstance::update_checkpoints() {
+  if (map_->checkpoints().empty()) return;
   for (const auto& [account, player] : players_.present()) {
     const auto* body = store_.find(player.body);
     if (player.phase != sim::PlayerPhase::alive || !body || !body->alive) {
       continue;
     }
+    const auto checkpoint_owner = owner_account(account);
     for (const auto& checkpoint : map_->checkpoints()) {
       if (!checkpoint.contains(body->position)) {
         continue;
       }
-      const auto* previous = checkpoint_progress(account);
+      const auto* previous = checkpoint_progress(checkpoint_owner);
       if (previous && previous->map_id == map_->map_id() &&
           (previous->checkpoint_id == checkpoint.id || previous->tier > checkpoint.level)) {
         continue;
@@ -95,7 +97,7 @@ void WorldInstance::update_checkpoints() {
       bool committed = true;
       try {
         if (checkpoint_handler_) {
-          committed = external_call([&] { return checkpoint_handler_(account, next); });
+          committed = external_call([&] { return checkpoint_handler_(checkpoint_owner, next); });
         }
       } catch (const std::exception&) {
         committed = false;
@@ -105,7 +107,7 @@ void WorldInstance::update_checkpoints() {
                player.body, player.life, body->position);
         continue;
       }
-      checkpoints_[account] = next;
+      checkpoints_[checkpoint_owner] = next;
       record(event::Checkpoint{checkpoint.level, checkpoint.id},
              player.body, player.life, body->position);
     }

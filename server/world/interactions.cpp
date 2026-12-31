@@ -208,8 +208,9 @@ bool InteractionRules::can_target(AttackSource source, const EntityProfile& targ
              (wild ? (player_side_target(target) || target.mob == Mob::gambler)
                    : is_hostile_mob_body(target));
     case Attack::mob_aura:
-      return wild ? (is_friendly_body(target) || target.mob == Mob::gambler)
-                  : is_hostile_mob_body(target);
+      return target.kind != EntityKind::drop &&
+             (wild ? (is_friendly_body(target) || target.mob == Mob::gambler)
+                   : is_hostile_mob_body(target));
     case Attack::attraction:
       if (target.health <= 0 || target.mob == Mob::assembler || target.mob == Mob::termite_mound ||
           target.mob == Mob::fire_ant_burrow) {

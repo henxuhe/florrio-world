@@ -101,7 +101,8 @@ struct Connection : std::enable_shared_from_this<Connection> {
   void respond(unsigned status, std::string body);
   void dispatch_request(std::chrono::steady_clock::time_point retry_until);
   void read();
-  void receive_frame(florr::app::Bytes bytes, bool paused);
+  void receive_frame(florr::app::Bytes bytes, bool paused,
+                     std::optional<std::chrono::steady_clock::time_point> now = std::nullopt);
   void enqueue_paced(florr::app::Result result);
   void flush_paced();
   void deliver(florr::app::Result result);
@@ -159,7 +160,14 @@ struct Host {
   bool manual_clock{}, pipeline_enabled{true}, finishing{};
   std::uint64_t simulation_generation{};
   asio::steady_timer::time_point simulation_deadline;
-  std::deque<std::function<void()>> boundary_actions;
+  struct BoundaryEntry {
+    std::chrono::steady_clock::time_point queued;
+    std::shared_ptr<Connection> connection;
+    florr::app::Bytes bytes;
+    std::function<void()> action;
+    bool paused{};
+  };
+  std::deque<BoundaryEntry> boundary_actions;
   struct PendingFrame {
     std::shared_ptr<Connection> connection;
     florr::app::Bytes bytes;
@@ -274,34 +282,48 @@ struct Host {
       action();
       return;
     }
-    const auto queued = std::chrono::steady_clock::now();
-    boundary_actions.emplace_back([this, queued, action = std::move(action)] {
-      const auto waited = std::chrono::steady_clock::now() - queued;
-      boundary_wait_timings.record(waited);
-      const double wait_ms = std::chrono::duration<double, std::milli>(waited).count();
-      if (wait_ms > last_max_boundary_wait_ms) last_max_boundary_wait_ms = wait_ms;
-      action();
-    });
+    boundary_actions.push_back(
+        {std::chrono::steady_clock::now(), {}, {}, std::move(action), false});
     boundary_queue_peak = std::max(boundary_queue_peak, boundary_actions.size());
   }
-  void retry_frames() {
+  void enqueue_inbound_frame(std::shared_ptr<Connection> connection, florr::app::Bytes bytes,
+                             bool paused) {
+    if (!router.stepping()) {
+      connection->receive_frame(std::move(bytes), paused);
+      return;
+    }
+    boundary_actions.push_back(
+        {std::chrono::steady_clock::now(), std::move(connection), std::move(bytes), {}, paused});
+    boundary_queue_peak = std::max(boundary_queue_peak, boundary_actions.size());
+  }
+  void retry_frames(std::optional<std::chrono::steady_clock::time_point> now = std::nullopt) {
     if (pending_frames.empty()) return;
     blocked_groups.clear();
     blocked_handshakes.clear();
     auto retry = std::exchange(pending_frames, {});
     for (auto& frame : retry) {
-      frame.connection->receive_frame(std::move(frame.bytes), frame.paused);
+      frame.connection->receive_frame(std::move(frame.bytes), frame.paused, now);
     }
   }
   void drain_boundary() {
     const auto drain_start = std::chrono::steady_clock::now();
     last_max_boundary_wait_ms = 0;
     const std::size_t action_count = boundary_actions.size() + pending_frames.size();
-    retry_frames();
+    retry_frames(drain_start);
     while (!boundary_actions.empty()) {
-      auto action = std::move(boundary_actions.front());
+      auto entry = std::move(boundary_actions.front());
       boundary_actions.pop_front();
-      action();
+      const auto waited = drain_start > entry.queued
+                              ? (drain_start - entry.queued)
+                              : std::chrono::steady_clock::duration::zero();
+      boundary_wait_timings.record(waited, drain_start);
+      const double wait_ms = std::chrono::duration<double, std::milli>(waited).count();
+      if (wait_ms > last_max_boundary_wait_ms) last_max_boundary_wait_ms = wait_ms;
+      if (entry.action) {
+        entry.action();
+      } else if (entry.connection) {
+        entry.connection->receive_frame(std::move(entry.bytes), entry.paused, drain_start);
+      }
     }
     const auto drain_end = std::chrono::steady_clock::now();
     last_drain_actions = action_count;
@@ -590,11 +612,12 @@ struct Host {
         if (bd.total_ms > spike.slowest_map_ms) {
           spike.slowest_map = route;
           spike.slowest_map_ms = bd.total_ms;
-          const std::array<std::pair<const char*, double>, 7> sub{{
+          const std::array<std::pair<const char*, double>, 8> sub{{
               {"inputs", bd.inputs_ms},
               {"petals", bd.petals_ms},
               {"mobs", bd.mobs_ms},
               {"projectiles", bd.projectiles_ms},
+              {"ground_petals", bd.ground_petals_ms},
               {"contacts", bd.contacts_ms},
               {"drops", bd.drops_ms},
               {"spawning", bd.spawning_ms},
@@ -1268,6 +1291,7 @@ void Connection::dispatch_request(std::chrono::steady_clock::time_point retry_un
             phases.snapshot_entities = host.sessions.snapshot_storage.entities;
             phases.snapshot_bytes = host.sessions.snapshot_storage.bytes;
             phases.boundary_queue_peak = host.boundary_queue_peak;
+            phases.world_tick = host.world.tick();
             std::size_t playing_sessions = 0;
             for (const auto& [route, instance] : host.router.worlds()) {
               if (!instance) continue;
@@ -1275,9 +1299,10 @@ void Connection::dispatch_request(std::chrono::steady_clock::time_point retry_un
               const auto& bd = instance->last_step_breakdown();
               playing_sessions += bd.players;
               phases.map_diagnostics.push_back(
-                  {route, bd.inputs_ms, bd.petals_ms, bd.mobs_ms, bd.projectiles_ms,
-                   bd.contacts_ms, bd.drops_ms, bd.spawning_ms, bd.total_ms, bd.players,
-                   bd.wild_mobs, bd.drops, bd.projectiles, bd.entities});
+                  {route, instance->tick(), bd.inputs_ms, bd.petals_ms, bd.mobs_ms,
+                   bd.projectiles_ms, bd.ground_petals_ms, bd.contacts_ms, bd.drops_ms,
+                   bd.spawning_ms, bd.total_ms, bd.players, bd.wild_mobs, bd.drops,
+                   bd.projectiles, bd.ground_petals, bd.entities});
             }
             phases.bandwidth =
                 host.bandwidth_window.summarize(host.connections.size(), playing_sessions, now);
@@ -1411,15 +1436,14 @@ void Connection::read() {
       const bool paused =
           self->deferred_frames >= florr::app::limits::maximum_deferred_frames ||
           self->deferred_bytes >= florr::app::limits::maximum_deferred_bytes;
-      self->host.at_boundary([self, paused, bytes = std::move(bytes)]() mutable {
-        self->receive_frame(std::move(bytes), paused);
-      });
+      self->host.enqueue_inbound_frame(self, std::move(bytes), paused);
       if (paused) return;
     }
     if (!self->stopped && !self->closing) self->read();
   });
 }
-void Connection::receive_frame(florr::app::Bytes bytes, bool paused) {
+void Connection::receive_frame(florr::app::Bytes bytes, bool paused,
+                               std::optional<std::chrono::steady_clock::time_point> now) {
   if (stopped || closing) return;
   // Pooled sockets share one request sequence. Keep the blocked group's
   // frames in arrival order and charged to the original socket's read cap.
@@ -1427,7 +1451,7 @@ void Connection::receive_frame(florr::app::Bytes bytes, bool paused) {
   auto& blocked = group ? host.blocked_groups : host.blocked_handshakes;
   const auto key = group ? group : id;
   if (!blocked.contains(key)) {
-    auto result = app.receive(bytes);
+    auto result = app.receive(bytes, now);
     if (!result.retry) {
       --deferred_frames;
       deferred_bytes -= bytes.size();

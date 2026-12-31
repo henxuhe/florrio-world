@@ -18,9 +18,10 @@ double wall_clearance(double radius, const EntityProfile* existing) {
 }
 
 bool in_live_index(const EntityProfile& value) {
-  // Public loot is handled by the drop passes. Owned bodies, including
-  // private loot, are still candidates for wild Barrel auras.
-  return value.kind != EntityKind::drop || value.owner.valid();
+  // Loot drops are never combat targets and are handled exclusively by the
+  // drop pickup and visibility passes. Excluding them keeps the combat
+  // QuadTree lean on crowded maps with thousands of private drops.
+  return value.kind != EntityKind::drop;
 }
 }  // namespace
 

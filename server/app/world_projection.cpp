@@ -1297,9 +1297,9 @@ std::vector<Bytes> world_delta_records(LogicalSession& state, PhaseDurations& ph
   };
   namespace ef = wire::protocol::entity_field;
   const double vision = 1.0 + world->player_stats(state.life).vision_delta;
-  const double zoom =
+  const double camera_zoom =
       std::clamp(player ? player->camera_zoom : 1.0, 1.0, std::max(1.0, 1.2 * vision));
-  const core::Vec2 visible_half{1040.0 * vision / zoom, 590.0 * vision / zoom};
+  const core::Vec2 visible_half{1040.0 * vision / camera_zoom, 590.0 * vision / camera_zoom};
   const bool crowded_aoi = entities.size() > 120;
   wire::SparseEntity delta(1);
   for (std::size_t i = 0; i < entities.size(); ++i) {

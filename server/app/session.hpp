@@ -34,6 +34,7 @@
 namespace florr::wire {
 struct ClientRequest;
 struct SocialGuildProjection;
+struct SocialSquadProjection;
 }
 
 namespace florr::app {
@@ -106,6 +107,7 @@ struct LogicalSession {
   bool administrator{};
   std::shared_ptr<const GuildRoster> projected_roster;
   std::shared_ptr<wire::SocialGuildProjection> projected_guild_value;
+  std::shared_ptr<wire::SocialSquadProjection> projected_squad_value;
   std::vector<std::uint32_t> projected_guild_flowers;
   std::vector<std::uint8_t> projected_guild_flags;
   core::WorldInstanceId projected_guild_world;
@@ -769,10 +771,12 @@ class Sessions {
   std::vector<core::AccountId> squad_map_members(const LogicalSession& state) const;
   std::vector<core::AccountId> guild_map_members(const LogicalSession& state,
                                                 const store::Guild* guild);
+  void prepare_social_finish(std::span<Publication> batch, const store::PublishProfiles& profiles);
   LogicalSession::PendingProjection project_social(LogicalSession& state,
-                                                   const store::PublishProfiles& profiles);
+                                                   const store::PublishProfiles& profiles,
+                                                   BandwidthCounters& bandwidth) const;
   LogicalSession::PendingProjection project_guild_tags(LogicalSession& state,
-                                                       const store::PublishProfiles& profiles);
+                                                       const store::PublishProfiles& profiles) const;
   void prune();
   void prune_expired(std::chrono::steady_clock::time_point now);
   void cancel_expiry(LogicalSession& state);
@@ -790,7 +794,8 @@ class Session {
   ~Session() { disconnect(); }
   Session(const Session&) = delete;
   Session& operator=(const Session&) = delete;
-  Result receive(std::span<const std::uint8_t> bytes);
+  Result receive(std::span<const std::uint8_t> bytes,
+                 std::optional<std::chrono::steady_clock::time_point> now = std::nullopt);
   Result tick();
   bool publishes() const;
   bool evicted() const;
@@ -851,7 +856,8 @@ class Session {
   void prepare_world_input();
   void tick_world(Publication& publication, PhaseDurations& phases, PublishViews& views);
   Result tick_projection(const store::PublishProfiles& profiles, bool& needs_world);
-  void finish_tick(Result& result, const store::PublishProfiles& profiles);
+  void finish_tick(Result& result, const store::PublishProfiles& profiles,
+                   PhaseDurations& phases, bool parallel = false);
   Result resume_world();
   bool append_profile_commands(std::vector<wire::ReliableCommand>& commands, std::uint32_t tick);
   void append_profile_update(std::vector<Bytes>& frames, std::uint32_t tick,

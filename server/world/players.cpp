@@ -442,19 +442,21 @@ void WorldInstance::apply_death(core::LifeId life) {
   if (sacrifice != equipped.end()) {
     try_sacrifice(*player, petal_slots_[*sacrifice], slots, store_.find(result.body)->position);
   }
-  if (auto found = checkpoints_.find(player->account); found != checkpoints_.end()) {
-    auto next = found->second;
-    ++next.death_count;
-    bool committed = true;
-    try {
-      if (checkpoint_handler_) {
-        committed = external_call([&] { return checkpoint_handler_(player->account, next); });
+  if (owner_account(player->account) == player->account) {
+    if (auto found = checkpoints_.find(player->account); found != checkpoints_.end()) {
+      auto next = found->second;
+      ++next.death_count;
+      bool committed = true;
+      try {
+        if (checkpoint_handler_) {
+          committed = external_call([&] { return checkpoint_handler_(player->account, next); });
+        }
+      } catch (const std::exception&) {
+        committed = false;
       }
-    } catch (const std::exception&) {
-      committed = false;
-    }
-    if (committed) {
-      found->second = next;
+      if (committed) {
+        found->second = next;
+      }
     }
   }
   if (player->controller.valid()) {
