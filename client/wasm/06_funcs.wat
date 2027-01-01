@@ -33953,6 +33953,7 @@
     i32.const 16
     i32.add
     global.set $g0
+    call $f_world_patch_corruption_descriptions
     i32.const 6236008
     i32.load8_u
     i32.const 1
@@ -137131,6 +137132,7 @@
     i32.sub
     local.tee $frame
     global.set $g0
+    call $f_world_per_frame_sync
     call $f0375_readClock
     local.set $v28
     local.get $frame

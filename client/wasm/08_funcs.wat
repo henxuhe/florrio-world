@@ -16102,6 +16102,11 @@
                 i32.add
                 call $f0870_drawHudArcOverlay
               end
+              local.get $address5
+              i32.const 984
+              i32.add
+              local.get $address3
+              call $f_world_draw_split_teammate_minimap_dots
               local.get $v101
               f64.const 0x1.a36e2eb1c432dp-14 (;=0.0001;)
               f64.gt

@@ -452,8 +452,8 @@ test('Wasm guild kick disable, alliance root-tag comparator, and split minimap d
       '    const sameStdFn = imported + functions.length;\n    functions.push(ensureType([0x7f, 0x7f], [0x7f]));\n    window.__testSameTagFn = sameTagFn;\n    window.__testSameStdFn = sameStdFn;',
     )
     .replace(
-      '    applySplitTeammateMinimapDots(bodies, functions, imports.length, ensureType, exports, sections);',
-      '    applySplitTeammateMinimapDots(bodies, functions, imports.length, ensureType, exports, sections);\n' +
+      '    applyAllianceGuildNameColor(bodies, functions, imports.length, ensureType);',
+      '    applyAllianceGuildNameColor(bodies, functions, imports.length, ensureType);\n' +
       '    exports.push({ name: "__test_can_kick_row", kind: 0, index: window.__testKickFn });\n' +
       '    exports.push({ name: "__test_same_tag", kind: 0, index: window.__testSameTagFn });\n' +
       '    exports.push({ name: "__test_same_std", kind: 0, index: window.__testSameStdFn });',
@@ -497,10 +497,8 @@ test('Wasm guild kick disable, alliance root-tag comparator, and split minimap d
   native.Of();
   runtime.onRuntimeInitialized();
 
-  // 1. Split minimap scratch buffer allocated & exported setter wired cleanly.
-  assert.equal(typeof native.__world_set_split_dots_buf, 'function');
-  assert.ok(window.__worldSplitMinimapBuf > 0);
-  assert.equal(view().getUint32(window.__worldSplitMinimapBuf, true), 0);
+  // 1. Split minimap dots now live natively in source-built client.wasm (no catalog.js binary patch).
+  assert.equal(typeof native.__world_set_split_dots_buf, 'undefined');
 
   // 2. Guild kick disable predicate ($canKickGuildRow): bit 64 disables Kick button.
   const guildPtrHolder = native.Qf(16);

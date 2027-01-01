@@ -30,31 +30,21 @@ test('local startup completes the tutorial before the frozen runtime loads', () 
   assert.equal(environment().storage.get('florrio_tutorial'), 'complete');
 });
 
-test('local frames suppress the Passkey reminder after account resets and heap growth', () => {
+test('local preMainLoop preserves upstream chain without JS heap patching', () => {
   assert.equal(buildHash, runtimeLayout.buildHash);
-  const { passkeySkipped, hasPasskey } = runtimeLayout.globals;
   let calls = 0;
   const runtime = {
     preMainLoop(...args) {
       assert.equal(this, runtime);
       assert.deepEqual(args, ['frame']);
-      assert.equal(this.HEAPU8[passkeySkipped], 1);
       calls++;
       return false;
     },
   };
   environment('http://localhost:8490/', runtime);
-  // The adapter is installed before Wasm provides its first heap view.
-  for (const bound of [false, true]) {
-    runtime.HEAPU8 = new Uint8Array(hasPasskey + 1).fill(0x55);
-    runtime.HEAPU8[passkeySkipped] = 0;
-    runtime.HEAPU8[hasPasskey] = Number(bound);
-    const expected = runtime.HEAPU8.slice();
-    expected[passkeySkipped] = 1;
-    assert.equal(runtime.preMainLoop('frame'), false);
-    assert.deepEqual(runtime.HEAPU8, expected);
-  }
-  assert.equal(calls, 2);
+  runtime.HEAPU8 = new Uint8Array(64);
+  assert.equal(runtime.preMainLoop('frame'), false);
+  assert.equal(calls, 1);
 });
 
 test('source-built v3 client produces an auditable network and canvas adaptation', () => {
@@ -238,81 +228,174 @@ test('local routes preserve comma groups and fail closed for unimplemented world
   assert.equal(discoveryResponse('/world/discovery/endpoint/florrio-map-0-blue/findEach/'), null);
 });
 
-test('preRun patches embedded Corruption petal descriptions without mutating archived assets', () => {
-  let priorCalled = false;
-  const heapSize = 4600000;
-  const buffer = new ArrayBuffer(heapSize);
-  const bytes = new Uint8Array(buffer);
-  const words = new Uint32Array(buffer);
-  let nextAlloc = 4500000;
-  const runtime = {
-    preRun: () => {
-      priorCalled = true;
-    },
-    HEAPU8: bytes,
-    HEAPU32: words,
-    asm: {
-      Qf(size) {
-        const ptr = nextAlloc;
-        nextAlloc = (nextAlloc + size + 15) & ~15;
-        return ptr;
-      },
-    },
+test('native WASM handles Corruption descriptions/vtable, Passkey skip, Guild slash commands, Passive Mimics, and Split Teammate Minimap Dots with zero JS patching', async () => {
+  const { wasm } = adaptClient();
+  const compiled = await WebAssembly.compile(wasm);
+  let mem = null;
+  let clockMs = 1000;
+  const imports = { a: {} };
+  for (const imp of WebAssembly.Module.imports(compiled)) {
+    imports.a[imp.name] = (...args) => {
+      if (imp.name === 'l') {
+        // emscripten_resize_heap
+        const cur = mem.buffer.byteLength;
+        const need = Math.ceil((args[0] - cur) / 65536);
+        if (need > 0) mem.grow(need);
+        return 1;
+      }
+      if (imp.name === 'm') return clockMs; // readClock (emscripten_get_now)
+      if (imp.name === 'Ka') {
+        // emscripten_memcpy_big
+        const b = new Uint8Array(mem.buffer);
+        b.copyWithin(args[0], args[1], args[1] + args[2]);
+        return;
+      }
+      if (imp.name === 'Ja') {
+        // environ_sizes_get -> 0 env vars
+        const dv = new DataView(mem.buffer);
+        dv.setUint32(args[0], 0, true);
+        dv.setUint32(args[1], 0, true);
+        return 0;
+      }
+      return 0;
+    };
+  }
+  const inst = await WebAssembly.instantiate(compiled, imports);
+  const ex = inst.exports;
+  mem = ex.Nf;
+  const u8 = () => new Uint8Array(mem.buffer);
+  const u32 = () => new Uint32Array(mem.buffer);
+  const f32 = () => new Float32Array(mem.buffer);
+  const f64 = () => new Float64Array(mem.buffer);
+  const readStr = (ptr, len) => Buffer.from(u8().subarray(ptr, ptr + len)).toString('utf8');
+  const readSso = (addr) => {
+    const b = u8();
+    const w = u32();
+    const flag = b[addr + 11];
+    if (flag & 0x80) return readStr(w[addr >>> 2], w[(addr + 4) >>> 2]);
+    return readStr(addr, flag);
   };
-  const writeBytes = (offset, text) => {
-    const encoded = Buffer.from(text, 'utf8');
-    bytes.set(encoded, offset);
-    return encoded.length;
+  const writeSso = (addr, text) => {
+    const enc = Buffer.from(text, 'utf8');
+    const b = u8();
+    const w = u32();
+    b.fill(0, addr, addr + 12);
+    if (enc.length <= 11) {
+      b.set(enc, addr);
+      b[addr + 11] = enc.length;
+    } else {
+      const p = ex.Qf(enc.length + 1);
+      u8().set(enc, p);
+      u8()[p + enc.length] = 0;
+      u32()[addr >>> 2] = p;
+      u32()[(addr + 4) >>> 2] = enc.length;
+      u32()[(addr + 8) >>> 2] = (enc.length + 1) | 0x80000000;
+    }
   };
-  const tableStart = 4418320;
-  const corruptionTooltipSlot = 4537632 >>> 2;
-  words[corruptionTooltipSlot] = 16682;
-  const fixtures = [
-    {
-      index: 0,
-      path: 'i18n/zh_CN/petals.txt',
-      pathPtr: 368122,
-      contentPtr: 1363648,
-      body:
-        'Petals/corruption/Name=腐化\n' +
-        'Petals/corruption/Description=腐蚀花朵的灵魂，堕落的自我让他们与同类为敌。\n' +
-        'Petals/corruption/Py=fuhua\n',
-      expected: '仅唯一（Unique）稀有度可腐化周围花朵并允许之间互相 PvP；其他稀有度不可开启 PvP。',
-    },
-    {
-      index: 1,
-      path: 'i18n/en_US/petals.txt',
-      pathPtr: 368034,
-      contentPtr: 523760,
-      body:
-        'Petals/corruption/Name=Corruption\n' +
-        "Petals/corruption/Description=Corrupts one's soul, turning them against their own kind.\n",
-      expected: 'Only Unique rarity corrupts nearby flowers and enables mutual PvP; other rarities do not enable PvP.',
-    },
+
+  // 1. Corruption tooltip vtable slot (4537632) is statically patched to 1863 in 20_data.wat.
+  assert.equal(u32()[4537632 >>> 2], 1863);
+
+  // 2. Calling native static constructor Of() patches all 7 embedded i18n/*/petals.txt descriptions!
+  ex.Of();
+  const expectedByIndex = [
+    [11, 'Only Unique rarity corrupts nearby flowers and enables mutual PvP; other rarities do not enable PvP.'],
+    [81, '仅唯一（Unique）稀有度可腐化周围花朵并允许之间互相 PvP；其他稀有度不可开启 PvP。'],
+    [95, '僅唯一（Unique）稀有度可腐化周圍花朵並允許之間互相 PvP；其他稀有度不可開啟 PvP。'],
   ];
-  for (const item of fixtures) {
-    const pathLen = writeBytes(item.pathPtr, item.path);
-    const contentLen = writeBytes(item.contentPtr, item.body);
-    const entry = (tableStart + item.index * 16) >>> 2;
-    words[entry] = item.pathPtr;
-    words[entry + 1] = pathLen;
-    words[entry + 2] = item.contentPtr;
-    words[entry + 3] = contentLen;
+  for (const [assetIdx, expected] of expectedByIndex) {
+    const entry = (4418320 + assetIdx * 16) >>> 2;
+    const content = readStr(u32()[entry + 2], u32()[entry + 3]);
+    assert.ok(content.includes(`Petals/corruption/Description=${expected}`), `Missing patched description for asset[${assetIdx}]`);
+    assert.ok(!content.includes("Corrupts one's soul"));
+    assert.ok(!content.includes('腐蚀花朵的灵魂'));
   }
-  environment('http://localhost:8490/', runtime);
-  assert.ok(Array.isArray(runtime.preRun));
-  for (const fn of runtime.preRun) fn();
-  assert.equal(priorCalled, true);
-  assert.equal(words[corruptionTooltipSlot], 1863);
-  for (const item of fixtures) {
-    const entry = (tableStart + item.index * 16) >>> 2;
-    const ptr = words[entry + 2];
-    const len = words[entry + 3];
-    const updated = Buffer.from(bytes.subarray(ptr, ptr + len)).toString('utf8');
-    assert.ok(updated.includes(`Petals/corruption/Description=${item.expected}\n`));
-    assert.ok(!updated.includes('腐蚀花朵的灵魂'));
-    assert.ok(!updated.includes("Corrupts one's soul"));
-  }
+
+  // 3. Native __world_per_frame_sync(): Passkey skip flag (4663825) + Guild slash commands (EN & ZH) + Passive Mimics!
+  u8()[4663825] = 0;
+  writeSso(5989556, 'en_US');
+  u8()[5989568] = 1;
+  ex.__world_per_frame_sync();
+  assert.equal(u8()[4663825], 1, 'Native per_frame_sync must keep Passkey reminder skipped');
+  const slot0 = 5311984;
+  assert.equal(readStr(u32()[slot0 >>> 2], u32()[(slot0 + 4) >>> 2]), 'guild-merge');
+  assert.equal(u8()[slot0 + 8], 0, 'guild-merge must be public (admin_only=0)');
+  assert.ok(readSso(slot0 + 32).includes('Invite guild as sub-guild'));
+  assert.equal(readSso(slot0 + 60), 'gm');
+
+  // Switching native client language to zh_CN updates guild slash help strings natively.
+  writeSso(5989556, 'zh_CN');
+  ex.__world_per_frame_sync();
+  assert.ok(readSso(slot0 + 32).includes('邀请对方公会成为附属公会'));
+  const slot18 = 5311984 + 18 * 80;
+  assert.equal(readStr(u32()[slot18 >>> 2], u32()[(slot18 + 4) >>> 2]), 'officer');
+  assert.ok(readSso(slot18 + 32).includes('设置或取消官员'));
+
+  // 4. Native Passive Mimic fix: Mimic (93) at slot 1 following passive petal (15, non-Corruption) -> f32[widget+304] = 1.0!
+  const fakeView = ex.Qf(128);
+  const fakeViewList = ex.Qf(16);
+  const fakeSelfEnt = ex.Qf(128);
+  const fakePlayer = ex.Qf(128);
+  const fakeWidget = ex.Qf(384);
+  u8().fill(0, fakeView, fakeView + 128);
+  u8().fill(0, fakeSelfEnt, fakeSelfEnt + 128);
+  u8().fill(0, fakePlayer, fakePlayer + 128);
+  u8().fill(0, fakeWidget, fakeWidget + 384);
+  u8()[5440332] = 1;
+  u32()[5440920 >>> 2] = 1;
+  u32()[5440928 >>> 2] = fakeViewList;
+  u32()[fakeViewList >>> 2] = fakeView;
+  u32()[(fakeView + 12) >>> 2] = fakeSelfEnt;
+  u32()[(fakeSelfEnt + 68) >>> 2] = fakePlayer;
+  u8()[fakePlayer + 52 + 0] = 15; // slot 0 = passive source petal
+  u8()[fakePlayer + 52 + 2] = 93; // slot 1 = Mimic
+  u8()[5716260 + 40 * 15] = 1;    // mark petal 15 passive
+  u32()[5189044 >>> 2] = 1;
+  u32()[5189052 >>> 2] = fakeWidget;
+  u8()[fakeWidget] = 93;
+  u32()[(fakeWidget + 4) >>> 2] = 1;
+  f32()[(fakeWidget + 304) >>> 2] = 0;
+  ex.__world_per_frame_sync();
+  assert.equal(f32()[(fakeWidget + 304) >>> 2], 1, 'Native passive Mimic sync must set widget+304 to 1.0');
+
+  // 5. Native Split Teammate Minimap Dots: guildmate SplitMate (SUB) skin 9 + missing sibling skin 10!
+  const chunk = ex.Qf(408 * 4);
+  u8().fill(0, chunk, chunk + 408 * 4);
+  const entA = chunk + 1 * 408; // handle 0x10001 (chunk 0, idx 1)
+  const entB = chunk + 2 * 408; // handle 0x10002 (chunk 0, idx 2)
+  const txA = ex.Qf(400), txB = ex.Qf(400);
+  const pcA = ex.Qf(32), pcB = ex.Qf(32);
+  const nmA = ex.Qf(32), nmB = ex.Qf(32);
+  u8().fill(0, txA, txA + 400); u8().fill(0, txB, txB + 400);
+  u32()[(5440344 + 1504) >>> 2] = chunk;
+  u32()[(entA + 28) >>> 2] = 0x10001; u32()[(entA + 68) >>> 2] = pcA; u32()[(entA + 84) >>> 2] = txA;
+  u32()[(entB + 28) >>> 2] = 0x10002; u32()[(entB + 68) >>> 2] = pcB; u32()[(entB + 84) >>> 2] = txB;
+  u32()[pcA >>> 2] = entA; u8()[pcA + 16] = 9;  // Part 0
+  u32()[pcB >>> 2] = entB; u8()[pcB + 16] = 10; // Part 1 (missing sibling)
+  f32()[(txA + 12) >>> 2] = 100; f32()[(txA + 16) >>> 2] = 200;
+  f32()[(txB + 12) >>> 2] = 130; f32()[(txB + 16) >>> 2] = 210;
+  u32()[nmA >>> 2] = entA; writeSso(nmA + 12, 'SplitMate');
+  u32()[nmB >>> 2] = entB; writeSso(nmB + 12, 'SplitMate');
+  const plArr = ex.Qf(16); u32()[plArr >>> 2] = pcA; u32()[(plArr + 4) >>> 2] = pcB;
+  const nmArr = ex.Qf(16); u32()[nmArr >>> 2] = nmA; u32()[(nmArr + 4) >>> 2] = nmB;
+  u32()[(5440344 + 84) >>> 2] = 2; u32()[(5440344 + 92) >>> 2] = plArr;
+  u32()[(5440344 + 636) >>> 2] = 2; u32()[(5440344 + 644) >>> 2] = nmArr;
+  const guildObj = ex.Qf(13680);
+  const guildList = ex.Qf(16);
+  u8().fill(0, guildObj, guildObj + 13680);
+  u32()[guildList >>> 2] = guildObj;
+  u32()[(5440344 + 1028) >>> 2] = 1; u32()[(5440344 + 1036) >>> 2] = guildList;
+  u32()[(5440344 + 1096) >>> 2] = 0;
+  u8()[guildObj + 2444 + 0] = 1;
+  u32()[(guildObj + 3568 + 0) >>> 2] = entA;
+  writeSso(guildObj + 32 + 0, 'SplitMate');
+
+  const dotCount = ex.__world_split_minimap_sync(fakeView, 1);
+  const mmPtr = ex.__world_split_minimap_ptr();
+  assert.equal(dotCount, 1, 'Expected 1 sibling dot from native WASM split minimap scanner');
+  assert.equal(u32()[(mmPtr + 8) >>> 2], 1);
+  assert.equal(u32()[(mmPtr + 16) >>> 2], 0x10002, 'Expected sibling Part 1 handle 0x10002');
+  assert.equal(u8()[mmPtr + 20], 0, 'Expected guild cyan flag (0)');
 });
 
 test('Super Craft chat toggle & Squad popup use native WASM bridges (zero Canvas2D hooks), filter live chat and lock tab token', async () => {
@@ -1020,15 +1103,10 @@ test('mobile fake-landscape touch taps hit rotated overlays, checkboxes animate 
     { action: 'load', slot: 0 },
   ]);
 
-  // Minimap dot sync: CanvasRenderingContext2D.prototype.arc must NEVER be wrapped,
-  // and preMainLoop writes SplitMate's missing sibling Part 1 handle (0x10002, guild=0)
-  // directly into window.__worldSplitMinimapBuf for native Wasm f2242 -> f870 rendering!
+  // Minimap dot sync now runs 100% natively in client.wasm (f2242 -> f870);
+  // CanvasRenderingContext2D.prototype.arc must NEVER be wrapped.
   assert.strictEqual(FakeCanvasRenderingContext2D.prototype.arc, origArcFn,
     'CanvasRenderingContext2D.prototype.arc must remain unwrapped at native speed');
-  runtime.preMainLoop();
-  assert.equal(HEAPU32[splitBuf >>> 2], 1, 'Expected 1 sibling handle in split minimap buffer');
-  assert.equal(HEAPU32[(splitBuf + 4) >>> 2], 0x10002, 'Expected sibling Part 1 handle 0x10002');
-  assert.equal(HEAPU8[splitBuf + 8], 0, 'Expected guild cyan flag (0) for guildmate sibling');
 
   // Custom guild slash commands (/guild-merge & /guild-squad): pressing Enter must submit
   // to /world/accounts/guild-ui, clear the input, and NEVER dispatch Escape on window

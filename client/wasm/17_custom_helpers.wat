@@ -2881,3 +2881,1987 @@
     i32.const 16
     i32.add
     global.set $g0)
+  ;; ============================================================================
+  ;; Native WASM Migrations (zero JS heap patching in web/local.js):
+  ;;   1. $f_world_patch_corruption_descriptions (called at start of Of/ctors)
+  ;;   2. $f_world_sync_guild_slash_commands     (called per-frame, O(1) fast path)
+  ;;   3. $f_world_sync_passive_mimics           (called per-frame via $f_world_per_frame_sync)
+  ;;   4. $f_world_draw_split_teammate_minimap_dots (called natively inside f2242)
+  ;; Static read-only string/descriptor segment lives at 11824608 (16 KiB).
+  ;; ============================================================================
+  (func $f_world_patch_corruption_descriptions (type $t11)
+    (local $key_ptr i32) (local $key_len i32) (local $tab i32) (local $cnt i32)
+    (local $idx i32) (local $desc i32) (local $entry i32) (local $cptr i32) (local $clen i32)
+    (local $pos i32) (local $limit i32) (local $vstart i32) (local $vend i32)
+    (local $rptr i32) (local $rlen i32) (local $new_len i32) (local $new_ptr i32) (local $ch i32)
+    i32.const 11824608
+    i32.load offset=0
+    local.set $key_ptr
+    i32.const 11824608
+    i32.load offset=4
+    local.set $key_len
+    i32.const 11824608
+    i32.load offset=8
+    local.set $tab
+    i32.const 11824608
+    i32.load offset=12
+    local.set $cnt
+    i32.const 0
+    local.set $idx
+    block $all_done
+      loop $next_lang
+        local.get $idx
+        local.get $cnt
+        i32.ge_u
+        br_if $all_done
+        local.get $tab
+        local.get $idx
+        i32.const 12
+        i32.mul
+        i32.add
+        local.tee $desc
+        i32.load offset=0
+        i32.const 16
+        i32.mul
+        i32.const 4418320
+        i32.add
+        local.tee $entry
+        i32.load offset=8
+        local.set $cptr
+        local.get $entry
+        i32.load offset=12
+        local.set $clen
+        block $skip_entry
+          local.get $cptr
+          i32.eqz
+          br_if $skip_entry
+          local.get $clen
+          local.get $key_len
+          i32.le_u
+          br_if $skip_entry
+          local.get $clen
+          local.get $key_len
+          i32.sub
+          local.set $limit
+          i32.const 0
+          local.set $pos
+          block $found_key
+            loop $scan_key
+              local.get $pos
+              local.get $limit
+              i32.gt_u
+              br_if $skip_entry
+              ;; Fast first-byte check ('P' == 80) before memcmp
+              local.get $cptr
+              local.get $pos
+              i32.add
+              i32.load8_u
+              i32.const 80
+              i32.eq
+              if $first_match
+                local.get $cptr
+                local.get $pos
+                i32.add
+                local.get $key_ptr
+                local.get $key_len
+                call $f0378_memcmp
+                i32.eqz
+                br_if $found_key
+              end
+              local.get $pos
+              i32.const 1
+              i32.add
+              local.set $pos
+              br $scan_key
+            end
+          end
+          local.get $pos
+          local.get $key_len
+          i32.add
+          local.tee $vstart
+          local.set $vend
+          block $found_eol
+            loop $scan_eol
+              local.get $vend
+              local.get $clen
+              i32.ge_u
+              br_if $found_eol
+              local.get $cptr
+              local.get $vend
+              i32.add
+              i32.load8_u
+              local.tee $ch
+              i32.const 10
+              i32.eq
+              local.get $ch
+              i32.const 13
+              i32.eq
+              i32.or
+              br_if $found_eol
+              local.get $vend
+              i32.const 1
+              i32.add
+              local.set $vend
+              br $scan_eol
+            end
+          end
+          local.get $desc
+          i32.load offset=4
+          local.set $rptr
+          local.get $desc
+          i32.load offset=8
+          local.set $rlen
+          local.get $clen
+          local.get $vend
+          local.get $vstart
+          i32.sub
+          i32.sub
+          local.get $rlen
+          i32.add
+          local.tee $new_len
+          call $f0369_malloc
+          local.tee $new_ptr
+          i32.eqz
+          br_if $skip_entry
+          local.get $new_ptr
+          local.get $cptr
+          local.get $vstart
+          call $f0365_memcpy
+          drop
+          local.get $new_ptr
+          local.get $vstart
+          i32.add
+          local.get $rptr
+          local.get $rlen
+          call $f0365_memcpy
+          drop
+          local.get $clen
+          local.get $vend
+          i32.gt_u
+          if $copy_tail
+            local.get $new_ptr
+            local.get $vstart
+            i32.add
+            local.get $rlen
+            i32.add
+            local.get $cptr
+            local.get $vend
+            i32.add
+            local.get $clen
+            local.get $vend
+            i32.sub
+            call $f0365_memcpy
+            drop
+          end
+          local.get $entry
+          local.get $new_ptr
+          i32.store offset=8
+          local.get $entry
+          local.get $new_len
+          i32.store offset=12
+        end
+        local.get $idx
+        i32.const 1
+        i32.add
+        local.set $idx
+        br $next_lang
+      end
+    end)
+  (func $f_world_sync_guild_slash_commands (type $t11)
+    (local $locale i32) (local $lptr i32) (local $llen i32) (local $flag i32)
+    (local $tab i32) (local $cnt i32) (local $idx i32) (local $desc i32)
+    (local $entry i32) (local $tptr i32) (local $tlen i32) (local $j i32) (local $ilen i32)
+    ;; Require native Table-2 command array at 5311984 to be initialized
+    i32.const 5312056
+    i32.load
+    i32.const 40
+    i32.ne
+    if $not_ready_id
+      return
+    end
+    i32.const 5311984
+    i32.load
+    i32.eqz
+    if $not_ready_ptr
+      return
+    end
+    ;; Detect client locale (1 = zh*, 0 = en/other) from native SSO string at 5989556/5989568
+    i32.const 0
+    local.set $locale
+    i32.const 5989568
+    i32.load8_u
+    if $lang_ready
+      i32.const 5989567
+      i32.load8_s
+      local.tee $flag
+      i32.const 0
+      i32.lt_s
+      if $long_lang
+        i32.const 5989556
+        i32.load
+        local.set $lptr
+        i32.const 5989560
+        i32.load
+        local.set $llen
+      else
+        i32.const 5989556
+        local.set $lptr
+        local.get $flag
+        local.set $llen
+      end
+      local.get $llen
+      i32.const 2
+      i32.ge_u
+      local.get $lptr
+      i32.const 0
+      i32.ne
+      i32.and
+      if $chk_zh
+        local.get $lptr
+        i32.load8_u offset=0
+        i32.const 32
+        i32.or
+        i32.const 122
+        i32.eq
+        local.get $lptr
+        i32.load8_u offset=1
+        i32.const 32
+        i32.or
+        i32.const 104
+        i32.eq
+        i32.and
+        if $is_zh
+          i32.const 1
+          local.set $locale
+        end
+      end
+    end
+    local.get $locale
+    global.get $g_world_slash_locale
+    i32.eq
+    if $unchanged
+      return
+    end
+    i32.const 11824608
+    i32.load offset=16
+    local.set $tab
+    i32.const 11824608
+    i32.load offset=20
+    local.set $cnt
+    i32.const 0
+    local.set $idx
+    block $slash_done
+      loop $slash_loop
+        local.get $idx
+        local.get $cnt
+        i32.ge_u
+        br_if $slash_done
+        local.get $tab
+        local.get $idx
+        i32.const 36
+        i32.mul
+        i32.add
+        local.tee $desc
+        i32.load offset=0
+        i32.const 80
+        i32.mul
+        i32.const 5311984
+        i32.add
+        local.set $entry
+        ;; +0 name_ptr, +4 name_len, +8 admin_only=0, +16 width_valid=0
+        local.get $entry
+        local.get $desc
+        i32.load offset=4
+        i32.store offset=0
+        local.get $entry
+        local.get $desc
+        i32.load offset=8
+        i32.store offset=4
+        local.get $entry
+        i32.const 0
+        i32.store8 offset=8
+        local.get $entry
+        i32.const 0
+        i32.store8 offset=16
+        ;; +32 display_text (libc++ std::string assigned cleanly via $f0415_assignStringBytes)
+        local.get $locale
+        if $pick_zh
+          local.get $desc
+          i32.load offset=20
+          local.set $tptr
+          local.get $desc
+          i32.load offset=24
+          local.set $tlen
+        else
+          local.get $desc
+          i32.load offset=12
+          local.set $tptr
+          local.get $desc
+          i32.load offset=16
+          local.set $tlen
+        end
+        local.get $entry
+        i32.const 32
+        i32.add
+        local.get $tptr
+        local.get $tlen
+        call $f0415_assignStringBytes
+        ;; +60..+71 initials SSO std::string
+        local.get $desc
+        i32.load8_u offset=35
+        local.set $ilen
+        i32.const 0
+        local.set $j
+        loop $init_copy
+          local.get $entry
+          i32.const 60
+          i32.add
+          local.get $j
+          i32.add
+          local.get $j
+          local.get $ilen
+          i32.lt_u
+          if $r1 (result i32)
+            local.get $desc
+            i32.const 28
+            i32.add
+            local.get $j
+            i32.add
+            i32.load8_u
+          else
+            i32.const 0
+          end
+          i32.store8
+          local.get $j
+          i32.const 1
+          i32.add
+          local.tee $j
+          i32.const 11
+          i32.lt_u
+          br_if $init_copy
+        end
+        local.get $entry
+        local.get $ilen
+        i32.store8 offset=71
+        local.get $idx
+        i32.const 1
+        i32.add
+        local.set $idx
+        br $slash_loop
+      end
+    end
+    local.get $locale
+    global.set $g_world_slash_locale)
+  (func $f_world_sync_passive_mimics (type $t11)
+    (local $view i32) (local $entity i32) (local $player i32)
+    (local $extra i32) (local $row_size i32) (local $equip i32)
+    (local $cnt i32) (local $widget i32) (local $idx i32)
+    (local $slot i32) (local $prev_slot i32) (local $src i32)
+    i32.const 5440332
+    i32.load8_u
+    i32.eqz
+    if $inactive
+      return
+    end
+    i32.const 5440920
+    i32.load
+    i32.eqz
+    if $no_views
+      return
+    end
+    i32.const 5440928
+    i32.load
+    local.tee $view
+    i32.eqz
+    if $no_view_list
+      return
+    end
+    local.get $view
+    i32.load
+    local.tee $view
+    i32.eqz
+    if $no_view
+      return
+    end
+    local.get $view
+    i32.load offset=12
+    local.tee $entity
+    i32.eqz
+    if $no_ent
+      return
+    end
+    local.get $entity
+    i32.load offset=68
+    local.tee $player
+    i32.eqz
+    if $no_player
+      return
+    end
+    ;; Highest unlocked extra slot in talent bits 7..11
+    local.get $player
+    i32.load8_u offset=33
+    i32.const 7
+    i32.shr_u
+    local.get $player
+    i32.load8_u offset=34
+    i32.const 15
+    i32.and
+    i32.const 1
+    i32.shl
+    i32.or
+    local.set $extra
+    i32.const 37
+    local.get $extra
+    i32.clz
+    i32.sub
+    local.set $row_size
+    local.get $player
+    i32.const 52
+    i32.add
+    local.set $equip
+    i32.const 5189044
+    i32.load
+    local.tee $cnt
+    i32.eqz
+    if $no_widgets
+      return
+    end
+    i32.const 5189052
+    i32.load
+    local.tee $widget
+    i32.eqz
+    if $null_widgets
+      return
+    end
+    i32.const 0
+    local.set $idx
+    block $mimic_done
+      loop $mimic_loop
+        local.get $idx
+        local.get $cnt
+        i32.ge_u
+        br_if $mimic_done
+        local.get $widget
+        i32.load8_u
+        i32.const 93
+        i32.eq
+        if $is_mimic
+          local.get $widget
+          local.get $widget
+          i32.load8_u offset=376
+          i32.const 6
+          i32.eq
+          if $r2 (result i32)
+            i32.const 328
+          else
+            i32.const 4
+          end
+          i32.add
+          i32.load
+          local.tee $slot
+          local.get $row_size
+          i32.lt_u
+          if $in_row
+            local.get $equip
+            local.get $slot
+            i32.const 1
+            i32.shl
+            i32.add
+            i32.load8_u
+            i32.const 93
+            i32.eq
+            if $slot_is_mimic
+              local.get $slot
+              i32.eqz
+              if $r3 (result i32)
+                local.get $row_size
+                i32.const 1
+                i32.sub
+              else
+                local.get $slot
+                i32.const 1
+                i32.sub
+              end
+              local.set $prev_slot
+              local.get $equip
+              local.get $prev_slot
+              i32.const 1
+              i32.shl
+              i32.add
+              i32.load8_u
+              local.tee $src
+              i32.const 0
+              i32.ne
+              local.get $src
+              i32.const 80
+              i32.ne
+              i32.and
+              if $valid_src
+                i32.const 5716260
+                local.get $src
+                i32.const 40
+                i32.mul
+                i32.add
+                i32.load8_u
+                if $is_passive
+                  local.get $widget
+                  f32.const 1.0
+                  f32.store offset=304
+                end
+              end
+            end
+          end
+        end
+        local.get $widget
+        i32.const 384
+        i32.add
+        local.set $widget
+        local.get $idx
+        i32.const 1
+        i32.add
+        local.set $idx
+        br $mimic_loop
+      end
+    end)
+  (func $f_world_per_frame_sync (type $t11)
+    ;; Keep Passkey reminder skipped natively even after account reset
+    i32.const 4663825
+    i32.const 1
+    i32.store8
+    call $f_world_sync_guild_slash_commands
+    call $f_world_sync_passive_mimics)
+  ;; ============================================================================
+  ;; Native WASM Split-Teammate Minimap Dot Scanner & Renderer (replaces both
+  ;; web/catalog.js applySplitTeammateMinimapDots & web/local.js JS scanner).
+  ;; Scratch buffer ($g_world_split_mm_ptr, 4096 B):
+  ;;   0..7:     f64 last_scan_ms
+  ;;   8..11:    u32 dot_count (0..30)
+  ;;   12:       u8  has_scanned
+  ;;   16..255:  30 x 8B cached dots { u32 handle, u8 is_squad }
+  ;;   256..319: self entities { u32 count, u32[12] ents }
+  ;;   320..383: native squad entities { u32 count, u32[8] ents }
+  ;;   384..1215: native guild entities { u32 count, u32[200] ents }
+  ;;   1216..1999: candidates { u32 count, 32 x 24B (ent, skin, is_squad, fb_sso, nptr, nlen) }
+  ;;   2048..3075: split players { u32 count, 64 x 16B (ent, skin, nptr, nlen) }
+  ;;   3072..3199: f64/u32 temp coords & best-per-skin table
+  ;; ============================================================================
+  (func $f_world_split_mm_ptr (type $t8) (result i32)
+    (local $ptr i32)
+    global.get $g_world_split_mm_ptr
+    local.tee $ptr
+    if $ready
+      local.get $ptr
+      return
+    end
+    i32.const 4096
+    call $f0369_malloc
+    local.tee $ptr
+    i32.eqz
+    if $oom
+      i32.const 0
+      return
+    end
+    local.get $ptr
+    i32.const 0
+    i32.const 4096
+    call $f0396_memset
+    drop
+    local.get $ptr
+    global.set $g_world_split_mm_ptr
+    local.get $ptr)
+  (func $f_world_split_mm_resolve_handle (type $t2) (param $handle i32) (result i32)
+    (local $chunk i32) (local $ent i32)
+    local.get $handle
+    i32.const 32768
+    i32.lt_u
+    if $bad_h
+      i32.const 0
+      return
+    end
+    i32.const 5441848
+    local.get $handle
+    i32.const 7
+    i32.shr_u
+    i32.const 252
+    i32.and
+    i32.add
+    i32.load
+    local.tee $chunk
+    i32.eqz
+    if $no_chunk
+      i32.const 0
+      return
+    end
+    local.get $chunk
+    local.get $handle
+    i32.const 511
+    i32.and
+    i32.const 408
+    i32.mul
+    i32.add
+    local.tee $ent
+    i32.load offset=28
+    local.get $handle
+    i32.xor
+    i32.const 32767
+    i32.gt_u
+    if $stale_gen
+      i32.const 0
+      return
+    end
+    local.get $ent)
+  ;; Read libc++ 12B SSO string into out_ptr (+0 ptr, +4 len). Returns len (0 if invalid).
+  (func $f_world_split_mm_read_sso (type $t4) (param $sso i32) (param $out i32) (result i32)
+    (local $flag i32) (local $sptr i32) (local $slen i32)
+    local.get $sso
+    i32.eqz
+    if $null_sso
+      local.get $out
+      i32.const 0
+      i32.store offset=0
+      local.get $out
+      i32.const 0
+      i32.store offset=4
+      i32.const 0
+      return
+    end
+    local.get $sso
+    i32.load8_s offset=11
+    local.tee $flag
+    i32.const 0
+    i32.lt_s
+    if $is_long
+      local.get $sso
+      i32.load offset=0
+      local.set $sptr
+      local.get $sso
+      i32.load offset=4
+      local.set $slen
+    else
+      local.get $sso
+      local.set $sptr
+      local.get $flag
+      local.set $slen
+    end
+    local.get $slen
+    i32.eqz
+    local.get $slen
+    i32.const 128
+    i32.gt_u
+    i32.or
+    local.get $sptr
+    i32.eqz
+    i32.or
+    if $bad_str
+      local.get $out
+      i32.const 0
+      i32.store offset=0
+      local.get $out
+      i32.const 0
+      i32.store offset=4
+      i32.const 0
+      return
+    end
+    local.get $out
+    local.get $sptr
+    i32.store offset=0
+    local.get $out
+    local.get $slen
+    i32.store offset=4
+    local.get $slen)
+  ;; Strip trailing " (TAG)" sub-guild suffix from (ptr, len), returning stripped length.
+  (func $f_world_split_mm_strip_tag_len (type $t4) (param $ptr i32) (param $len i32) (result i32)
+    (local $i i32)
+    local.get $len
+    i32.const 4
+    i32.lt_u
+    if $too_short
+      local.get $len
+      return
+    end
+    local.get $ptr
+    local.get $len
+    i32.const 1
+    i32.sub
+    i32.add
+    i32.load8_u
+    i32.const 41
+    i32.ne
+    if $not_rparen
+      local.get $len
+      return
+    end
+    local.get $len
+    i32.const 2
+    i32.sub
+    local.set $i
+    block $scan_done
+      loop $scan_back
+        local.get $i
+        i32.const 1
+        i32.lt_s
+        br_if $scan_done
+        local.get $ptr
+        local.get $i
+        i32.add
+        i32.load8_u
+        i32.const 32
+        i32.eq
+        if $is_space
+          local.get $ptr
+          local.get $i
+          i32.const 1
+          i32.add
+          i32.add
+          i32.load8_u
+          i32.const 40
+          i32.eq
+          if $found_open
+            local.get $i
+            return
+          end
+        end
+        local.get $i
+        i32.const 1
+        i32.sub
+        local.set $i
+        br $scan_back
+      end
+    end
+    local.get $len)
+  ;; Read finite world (x, y) into f64[2] at $out. Returns 1 if valid, 0 otherwise.
+  (func $f_world_split_mm_read_pos (type $t4) (param $ent i32) (param $out i32) (result i32)
+    (local $tx i32) (local $x f64) (local $y f64)
+    local.get $ent
+    i32.eqz
+    if $null_ent
+      i32.const 0
+      return
+    end
+    local.get $ent
+    i32.load offset=84
+    local.tee $tx
+    i32.eqz
+    if $null_tx
+      i32.const 0
+      return
+    end
+    local.get $tx
+    i32.load8_u offset=352
+    if $use_f64
+      local.get $tx
+      f64.load offset=360
+      local.set $x
+      local.get $tx
+      f64.load offset=368
+      local.set $y
+    else
+      local.get $tx
+      f32.load offset=12
+      f64.promote_f32
+      local.set $x
+      local.get $tx
+      f32.load offset=16
+      f64.promote_f32
+      local.set $y
+    end
+    local.get $x
+    local.get $x
+    f64.sub
+    f64.const 0.0
+    f64.eq
+    local.get $y
+    local.get $y
+    f64.sub
+    f64.const 0.0
+    f64.eq
+    i32.and
+    i32.eqz
+    if $non_finite
+      i32.const 0
+      return
+    end
+    local.get $out
+    local.get $x
+    f64.store offset=0
+    local.get $out
+    local.get $y
+    f64.store offset=8
+    i32.const 1)
+  ;; Check if $val appears in u32 array { count @ arr, items @ arr+4 }.
+  (func $f_world_split_mm_in_list (type $t4) (param $arr i32) (param $val i32) (result i32)
+    (local $cnt i32) (local $i i32)
+    local.get $arr
+    i32.load
+    local.tee $cnt
+    i32.eqz
+    if $empty
+      i32.const 0
+      return
+    end
+    i32.const 0
+    local.set $i
+    loop $chk
+      local.get $arr
+      i32.const 4
+      i32.add
+      local.get $i
+      i32.const 2
+      i32.shl
+      i32.add
+      i32.load
+      local.get $val
+      i32.eq
+      if $hit
+        i32.const 1
+        return
+      end
+      local.get $i
+      i32.const 1
+      i32.add
+      local.tee $i
+      local.get $cnt
+      i32.lt_u
+      br_if $chk
+    end
+    i32.const 0)
+  (func $f_world_sync_split_teammate_minimap_dots (type $t4) (param $self_view i32) (param $force i32) (result i32)
+    (local $buf i32) (local $now f64) (local $i i32) (local $j i32) (local $cnt i32)
+    (local $ptr i32) (local $ent i32) (local $pc i32) (local $skin i32) (local $bank i32)
+    (local $slot i32) (local $handle i32) (local $cand_cnt i32) (local $sp_cnt i32)
+    (local $cptr i32) (local $sptr i32) (local $nptr i32) (local $nlen i32)
+    (local $min_s i32) (local $max_s i32) (local $mask i32) (local $dot_cnt i32)
+    (local $is_sq i32) (local $nat_list i32) (local $sidx i32) (local $dx f64) (local $dy f64)
+    (local $dsq f64) (local $best_h i32) (local $dup i32)
+    call $f_world_split_mm_ptr
+    local.tee $buf
+    i32.eqz
+    if $no_buf
+      i32.const 0
+      return
+    end
+    i32.const 5440332
+    i32.load8_u
+    i32.eqz
+    if $world_off
+      local.get $buf
+      i32.const 0
+      i32.store offset=8
+      local.get $buf
+      i32.const 0
+      i32.store8 offset=12
+      i32.const 0
+      return
+    end
+    call $f0375_readClock
+    local.set $now
+    local.get $force
+    i32.eqz
+    local.get $buf
+    i32.load8_u offset=12
+    i32.and
+    if $check_throttle
+      local.get $now
+      local.get $buf
+      f64.load offset=0
+      f64.sub
+      f64.const 150.0
+      f64.lt
+      if $skip_scan
+        local.get $buf
+        i32.load offset=8
+        return
+      end
+    end
+    local.get $buf
+    local.get $now
+    f64.store offset=0
+    local.get $buf
+    i32.const 1
+    i32.store8 offset=12
+    ;; Reset temp counts
+    local.get $buf
+    i32.const 0
+    i32.store offset=256
+    local.get $buf
+    i32.const 0
+    i32.store offset=320
+    local.get $buf
+    i32.const 0
+    i32.store offset=384
+    local.get $buf
+    i32.const 0
+    i32.store offset=1216
+    local.get $buf
+    i32.const 0
+    i32.store offset=2048
+    ;; 1. Collect self entities from $self_view (or ECS view list if 0)
+    local.get $self_view
+    i32.eqz
+    if $find_view
+      i32.const 5440920
+      i32.load
+      if $has_v
+        i32.const 5440928
+        i32.load
+        local.tee $ptr
+        if $v_ptr
+          local.get $ptr
+          i32.load
+          local.set $self_view
+        end
+      end
+    end
+    local.get $self_view
+    if $has_self_view
+      local.get $self_view
+      i32.load offset=12
+      local.tee $ent
+      if $add_follow
+        local.get $buf
+        local.get $ent
+        i32.store offset=260
+        local.get $buf
+        i32.const 1
+        i32.store offset=256
+      end
+      local.get $self_view
+      i32.load offset=80
+      local.tee $cnt
+      i32.const 0
+      i32.gt_u
+      local.get $cnt
+      i32.const 8
+      i32.le_u
+      i32.and
+      if $has_self_splits
+        local.get $self_view
+        i32.load offset=88
+        local.tee $ptr
+        if $valid_sp_list
+          i32.const 0
+          local.set $i
+          loop $self_sp_loop
+            local.get $ptr
+            local.get $i
+            i32.const 12
+            i32.mul
+            i32.add
+            i32.load
+            local.tee $ent
+            if $push_self_sp
+              local.get $buf
+              i32.load offset=256
+              local.tee $j
+              i32.const 12
+              i32.lt_u
+              if $room_self
+                local.get $buf
+                i32.const 260
+                i32.add
+                local.get $j
+                i32.const 2
+                i32.shl
+                i32.add
+                local.get $ent
+                i32.store
+                local.get $buf
+                local.get $j
+                i32.const 1
+                i32.add
+                i32.store offset=256
+              end
+            end
+            local.get $i
+            i32.const 1
+            i32.add
+            local.tee $i
+            local.get $cnt
+            i32.lt_u
+            br_if $self_sp_loop
+          end
+        end
+      end
+    end
+    ;; 2. Collect Squad split candidates + native squad entity list
+    i32.const 5441440
+    i32.load
+    if $has_squad
+      i32.const 5441448
+      i32.load
+      local.tee $ptr
+      if $sq_list
+        local.get $ptr
+        i32.load
+        local.tee $ptr
+        if $sq_obj
+          i32.const 0
+          local.set $i
+          loop $sq_loop
+            local.get $ptr
+            i32.const 204
+            i32.add
+            local.get $i
+            i32.add
+            i32.load8_u
+            i32.const 1
+            i32.and
+            if $sq_occ
+              local.get $ptr
+              i32.const 12
+              i32.add
+              local.get $i
+              i32.const 2
+              i32.shl
+              i32.add
+              i32.load
+              call $f_world_split_mm_resolve_handle
+              local.tee $ent
+              if $sq_ent
+                ;; Push to squad_native (320)
+                local.get $buf
+                i32.load offset=320
+                local.tee $j
+                i32.const 8
+                i32.lt_u
+                if $room_sqn
+                  local.get $buf
+                  i32.const 324
+                  i32.add
+                  local.get $j
+                  i32.const 2
+                  i32.shl
+                  i32.add
+                  local.get $ent
+                  i32.store
+                  local.get $buf
+                  local.get $j
+                  i32.const 1
+                  i32.add
+                  i32.store offset=320
+                end
+                local.get $ent
+                i32.load offset=68
+                local.tee $pc
+                if $sq_pc
+                  local.get $pc
+                  i32.load8_u offset=16
+                  local.tee $skin
+                  i32.const 9
+                  i32.ge_u
+                  local.get $skin
+                  i32.const 13
+                  i32.le_u
+                  i32.and
+                  if $sq_is_split
+                    local.get $buf
+                    i32.const 256
+                    i32.add
+                    local.get $ent
+                    call $f_world_split_mm_in_list
+                    i32.eqz
+                    if $sq_not_self
+                      local.get $buf
+                      i32.load offset=1216
+                      local.tee $j
+                      i32.const 32
+                      i32.lt_u
+                      if $room_cand_sq
+                        local.get $buf
+                        i32.const 1220
+                        i32.add
+                        local.get $j
+                        i32.const 24
+                        i32.mul
+                        i32.add
+                        local.tee $cptr
+                        local.get $ent
+                        i32.store offset=0
+                        local.get $cptr
+                        local.get $skin
+                        i32.store offset=4
+                        local.get $cptr
+                        i32.const 1
+                        i32.store offset=8
+                        local.get $cptr
+                        i32.const 0
+                        i32.store offset=12
+                        local.get $cptr
+                        i32.const 0
+                        i32.store offset=16
+                        local.get $cptr
+                        i32.const 0
+                        i32.store offset=20
+                        local.get $buf
+                        local.get $j
+                        i32.const 1
+                        i32.add
+                        i32.store offset=1216
+                      end
+                    end
+                  end
+                end
+              end
+            end
+            local.get $i
+            i32.const 1
+            i32.add
+            local.tee $i
+            i32.const 4
+            i32.lt_u
+            br_if $sq_loop
+          end
+        end
+      end
+    end
+    ;; 3. Collect Guild split candidates (200 slots across bank0 + bank1) + native guild list
+    i32.const 5441372
+    i32.load
+    if $has_guild
+      i32.const 5441380
+      i32.load
+      local.tee $ptr
+      if $g_list
+        local.get $ptr
+        i32.load
+        local.tee $ptr
+        if $g_obj
+          i32.const 0
+          local.set $i
+          loop $g_loop
+            local.get $i
+            i32.const 100
+            i32.ge_u
+            if $r4 (result i32)
+              local.get $ptr
+              i32.const 6840
+              i32.add
+            else
+              local.get $ptr
+            end
+            local.set $bank
+            local.get $i
+            i32.const 100
+            i32.ge_u
+            if $r5 (result i32)
+              local.get $i
+              i32.const 100
+              i32.sub
+            else
+              local.get $i
+            end
+            local.set $slot
+            local.get $bank
+            i32.const 2444
+            i32.add
+            local.get $slot
+            i32.add
+            i32.load8_u
+            i32.const 1
+            i32.and
+            if $g_occ
+              local.get $bank
+              i32.const 3568
+              i32.add
+              local.get $slot
+              i32.const 12
+              i32.mul
+              i32.add
+              i32.load
+              local.tee $ent
+              if $g_ent
+                ;; Push to guild_native (384)
+                local.get $buf
+                i32.load offset=384
+                local.tee $j
+                i32.const 200
+                i32.lt_u
+                if $room_gn
+                  local.get $buf
+                  i32.const 388
+                  i32.add
+                  local.get $j
+                  i32.const 2
+                  i32.shl
+                  i32.add
+                  local.get $ent
+                  i32.store
+                  local.get $buf
+                  local.get $j
+                  i32.const 1
+                  i32.add
+                  i32.store offset=384
+                end
+                local.get $ent
+                i32.load offset=68
+                local.tee $pc
+                if $g_pc
+                  local.get $pc
+                  i32.load8_u offset=16
+                  local.tee $skin
+                  i32.const 9
+                  i32.ge_u
+                  local.get $skin
+                  i32.const 13
+                  i32.le_u
+                  i32.and
+                  if $g_is_split
+                    local.get $buf
+                    i32.const 256
+                    i32.add
+                    local.get $ent
+                    call $f_world_split_mm_in_list
+                    i32.eqz
+                    if $g_not_self
+                      local.get $buf
+                      i32.load offset=1216
+                      local.tee $j
+                      i32.const 32
+                      i32.lt_u
+                      if $room_cand_g
+                        local.get $buf
+                        i32.const 1220
+                        i32.add
+                        local.get $j
+                        i32.const 24
+                        i32.mul
+                        i32.add
+                        local.tee $cptr
+                        local.get $ent
+                        i32.store offset=0
+                        local.get $cptr
+                        local.get $skin
+                        i32.store offset=4
+                        local.get $cptr
+                        i32.const 0
+                        i32.store offset=8
+                        local.get $cptr
+                        local.get $bank
+                        i32.const 32
+                        i32.add
+                        local.get $slot
+                        i32.const 12
+                        i32.mul
+                        i32.add
+                        i32.store offset=12
+                        local.get $cptr
+                        i32.const 0
+                        i32.store offset=16
+                        local.get $cptr
+                        i32.const 0
+                        i32.store offset=20
+                        local.get $buf
+                        local.get $j
+                        i32.const 1
+                        i32.add
+                        i32.store offset=1216
+                      end
+                    end
+                  end
+                end
+              end
+            end
+            local.get $i
+            i32.const 1
+            i32.add
+            local.tee $i
+            i32.const 200
+            i32.lt_u
+            br_if $g_loop
+          end
+        end
+      end
+    end
+    ;; Fast exit if no teammate is currently split
+    local.get $buf
+    i32.load offset=1216
+    local.tee $cand_cnt
+    i32.eqz
+    if $no_cands
+      local.get $buf
+      i32.const 0
+      i32.store offset=8
+      i32.const 0
+      return
+    end
+    ;; 4. Scan ECS player components (5440428 count, 5440436 data) for non-self split players
+    i32.const 5440428
+    i32.load
+    local.tee $cnt
+    i32.eqz
+    if $no_players
+      local.get $buf
+      i32.const 0
+      i32.store offset=8
+      i32.const 0
+      return
+    end
+    i32.const 5440436
+    i32.load
+    local.tee $ptr
+    i32.eqz
+    if $null_players
+      local.get $buf
+      i32.const 0
+      i32.store offset=8
+      i32.const 0
+      return
+    end
+    i32.const 0
+    local.set $i
+    loop $pl_loop
+      local.get $ptr
+      local.get $i
+      i32.const 2
+      i32.shl
+      i32.add
+      i32.load
+      local.tee $pc
+      if $pl_pc
+        local.get $pc
+        i32.load8_u offset=16
+        local.tee $skin
+        i32.const 9
+        i32.ge_u
+        local.get $skin
+        i32.const 13
+        i32.le_u
+        i32.and
+        if $pl_split
+          local.get $pc
+          i32.load offset=0
+          local.tee $ent
+          if $pl_ent
+            local.get $buf
+            i32.const 256
+            i32.add
+            local.get $ent
+            call $f_world_split_mm_in_list
+            i32.eqz
+            if $pl_not_self
+              local.get $buf
+              i32.load offset=2048
+              local.tee $j
+              i32.const 64
+              i32.lt_u
+              if $room_sp
+                local.get $buf
+                i32.const 2052
+                i32.add
+                local.get $j
+                i32.const 16
+                i32.mul
+                i32.add
+                local.tee $sptr
+                local.get $ent
+                i32.store offset=0
+                local.get $sptr
+                local.get $skin
+                i32.store offset=4
+                local.get $sptr
+                i32.const 0
+                i32.store offset=8
+                local.get $sptr
+                i32.const 0
+                i32.store offset=12
+                local.get $buf
+                local.get $j
+                i32.const 1
+                i32.add
+                i32.store offset=2048
+              end
+            end
+          end
+        end
+      end
+      local.get $i
+      i32.const 1
+      i32.add
+      local.tee $i
+      local.get $cnt
+      i32.lt_u
+      br_if $pl_loop
+    end
+    local.get $buf
+    i32.load offset=2048
+    local.tee $sp_cnt
+    i32.const 1
+    i32.le_u
+    if $too_few_sp
+      local.get $buf
+      i32.const 0
+      i32.store offset=8
+      i32.const 0
+      return
+    end
+    ;; 5. Scan ECS name components (5440980 count, 5440988 data) and attach (nptr, nlen)
+    i32.const 5440980
+    i32.load
+    local.tee $cnt
+    if $has_names
+      i32.const 5440988
+      i32.load
+      local.tee $ptr
+      if $valid_names
+        i32.const 0
+        local.set $i
+        loop $nm_loop
+          local.get $ptr
+          local.get $i
+          i32.const 2
+          i32.shl
+          i32.add
+          i32.load
+          local.tee $pc
+          if $nm_comp
+            local.get $pc
+            i32.load offset=0
+            local.tee $ent
+            if $nm_ent
+              ;; Match against split_players
+              i32.const 0
+              local.set $j
+              loop $match_sp
+                local.get $buf
+                i32.const 2052
+                i32.add
+                local.get $j
+                i32.const 16
+                i32.mul
+                i32.add
+                local.tee $sptr
+                i32.load offset=0
+                local.get $ent
+                i32.eq
+                if $hit_sp
+                  local.get $pc
+                  i32.const 12
+                  i32.add
+                  local.get $sptr
+                  i32.const 8
+                  i32.add
+                  call $f_world_split_mm_read_sso
+                  drop
+                end
+                local.get $j
+                i32.const 1
+                i32.add
+                local.tee $j
+                local.get $sp_cnt
+                i32.lt_u
+                br_if $match_sp
+              end
+              ;; Match against candidates
+              i32.const 0
+              local.set $j
+              loop $match_cand
+                local.get $buf
+                i32.const 1220
+                i32.add
+                local.get $j
+                i32.const 24
+                i32.mul
+                i32.add
+                local.tee $cptr
+                i32.load offset=0
+                local.get $ent
+                i32.eq
+                if $hit_cand
+                  local.get $pc
+                  i32.const 12
+                  i32.add
+                  local.get $cptr
+                  i32.const 16
+                  i32.add
+                  call $f_world_split_mm_read_sso
+                  drop
+                end
+                local.get $j
+                i32.const 1
+                i32.add
+                local.tee $j
+                local.get $cand_cnt
+                i32.lt_u
+                br_if $match_cand
+              end
+            end
+          end
+          local.get $i
+          i32.const 1
+          i32.add
+          local.tee $i
+          local.get $cnt
+          i32.lt_u
+          br_if $nm_loop
+        end
+      end
+    end
+    ;; 6. Match missing sibling halves for each candidate and build deduplicated dot cache (max 30)
+    i32.const 0
+    local.set $dot_cnt
+    i32.const 0
+    local.set $i
+    block $cands_done
+      loop $cand_loop
+        local.get $i
+        local.get $cand_cnt
+        i32.ge_u
+        br_if $cands_done
+        local.get $buf
+        i32.const 1220
+        i32.add
+        local.get $i
+        i32.const 24
+        i32.mul
+        i32.add
+        local.set $cptr
+        block $next_cand
+          local.get $cptr
+          i32.load offset=16
+          local.set $nptr
+          local.get $cptr
+          i32.load offset=20
+          local.set $nlen
+          ;; Fallback to stripped guild SSO name if ECS name missing
+          local.get $nlen
+          i32.eqz
+          if $try_fb
+            local.get $cptr
+            i32.load offset=12
+            local.get $cptr
+            i32.const 16
+            i32.add
+            call $f_world_split_mm_read_sso
+            local.tee $nlen
+            if $strip_fb
+              local.get $cptr
+              i32.load offset=16
+              local.tee $nptr
+              local.get $nlen
+              call $f_world_split_mm_strip_tag_len
+              local.set $nlen
+            end
+          end
+          local.get $nlen
+          i32.eqz
+          br_if $next_cand
+          ;; Read candidate world position into buf+3072
+          local.get $cptr
+          i32.load offset=0
+          local.tee $ent
+          local.get $buf
+          i32.const 3072
+          i32.add
+          call $f_world_split_mm_read_pos
+          i32.eqz
+          br_if $next_cand
+          local.get $cptr
+          i32.load offset=4
+          local.set $skin
+          local.get $cptr
+          i32.load offset=8
+          local.set $is_sq
+          local.get $buf
+          local.get $is_sq
+          if $r6 (result i32)
+            i32.const 320
+          else
+            i32.const 384
+          end
+          i32.add
+          local.set $nat_list
+          local.get $skin
+          i32.const 10
+          i32.le_u
+          if $two_part
+            i32.const 9
+            local.set $min_s
+            i32.const 10
+            local.set $max_s
+          else
+            i32.const 11
+            local.set $min_s
+            i32.const 13
+            local.set $max_s
+          end
+          i32.const 1
+          local.get $skin
+          i32.const 9
+          i32.sub
+          i32.shl
+          local.set $mask
+          ;; Zero best_handle[0..4] at buf+3144
+          i32.const 0
+          local.set $sidx
+          loop $zero_best
+            local.get $buf
+            i32.const 3144
+            i32.add
+            local.get $sidx
+            i32.const 2
+            i32.shl
+            i32.add
+            i32.const 0
+            i32.store
+            local.get $sidx
+            i32.const 1
+            i32.add
+            local.tee $sidx
+            i32.const 5
+            i32.lt_u
+            br_if $zero_best
+          end
+          ;; Pass A: mark skins already drawn natively by squad/guild
+          i32.const 0
+          local.set $j
+          loop $mark_drawn
+            local.get $buf
+            i32.const 2052
+            i32.add
+            local.get $j
+            i32.const 16
+            i32.mul
+            i32.add
+            local.set $sptr
+            local.get $sptr
+            i32.load offset=12
+            local.get $nlen
+            i32.eq
+            if $len_eq_a
+              local.get $sptr
+              i32.load offset=0
+              local.get $ent
+              i32.ne
+              if $ne_ent_a
+                local.get $nat_list
+                local.get $sptr
+                i32.load offset=0
+                call $f_world_split_mm_in_list
+                if $is_nat_a
+                  local.get $sptr
+                  i32.load offset=8
+                  local.get $nptr
+                  local.get $nlen
+                  call $f0378_memcmp
+                  i32.eqz
+                  if $same_nm_a
+                    local.get $mask
+                    i32.const 1
+                    local.get $sptr
+                    i32.load offset=4
+                    i32.const 9
+                    i32.sub
+                    i32.shl
+                    i32.or
+                    local.set $mask
+                  end
+                end
+              end
+            end
+            local.get $j
+            i32.const 1
+            i32.add
+            local.tee $j
+            local.get $sp_cnt
+            i32.lt_u
+            br_if $mark_drawn
+          end
+          ;; Pass B: find closest missing sibling for each skin in [min_s..max_s]
+          i32.const 0
+          local.set $j
+          loop $find_sibs
+            local.get $buf
+            i32.const 2052
+            i32.add
+            local.get $j
+            i32.const 16
+            i32.mul
+            i32.add
+            local.set $sptr
+            block $skip_sp
+              local.get $sptr
+              i32.load offset=12
+              local.get $nlen
+              i32.ne
+              br_if $skip_sp
+              local.get $sptr
+              i32.load offset=4
+              local.tee $slot
+              local.get $min_s
+              i32.lt_u
+              local.get $slot
+              local.get $max_s
+              i32.gt_u
+              i32.or
+              br_if $skip_sp
+              local.get $slot
+              i32.const 9
+              i32.sub
+              local.set $sidx
+              local.get $mask
+              i32.const 1
+              local.get $sidx
+              i32.shl
+              i32.and
+              br_if $skip_sp
+              local.get $sptr
+              i32.load offset=0
+              local.tee $pc
+              local.get $ent
+              i32.eq
+              br_if $skip_sp
+              local.get $nat_list
+              local.get $pc
+              call $f_world_split_mm_in_list
+              br_if $skip_sp
+              local.get $sptr
+              i32.load offset=8
+              local.get $nptr
+              local.get $nlen
+              call $f0378_memcmp
+              br_if $skip_sp
+              local.get $pc
+              i32.load offset=28
+              local.tee $handle
+              i32.const 32768
+              i32.lt_u
+              br_if $skip_sp
+              local.get $pc
+              local.get $buf
+              i32.const 3088
+              i32.add
+              call $f_world_split_mm_read_pos
+              i32.eqz
+              br_if $skip_sp
+              local.get $buf
+              f64.load offset=3088
+              local.get $buf
+              f64.load offset=3072
+              f64.sub
+              local.set $dx
+              local.get $buf
+              f64.load offset=3096
+              local.get $buf
+              f64.load offset=3080
+              f64.sub
+              local.set $dy
+              local.get $dx
+              local.get $dx
+              f64.mul
+              local.get $dy
+              local.get $dy
+              f64.mul
+              f64.add
+              local.set $dsq
+              local.get $buf
+              i32.const 3144
+              i32.add
+              local.get $sidx
+              i32.const 2
+              i32.shl
+              i32.add
+              i32.load
+              i32.eqz
+              local.get $dsq
+              local.get $buf
+              i32.const 3104
+              i32.add
+              local.get $sidx
+              i32.const 3
+              i32.shl
+              i32.add
+              f64.load
+              f64.lt
+              i32.or
+              if $better_sib
+                local.get $buf
+                i32.const 3104
+                i32.add
+                local.get $sidx
+                i32.const 3
+                i32.shl
+                i32.add
+                local.get $dsq
+                f64.store
+                local.get $buf
+                i32.const 3144
+                i32.add
+                local.get $sidx
+                i32.const 2
+                i32.shl
+                i32.add
+                local.get $handle
+                i32.store
+              end
+            end
+            local.get $j
+            i32.const 1
+            i32.add
+            local.tee $j
+            local.get $sp_cnt
+            i32.lt_u
+            br_if $find_sibs
+          end
+          ;; Emit best siblings into dot cache, deduplicating by handle & preferring Squad pink
+          i32.const 0
+          local.set $sidx
+          loop $emit_sibs
+            local.get $buf
+            i32.const 3144
+            i32.add
+            local.get $sidx
+            i32.const 2
+            i32.shl
+            i32.add
+            i32.load
+            local.tee $best_h
+            if $has_best
+              i32.const 0
+              local.set $dup
+              i32.const 0
+              local.set $j
+              block $dup_done
+                loop $dup_loop
+                  local.get $j
+                  local.get $dot_cnt
+                  i32.ge_u
+                  br_if $dup_done
+                  local.get $buf
+                  i32.const 16
+                  i32.add
+                  local.get $j
+                  i32.const 3
+                  i32.shl
+                  i32.add
+                  local.tee $ptr
+                  i32.load offset=0
+                  local.get $best_h
+                  i32.eq
+                  if $found_dup
+                    local.get $is_sq
+                    if $upgrade_sq
+                      local.get $ptr
+                      i32.const 1
+                      i32.store8 offset=4
+                    end
+                    i32.const 1
+                    local.set $dup
+                    br $dup_done
+                  end
+                  local.get $j
+                  i32.const 1
+                  i32.add
+                  local.set $j
+                  br $dup_loop
+                end
+              end
+              local.get $dup
+              i32.eqz
+              local.get $dot_cnt
+              i32.const 30
+              i32.lt_u
+              i32.and
+              if $append_dot
+                local.get $buf
+                i32.const 16
+                i32.add
+                local.get $dot_cnt
+                i32.const 3
+                i32.shl
+                i32.add
+                local.tee $ptr
+                local.get $best_h
+                i32.store offset=0
+                local.get $ptr
+                local.get $is_sq
+                i32.store8 offset=4
+                local.get $dot_cnt
+                i32.const 1
+                i32.add
+                local.set $dot_cnt
+              end
+            end
+            local.get $sidx
+            i32.const 1
+            i32.add
+            local.tee $sidx
+            i32.const 5
+            i32.lt_u
+            br_if $emit_sibs
+          end
+        end
+        local.get $i
+        i32.const 1
+        i32.add
+        local.set $i
+        br $cand_loop
+      end
+    end
+    local.get $buf
+    local.get $dot_cnt
+    i32.store offset=8
+    local.get $dot_cnt)
+  (func $f_world_draw_split_teammate_minimap_dots (type $t0) (param $ctx984 i32) (param $self_view i32)
+    (local $buf i32) (local $cnt i32) (local $i i32) (local $slot i32)
+    (local $ent i32) (local $tx i32) (local $pc i32) (local $rgb i32)
+    local.get $self_view
+    i32.const 0
+    call $f_world_sync_split_teammate_minimap_dots
+    local.tee $cnt
+    i32.eqz
+    if $no_dots
+      return
+    end
+    call $f_world_split_mm_ptr
+    local.set $buf
+    i32.const 0
+    local.set $i
+    block $draw_done
+      loop $draw_loop
+        local.get $i
+        local.get $cnt
+        i32.ge_u
+        br_if $draw_done
+        local.get $buf
+        i32.const 16
+        i32.add
+        local.get $i
+        i32.const 3
+        i32.shl
+        i32.add
+        local.tee $slot
+        i32.load offset=0
+        call $f_world_split_mm_resolve_handle
+        local.tee $ent
+        if $valid_ent
+          local.get $ent
+          i32.load offset=84
+          local.tee $tx
+          if $valid_tx
+            local.get $ent
+            i32.load offset=68
+            local.tee $pc
+            if $valid_pc
+              i32.const 442971
+              i32.const 442968
+              local.get $slot
+              i32.load8_u offset=4
+              select
+              local.set $rgb
+              local.get $ctx984
+              local.get $tx
+              local.get $pc
+              i32.load8_u offset=16
+              local.get $rgb
+              call $f0870_drawHudArcOverlay
+            end
+          end
+        end
+        local.get $i
+        i32.const 1
+        i32.add
+        local.set $i
+        br $draw_loop
+      end
+    end)
+
