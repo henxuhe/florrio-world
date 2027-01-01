@@ -12,6 +12,8 @@
 
 #include <algorithm>
 #include <atomic>
+#include <charconv>
+#include <chrono>
 #include <cmath>
 #include <limits>
 #include <random>
@@ -1049,6 +1051,8 @@ AdminResult Guests::admin_update_user(const std::string& actor, const std::strin
   const auto previous_stars = static_cast<std::uint32_t>(sqlite3_column_int64(profile.value, 2));
   const auto target_name = column_text(profile.value, 3);
   const auto previous_level = progression().level(previous_exp);
+  capture_profile_snapshot_locked(db_, account, "pre_admin_edit", "管理员修改存档前自动备份", 0, 0,
+                                  false);
   const auto before_talents = read_talents(db_, account);
   const auto old_slots = read_equipment_slots(db_, account);
   auto new_slots = core::talent_effects(before_talents).slots;
@@ -1158,6 +1162,8 @@ AdminResult Guests::admin_merge_user(const std::string& actor, const std::string
   const auto previous_stars = static_cast<std::uint32_t>(sqlite3_column_int64(profile.value, 2));
   const auto target_name = column_text(profile.value, 3);
   const auto previous_level = progression().level(previous_exp);
+  capture_profile_snapshot_locked(db_, account, "pre_admin_edit", "管理员修改存档前自动备份", 0, 0,
+                                  false);
   const auto before_talents = read_talents(db_, account);
   const auto old_slots = read_equipment_slots(db_, account);
   auto new_slots = core::talent_effects(before_talents).slots;
@@ -1289,6 +1295,8 @@ BulkGrantResult Guests::admin_bulk_grant_user(const std::string& actor, const st
   const auto previous_stars = static_cast<std::uint32_t>(sqlite3_column_int64(profile.value, 2));
   const auto target_name = column_text(profile.value, 3);
   const auto previous_level = progression().level(previous_exp);
+  capture_profile_snapshot_locked(db_, account, "pre_admin_edit", "管理员修改存档前自动备份", 0, 0,
+                                  false);
   const auto before_talents = read_talents(db_, account);
   const auto old_slots = read_equipment_slots(db_, account);
   auto new_slots = core::talent_effects(before_talents).slots;
@@ -2256,6 +2264,8 @@ Guests::AdminPasswordResetResult Guests::admin_reset_password(const std::string&
   if (!administrator(db_, actor)) return {false, "admin-required", 0, 0, {}};
   if (!has_profile(db_, account)) return {false, "unknown-user", 0, 0, {}};
   Transaction transaction(db_);
+  capture_profile_snapshot_locked(db_, account, "pre_password_reset", "管理员强制改密前自动备份", 0,
+                                  0, false);
   run(db_,
       "INSERT INTO account_passwords(account,scheme,salt,digest) VALUES(?1,'scrypt/1',?2,?3) "
       "ON CONFLICT(account) DO UPDATE SET scheme=excluded.scheme,salt=excluded.salt,"
@@ -2357,6 +2367,663 @@ AdminResult Guests::admin_flush(const std::string& actor) {
   if (!administrator(db_, actor)) return {false, "admin-required", 0};
   sqlite3_wal_checkpoint_v2(db_, "main", SQLITE_CHECKPOINT_PASSIVE, nullptr, nullptr);
   return {true, {}, 0};
+}
+
+namespace {
+constexpr int kMaxProfileSnapshotsPerAccount = 40;
+constexpr int kSnapshotKeyframeInterval = 10;
+constexpr int kMaxSnapshotDeltaChainHops = 32;
+
+std::int64_t resolve_snapshot_now_ms(std::int64_t now_ms) {
+  if (now_ms > 0) return now_ms;
+  return std::chrono::duration_cast<std::chrono::milliseconds>(
+             std::chrono::system_clock::now().time_since_epoch())
+      .count();
+}
+
+std::string encode_inventory_blob(const std::vector<InventoryEntry>& items) {
+  std::string out;
+  out.reserve(items.size() * 10);
+  for (const auto& item : items) {
+    if (item.count <= 0) continue;
+    if (!out.empty()) out += ',';
+    out += std::to_string(item.type);
+    out += ':';
+    out += std::to_string(item.rarity);
+    out += ':';
+    out += std::to_string(item.count);
+  }
+  return out;
+}
+
+std::string encode_inventory_delta(const std::vector<InventoryEntry>& prev,
+                                   const std::vector<InventoryEntry>& cur) {
+  // Both prev and cur are sorted by (type, rarity). Emits type:rarity:new_count
+  // for added/modified stacks, and type:rarity:0 for removed stacks.
+  std::string out;
+  const auto emit = [&](std::uint32_t type, int rarity, std::int64_t count) {
+    if (!out.empty()) out += ',';
+    out += std::to_string(type);
+    out += ':';
+    out += std::to_string(rarity);
+    out += ':';
+    out += std::to_string(count);
+  };
+  std::size_t i = 0, j = 0;
+  while (i < prev.size() && j < cur.size()) {
+    const auto pk = std::pair{prev[i].type, prev[i].rarity};
+    const auto ck = std::pair{cur[j].type, cur[j].rarity};
+    if (pk == ck) {
+      if (prev[i].count != cur[j].count) emit(cur[j].type, cur[j].rarity, cur[j].count);
+      ++i;
+      ++j;
+    } else if (pk < ck) {
+      emit(prev[i].type, prev[i].rarity, 0);
+      ++i;
+    } else {
+      emit(cur[j].type, cur[j].rarity, cur[j].count);
+      ++j;
+    }
+  }
+  while (i < prev.size()) {
+    emit(prev[i].type, prev[i].rarity, 0);
+    ++i;
+  }
+  while (j < cur.size()) {
+    emit(cur[j].type, cur[j].rarity, cur[j].count);
+    ++j;
+  }
+  return out;
+}
+
+void apply_inventory_blob_to_map(std::map<std::pair<std::uint32_t, int>, std::int64_t>& inv_map,
+                                 std::string_view blob, bool allow_zero_delete) {
+  std::size_t pos = 0;
+  while (pos < blob.size()) {
+    const auto comma = blob.find(',', pos);
+    const auto token =
+        blob.substr(pos, comma == std::string_view::npos ? blob.size() - pos : comma - pos);
+    pos = comma == std::string_view::npos ? blob.size() : comma + 1;
+    const auto c1 = token.find(':');
+    const auto c2 = c1 == std::string_view::npos ? std::string_view::npos : token.find(':', c1 + 1);
+    if (c1 == std::string_view::npos || c2 == std::string_view::npos) continue;
+    std::uint32_t type{};
+    int rarity{};
+    std::int64_t count{};
+    const auto r1 = std::from_chars(token.data(), token.data() + c1, type);
+    const auto r2 = std::from_chars(token.data() + c1 + 1, token.data() + c2, rarity);
+    const auto r3 = std::from_chars(token.data() + c2 + 1, token.data() + token.size(), count);
+    if (r1.ec == std::errc{} && r2.ec == std::errc{} && r3.ec == std::errc{} &&
+        type >= 1 && type <= limits::maximum_petal_type &&
+        rarity >= 0 && rarity <= limits::maximum_rarity) {
+      if (count > 0) {
+        inv_map[{type, rarity}] = count;
+      } else if (allow_zero_delete && count == 0) {
+        inv_map.erase({type, rarity});
+      }
+    }
+  }
+}
+
+std::string encode_talents_blob(const core::TalentSet& talents) {
+  std::string out;
+  for (const auto id : talents) {
+    if (!out.empty()) out += ',';
+    out += std::to_string(id);
+  }
+  return out;
+}
+
+core::TalentSet decode_talents_blob(std::string_view blob) {
+  core::TalentSet talents;
+  std::size_t pos = 0;
+  while (pos < blob.size()) {
+    const auto comma = blob.find(',', pos);
+    const auto token =
+        blob.substr(pos, comma == std::string_view::npos ? blob.size() - pos : comma - pos);
+    pos = comma == std::string_view::npos ? blob.size() : comma + 1;
+    std::uint32_t id{};
+    const auto r = std::from_chars(token.data(), token.data() + token.size(), id);
+    if (r.ec == std::errc{} && core::talent_definition(id)) talents.insert(id);
+  }
+  return talents;
+}
+
+std::string encode_equipment_blob(const std::vector<EquipmentEntry>& equipment) {
+  std::string out;
+  for (const auto& item : equipment) {
+    if (!out.empty()) out += ',';
+    out += std::to_string(item.slot);
+    out += ':';
+    out += std::to_string(item.type);
+    out += ':';
+    out += std::to_string(item.rarity);
+  }
+  return out;
+}
+
+std::vector<EquipmentEntry> decode_equipment_blob(std::string_view blob) {
+  std::vector<EquipmentEntry> out;
+  std::size_t pos = 0;
+  while (pos < blob.size()) {
+    const auto comma = blob.find(',', pos);
+    const auto token =
+        blob.substr(pos, comma == std::string_view::npos ? blob.size() - pos : comma - pos);
+    pos = comma == std::string_view::npos ? blob.size() : comma + 1;
+    const auto c1 = token.find(':');
+    const auto c2 = c1 == std::string_view::npos ? std::string_view::npos : token.find(':', c1 + 1);
+    if (c1 == std::string_view::npos || c2 == std::string_view::npos) continue;
+    std::uint32_t slot{}, type{};
+    int rarity{};
+    const auto r1 = std::from_chars(token.data(), token.data() + c1, slot);
+    const auto r2 = std::from_chars(token.data() + c1 + 1, token.data() + c2, type);
+    const auto r3 = std::from_chars(token.data() + c2 + 1, token.data() + token.size(), rarity);
+    if (r1.ec == std::errc{} && r2.ec == std::errc{} && r3.ec == std::errc{} &&
+        type >= 1 && type <= limits::maximum_petal_type &&
+        rarity >= 0 && rarity <= limits::maximum_rarity) {
+      out.push_back({slot, type, rarity});
+    }
+  }
+  return out;
+}
+
+struct SnapshotCounts {
+  std::uint64_t total_petals{};
+  std::uint32_t unique_stacks{};
+  std::uint32_t high_rarity_petals{};
+  std::uint32_t talent_count{};
+};
+
+SnapshotCounts compute_snapshot_counts(const std::vector<InventoryEntry>& items,
+                                       const core::TalentSet& talents) {
+  SnapshotCounts c;
+  c.unique_stacks = static_cast<std::uint32_t>(items.size());
+  for (const auto& item : items) {
+    if (item.count <= 0) continue;
+    c.total_petals += static_cast<std::uint64_t>(item.count);
+    if (item.rarity >= 7) {
+      const auto cap = std::numeric_limits<std::uint32_t>::max() - c.high_rarity_petals;
+      c.high_rarity_petals += static_cast<std::uint32_t>(
+          std::min<std::uint64_t>(static_cast<std::uint64_t>(item.count), cap));
+    }
+  }
+  c.talent_count = static_cast<std::uint32_t>(talents.size());
+  return c;
+}
+
+struct ReconstructedSnapshot {
+  std::int64_t id{};
+  std::int64_t created_at_ms{};
+  std::string reason;
+  std::string summary;
+  std::int64_t experience{};
+  std::uint32_t stars{};
+  std::uint32_t equipment_slots{5};
+  bool is_delta{};
+  std::uint32_t stored_bytes{};
+  int chain_depth{};
+  std::vector<InventoryEntry> inventory;
+  core::TalentSet talents;
+  std::vector<EquipmentEntry> equipment;
+  std::string full_talents_blob;
+  std::string full_equipment_blob;
+};
+
+struct RawSnapshotFrame {
+  std::int64_t id{};
+  std::int64_t base_id{};
+  std::int64_t created_at_ms{};
+  std::string reason;
+  std::string summary;
+  std::int64_t experience{};
+  std::uint32_t stars{};
+  std::uint32_t equipment_slots{5};
+  std::string inv_blob;
+  std::optional<std::string> tal_blob;
+  std::optional<std::string> eq_blob;
+};
+
+std::optional<ReconstructedSnapshot> reconstruct_snapshot_locked(sqlite3* db,
+                                                                 const std::string& account,
+                                                                 std::int64_t snapshot_id) {
+  if (!db || snapshot_id <= 0) return std::nullopt;
+  std::vector<RawSnapshotFrame> chain;
+  std::set<std::int64_t> seen;
+  std::int64_t cur = snapshot_id;
+  for (int hop = 0; hop < kMaxSnapshotDeltaChainHops && cur > 0; ++hop) {
+    if (!seen.insert(cur).second) return std::nullopt;
+    Statement q(db,
+                "SELECT id,base_snapshot_id,created_at_ms,reason,summary,experience,stars,"
+                "equipment_slots,inventory_blob,talents_blob,equipment_blob "
+                "FROM profile_snapshots WHERE id=?1 AND account=?2",
+                cur, account);
+    if (q.step() != SQLITE_ROW) return std::nullopt;
+    RawSnapshotFrame f;
+    f.id = sqlite3_column_int64(q.value, 0);
+    f.base_id = sqlite3_column_type(q.value, 1) == SQLITE_NULL ? 0 : sqlite3_column_int64(q.value, 1);
+    f.created_at_ms = sqlite3_column_int64(q.value, 2);
+    f.reason = column_text(q.value, 3);
+    f.summary = column_text(q.value, 4);
+    f.experience = sqlite3_column_int64(q.value, 5);
+    f.stars = static_cast<std::uint32_t>(sqlite3_column_int64(q.value, 6));
+    f.equipment_slots = static_cast<std::uint32_t>(std::max<std::int64_t>(5, sqlite3_column_int64(q.value, 7)));
+    f.inv_blob = column_text(q.value, 8);
+    if (sqlite3_column_type(q.value, 9) != SQLITE_NULL) f.tal_blob = column_text(q.value, 9);
+    if (sqlite3_column_type(q.value, 10) != SQLITE_NULL) f.eq_blob = column_text(q.value, 10);
+    const auto next = f.base_id;
+    chain.push_back(std::move(f));
+    cur = next;
+  }
+  if (chain.empty() || chain.back().base_id != 0) return std::nullopt;
+
+  std::map<std::pair<std::uint32_t, int>, std::int64_t> inv_map;
+  std::string tal_blob;
+  std::string eq_blob;
+  for (auto it = chain.rbegin(); it != chain.rend(); ++it) {
+    const bool is_delta = it->base_id != 0;
+    apply_inventory_blob_to_map(inv_map, it->inv_blob, is_delta);
+    if (it->tal_blob.has_value()) tal_blob = *it->tal_blob;
+    if (it->eq_blob.has_value()) eq_blob = *it->eq_blob;
+  }
+
+  const auto& target = chain.front();
+  ReconstructedSnapshot out;
+  out.id = target.id;
+  out.created_at_ms = target.created_at_ms;
+  out.reason = target.reason;
+  out.summary = target.summary;
+  out.experience = target.experience;
+  out.stars = target.stars;
+  out.equipment_slots = target.equipment_slots;
+  out.is_delta = target.base_id != 0;
+  out.stored_bytes = static_cast<std::uint32_t>(
+      target.inv_blob.size() + (target.tal_blob ? target.tal_blob->size() : 0) +
+      (target.eq_blob ? target.eq_blob->size() : 0));
+  out.chain_depth = static_cast<int>(chain.size()) - 1;
+  out.inventory.reserve(inv_map.size());
+  for (const auto& [key, count] : inv_map) {
+    if (count > 0) out.inventory.push_back({key.first, key.second, count});
+  }
+  out.full_talents_blob = std::move(tal_blob);
+  out.full_equipment_blob = std::move(eq_blob);
+  out.talents = decode_talents_blob(out.full_talents_blob);
+  out.equipment = decode_equipment_blob(out.full_equipment_blob);
+  return out;
+}
+
+void prune_old_snapshots_locked(sqlite3* db, const std::string& account) {
+  std::vector<std::int64_t> ids;
+  {
+    Statement q(db, "SELECT id FROM profile_snapshots WHERE account=?1 ORDER BY id DESC", account);
+    while (q.step() == SQLITE_ROW) {
+      ids.push_back(sqlite3_column_int64(q.value, 0));
+    }
+  }
+  if (static_cast<int>(ids.size()) <= kMaxProfileSnapshotsPerAccount) return;
+  const std::int64_t max_expired_id = ids[static_cast<std::size_t>(kMaxProfileSnapshotsPerAccount)];
+
+  // Promote any surviving child whose base_snapshot_id is about to be pruned
+  // into a self-contained full keyframe BEFORE deleting expired rows.
+  std::vector<std::int64_t> promote_ids;
+  {
+    Statement children(
+        db,
+        "SELECT id FROM profile_snapshots "
+        "WHERE account=?1 AND id>?2 AND base_snapshot_id IS NOT NULL AND base_snapshot_id<=?2",
+        account, max_expired_id);
+    while (children.step() == SQLITE_ROW) {
+      promote_ids.push_back(sqlite3_column_int64(children.value, 0));
+    }
+  }
+  for (const auto child_id : promote_ids) {
+    const auto full = reconstruct_snapshot_locked(db, account, child_id);
+    if (!full) continue;
+    run(db,
+        "UPDATE profile_snapshots SET base_snapshot_id=NULL,inventory_blob=?2,"
+        "talents_blob=?3,equipment_blob=?4 WHERE id=?1 AND account=?5",
+        child_id, encode_inventory_blob(full->inventory), full->full_talents_blob,
+        full->full_equipment_blob, account);
+  }
+  run(db, "DELETE FROM profile_snapshots WHERE account=?1 AND id<=?2", account, max_expired_id);
+}
+}  // namespace
+
+std::int64_t capture_profile_snapshot_locked(sqlite3* db, const std::string& account,
+                                             std::string_view reason, std::string_view summary,
+                                             std::int64_t now_ms, std::int64_t min_interval_ms,
+                                             bool force_if_same_version) {
+  if (!db || account.empty()) return 0;
+  const auto ts_ms = resolve_snapshot_now_ms(now_ms);
+  std::int64_t version{}, experience{}, stars{};
+  std::uint32_t eq_slots{5};
+  {
+    Statement prof(db,
+                   "SELECT version,experience,stars,equipment_slots FROM profiles WHERE account=?1",
+                   account);
+    if (prof.step() != SQLITE_ROW) return 0;
+    version = sqlite3_column_int64(prof.value, 0);
+    experience = sqlite3_column_int64(prof.value, 1);
+    stars = sqlite3_column_int64(prof.value, 2);
+    eq_slots =
+        static_cast<std::uint32_t>(std::max<std::int64_t>(5, sqlite3_column_int64(prof.value, 3)));
+  }
+  std::int64_t latest_id = 0;
+  {
+    Statement latest(
+        db,
+        "SELECT id,created_at_ms,profile_version,reason FROM profile_snapshots "
+        "WHERE account=?1 ORDER BY id DESC LIMIT 1",
+        account);
+    if (latest.step() == SQLITE_ROW) {
+      latest_id = sqlite3_column_int64(latest.value, 0);
+      const auto last_ts = sqlite3_column_int64(latest.value, 1);
+      const auto last_ver = sqlite3_column_int64(latest.value, 2);
+      const auto last_reason = column_text(latest.value, 3);
+      if (!force_if_same_version && last_ver == version) return 0;
+      if (min_interval_ms > 0 && ts_ms >= last_ts && (ts_ms - last_ts) < min_interval_ms &&
+          last_reason == reason) {
+        return 0;
+      }
+    }
+  }
+  std::vector<InventoryEntry> items;
+  {
+    Statement inv(db,
+                  "SELECT type,rarity,count FROM inventory "
+                  "WHERE account=?1 AND count>0 ORDER BY type,rarity",
+                  account);
+    while (inv.step() == SQLITE_ROW) {
+      items.push_back({static_cast<std::uint32_t>(sqlite3_column_int64(inv.value, 0)),
+                       sqlite3_column_int(inv.value, 1),
+                       sqlite3_column_int64(inv.value, 2)});
+    }
+  }
+  const auto talents = read_talents(db, account);
+  const auto equipment = read_equipment(db, account);
+  const auto counts = compute_snapshot_counts(items, talents);
+  const auto full_inv_blob = encode_inventory_blob(items);
+  const auto full_tal_blob = encode_talents_blob(talents);
+  const auto full_eq_blob = encode_equipment_blob(equipment);
+  const auto full_bytes = full_inv_blob.size() + full_tal_blob.size() + full_eq_blob.size();
+
+  std::optional<std::int64_t> base_id;
+  std::string stored_inv = full_inv_blob;
+  std::optional<std::string> stored_tal = full_tal_blob;
+  std::optional<std::string> stored_eq = full_eq_blob;
+
+  if (latest_id > 0 && full_bytes > 0) {
+    if (const auto prev = reconstruct_snapshot_locked(db, account, latest_id);
+        prev && prev->chain_depth + 1 < kSnapshotKeyframeInterval) {
+      auto inv_delta = encode_inventory_delta(prev->inventory, items);
+      std::optional<std::string> tal_opt;
+      if (full_tal_blob != prev->full_talents_blob) tal_opt = full_tal_blob;
+      std::optional<std::string> eq_opt;
+      if (full_eq_blob != prev->full_equipment_blob) eq_opt = full_eq_blob;
+      const auto delta_bytes =
+          inv_delta.size() + (tal_opt ? tal_opt->size() : 0) + (eq_opt ? eq_opt->size() : 0);
+      if (delta_bytes * 4 <= full_bytes * 3) {
+        base_id = latest_id;
+        stored_inv = std::move(inv_delta);
+        stored_tal = std::move(tal_opt);
+        stored_eq = std::move(eq_opt);
+      }
+    }
+  }
+
+  Statement ins(db,
+                "INSERT INTO profile_snapshots("
+                "account,created_at_ms,reason,summary,experience,stars,equipment_slots,"
+                "profile_version,base_snapshot_id,total_petals,unique_stacks,high_rarity_petals,"
+                "talent_count,inventory_blob,talents_blob,equipment_blob) "
+                "VALUES(?1,?2,?3,?4,?5,?6,?7,?8,NULLIF(?9,0),?10,?11,?12,?13,?14,?15,?16)",
+                account, ts_ms, std::string(reason), std::string(summary), experience, stars,
+                static_cast<std::int64_t>(eq_slots), version, base_id.value_or(0),
+                static_cast<std::int64_t>(counts.total_petals),
+                static_cast<std::int64_t>(counts.unique_stacks),
+                static_cast<std::int64_t>(counts.high_rarity_petals),
+                static_cast<std::int64_t>(counts.talent_count), stored_inv);
+  if (stored_tal) ins.bind(15, *stored_tal);
+  else check(sqlite3_bind_null(ins.value, 15), db);
+  if (stored_eq) ins.bind(16, *stored_eq);
+  else check(sqlite3_bind_null(ins.value, 16), db);
+  ins.step();
+  const auto inserted_id = sqlite3_last_insert_rowid(db);
+  prune_old_snapshots_locked(db, account);
+  return inserted_id;
+}
+
+std::int64_t Guests::capture_profile_snapshot(const std::string& account, std::string_view reason,
+                                              std::string_view summary, std::int64_t now_ms,
+                                              std::int64_t min_interval_ms,
+                                              bool force_if_same_version) {
+  if (memory_ || !bounded_text(account, limits::token_bytes)) return 0;
+  std::lock_guard lock(mutex_);
+  Transaction transaction(db_);
+  const auto id = capture_profile_snapshot_locked(db_, account, reason, summary, now_ms,
+                                                  min_interval_ms, force_if_same_version);
+  if (id > 0) transaction.commit();
+  return id;
+}
+
+std::vector<Guests::ProfileSnapshotMeta> Guests::admin_profile_snapshots(
+    const std::string& account, std::size_t limit) const {
+  std::vector<ProfileSnapshotMeta> out;
+  if (memory_ || !bounded_text(account, limits::token_bytes)) return out;
+  const auto bounded_limit = static_cast<int>(std::clamp<std::size_t>(limit ? limit : 40, 1, 100));
+  const auto prog = progression();
+  std::lock_guard lock(mutex_);
+  Statement query(
+      db_,
+      "SELECT id,created_at_ms,reason,summary,experience,stars,"
+      "total_petals,unique_stacks,high_rarity_petals,talent_count,"
+      "(base_snapshot_id IS NOT NULL),"
+      "length(CAST(inventory_blob AS BLOB))+"
+      "COALESCE(length(CAST(talents_blob AS BLOB)),0)+"
+      "COALESCE(length(CAST(equipment_blob AS BLOB)),0) "
+      "FROM profile_snapshots WHERE account=?1 ORDER BY created_at_ms DESC,id DESC LIMIT ?2",
+      account, bounded_limit);
+  while (query.step() == SQLITE_ROW) {
+    ProfileSnapshotMeta meta;
+    meta.id = sqlite3_column_int64(query.value, 0);
+    meta.created_at_ms = sqlite3_column_int64(query.value, 1);
+    meta.reason = column_text(query.value, 2);
+    meta.summary = column_text(query.value, 3);
+    meta.experience = sqlite3_column_int64(query.value, 4);
+    meta.level = prog.level(meta.experience);
+    meta.stars = static_cast<std::uint32_t>(sqlite3_column_int64(query.value, 5));
+    meta.total_petals = static_cast<std::uint64_t>(std::max<std::int64_t>(0, sqlite3_column_int64(query.value, 6)));
+    meta.unique_stacks = static_cast<std::uint32_t>(std::max<std::int64_t>(0, sqlite3_column_int64(query.value, 7)));
+    meta.high_rarity_petals = static_cast<std::uint32_t>(std::max<std::int64_t>(0, sqlite3_column_int64(query.value, 8)));
+    meta.talent_count = static_cast<std::uint32_t>(std::max<std::int64_t>(0, sqlite3_column_int64(query.value, 9)));
+    meta.is_delta = sqlite3_column_int(query.value, 10) != 0;
+    meta.stored_bytes = static_cast<std::uint32_t>(std::max<std::int64_t>(0, sqlite3_column_int64(query.value, 11)));
+    out.push_back(std::move(meta));
+  }
+  return out;
+}
+
+std::optional<Guests::ProfileSnapshotDetail> Guests::admin_profile_snapshot_detail(
+    const std::string& account, std::int64_t snapshot_id) const {
+  if (memory_ || snapshot_id <= 0 || !bounded_text(account, limits::token_bytes)) {
+    return std::nullopt;
+  }
+  const auto prog = progression();
+  std::lock_guard lock(mutex_);
+  auto rec = reconstruct_snapshot_locked(db_, account, snapshot_id);
+  if (!rec) return std::nullopt;
+  ProfileSnapshotDetail detail;
+  detail.meta.id = rec->id;
+  detail.meta.created_at_ms = rec->created_at_ms;
+  detail.meta.reason = std::move(rec->reason);
+  detail.meta.summary = std::move(rec->summary);
+  detail.meta.experience = rec->experience;
+  detail.meta.level = prog.level(rec->experience);
+  detail.meta.stars = rec->stars;
+  detail.meta.is_delta = rec->is_delta;
+  detail.meta.stored_bytes = rec->stored_bytes;
+  const auto counts = compute_snapshot_counts(rec->inventory, rec->talents);
+  detail.meta.total_petals = counts.total_petals;
+  detail.meta.unique_stacks = counts.unique_stacks;
+  detail.meta.high_rarity_petals = counts.high_rarity_petals;
+  detail.meta.talent_count = counts.talent_count;
+  detail.equipment_slots = rec->equipment_slots;
+  detail.inventory = std::move(rec->inventory);
+  detail.talents = std::move(rec->talents);
+  detail.equipment = std::move(rec->equipment);
+  return detail;
+}
+
+Guests::SnapshotRestoreResult Guests::admin_restore_snapshot(
+    const std::string& actor, const std::string& account, std::int64_t snapshot_id,
+    const SnapshotRestoreOptions& options, std::int64_t now_ms, const std::string& note) {
+  if (memory_) return {false, "unavailable-in-rift", 0, 0, 0, 0, 0};
+  if (snapshot_id <= 0) return {false, "unknown-snapshot", 0, 0, 0, 0, 0};
+  if (!options.restore_inventory && !options.restore_stars && !options.restore_experience &&
+      !options.restore_talents) {
+    return {false, "empty-update", 0, 0, 0, 0, 0};
+  }
+  const auto prog = progression();
+  constexpr auto max_u32 = static_cast<std::int64_t>(std::numeric_limits<std::uint32_t>::max());
+  std::lock_guard lock(mutex_);
+  if (!administrator(db_, actor)) return {false, "admin-required", 0, 0, 0, 0, 0};
+  Transaction transaction(db_);
+  Statement prof(db_,
+                 "SELECT version,experience,stars,COALESCE(name,'') FROM profiles WHERE account=?1",
+                 account);
+  if (prof.step() != SQLITE_ROW) return {false, "unknown-user", 0, 0, 0, 0, 0};
+  const auto cur_exp = sqlite3_column_int64(prof.value, 1);
+  const auto cur_stars = static_cast<std::uint32_t>(sqlite3_column_int64(prof.value, 2));
+  const auto target_name = column_text(prof.value, 3);
+  const auto cur_level = prog.level(cur_exp);
+
+  const auto rec = reconstruct_snapshot_locked(db_, account, snapshot_id);
+  if (!rec) return {false, "unknown-snapshot", 0, 0, 0, 0, 0};
+  const auto snap_exp = rec->experience;
+  const auto snap_stars = rec->stars;
+  const auto& snap_inv = rec->inventory;
+  const auto& snap_talents = rec->talents;
+  const auto& snap_equipment = rec->equipment;
+
+  const auto pre_id = capture_profile_snapshot_locked(
+      db_, account, "pre_rollback",
+      "回档至快照 #" + std::to_string(snapshot_id) + " 前自动留底", now_ms, 0, true);
+
+  const auto before_talents = read_talents(db_, account);
+  const auto old_slots = read_equipment_slots(db_, account);
+
+  std::vector<InventoryEntry> prev_inv;
+  if (options.restore_inventory) {
+    std::map<std::pair<std::uint32_t, int>, std::int64_t> cur_map;
+    {
+      Statement cur_q(db_, "SELECT type,rarity,count FROM inventory WHERE account=?1 AND count>0",
+                      account);
+      while (cur_q.step() == SQLITE_ROW) {
+        cur_map[{static_cast<std::uint32_t>(sqlite3_column_int64(cur_q.value, 0)),
+                 sqlite3_column_int(cur_q.value, 1)}] = sqlite3_column_int64(cur_q.value, 2);
+      }
+    }
+    std::map<std::pair<std::uint32_t, int>, std::int64_t> target_map;
+    for (const auto& item : snap_inv) {
+      target_map[{item.type, item.rarity}] = item.count;
+    }
+    std::set<std::pair<std::uint32_t, int>> all_keys;
+    for (const auto& [k, _] : cur_map) all_keys.insert(k);
+    for (const auto& [k, _] : target_map) all_keys.insert(k);
+    for (const auto& key : all_keys) {
+      const auto prev_count = cur_map.contains(key) ? cur_map[key] : 0;
+      const auto want_count = target_map.contains(key) ? target_map[key] : 0;
+      const auto forged_bonus = usable_owned(db_, account, key.first, key.second) -
+                                owned(db_, account, key.first, key.second);
+      const auto clamped = std::clamp<std::int64_t>(want_count, 0, max_u32 - forged_bonus);
+      if (clamped != prev_count) {
+        prev_inv.push_back({key.first, key.second, prev_count});
+        set_balance(db_, account, key.first, key.second, clamped);
+      }
+    }
+  }
+
+  const auto next_exp = options.restore_experience ? snap_exp : cur_exp;
+  const auto next_stars = options.restore_stars ? snap_stars : cur_stars;
+  const bool exp_changed = next_exp != cur_exp;
+  const bool stars_changed = next_stars != cur_stars;
+  const auto next_level = prog.level(next_exp);
+
+  auto next_talents = before_talents;
+  bool talents_changed = false;
+  if (options.restore_talents) {
+    if (within_talent_budget(snap_talents, next_level)) {
+      if (snap_talents != before_talents) {
+        run(db_, "DELETE FROM talents WHERE account=?1", account);
+        for (const auto tid : snap_talents) {
+          run(db_, "INSERT INTO talents(account,id) VALUES(?1,?2)", account, tid);
+        }
+        next_talents = snap_talents;
+        talents_changed = true;
+      }
+    } else if (!within_talent_budget(before_talents, next_level)) {
+      run(db_, "DELETE FROM talents WHERE account=?1", account);
+      next_talents.clear();
+      talents_changed = !before_talents.empty();
+    }
+  } else if (!within_talent_budget(before_talents, next_level)) {
+    run(db_, "DELETE FROM talents WHERE account=?1", account);
+    next_talents.clear();
+    talents_changed = !before_talents.empty();
+  }
+
+  const auto new_slots = core::talent_effects(next_talents).slots;
+  if (options.restore_inventory && !snap_equipment.empty()) {
+    run(db_, "DELETE FROM equipment WHERE account=?1", account);
+    std::map<std::pair<std::uint32_t, int>, std::int64_t> used;
+    for (const auto& item : snap_equipment) {
+      if (item.slot >= new_slots * 2) continue;
+      if (++used[{item.type, item.rarity}] > usable_owned(db_, account, item.type, item.rarity)) {
+        continue;
+      }
+      insert_equipment(db_, account, item.slot, item.type, item.rarity);
+    }
+    run(db_, "UPDATE profiles SET equipment_slots=?2 WHERE account=?1", account, new_slots);
+  } else {
+    remap_equipment(db_, account, old_slots, new_slots, InventoryCheck::required);
+  }
+
+  if (prev_inv.empty() && !exp_changed && !stars_changed && !talents_changed) {
+    return {false, "empty-update", 0, 0, 0, 0, 0};
+  }
+
+  run(db_,
+      "UPDATE profiles SET version=CASE WHEN version<9223372036854775807 THEN version+1 "
+      "ELSE version END,experience=?2,stars=?3 WHERE account=?1",
+      account, next_exp, static_cast<std::int64_t>(next_stars));
+  if (exp_changed) {
+    clamp_crystal_debt_for_experience(db_, account, next_exp);
+  }
+
+  std::string summary = "快照回档 (#" + std::to_string(snapshot_id) + ")：";
+  std::vector<std::string> parts;
+  if (!prev_inv.empty()) parts.push_back("花瓣 " + std::to_string(prev_inv.size()) + " 项");
+  if (stars_changed) {
+    parts.push_back("Stars " + std::to_string(cur_stars) + "→" + std::to_string(next_stars));
+  }
+  if (exp_changed) {
+    parts.push_back("等级 " + std::to_string(cur_level) + "→" + std::to_string(next_level));
+  }
+  if (talents_changed) parts.push_back("天赋已还原");
+  for (std::size_t i = 0; i < parts.size(); ++i) {
+    if (i) summary += "，";
+    summary += parts[i];
+  }
+  if (!note.empty()) summary += " · " + note;
+
+  const auto payload = encode_user_restore_payload(
+      account, exp_changed, cur_exp, stars_changed, cur_stars, prev_inv,
+      talents_changed, before_talents);
+  const auto audit_id = insert_audit_row(db_, actor, "snapshot_restore", summary,
+                                         public_account_id(account), target_name, true, payload);
+  transaction.commit();
+  return {true, {}, audit_id, pre_id, prev_inv.size(),
+          static_cast<std::int64_t>(next_stars) - static_cast<std::int64_t>(cur_stars),
+          next_exp - cur_exp};
 }
 
 }  // namespace florr::store

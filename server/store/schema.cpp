@@ -611,6 +611,28 @@ constexpr const char* migrations[] = {
     "SELECT account,slot,type,rarity,discount FROM locked_shop_offers;"
     "DROP TABLE locked_shop_offers;"
     "ALTER TABLE locked_shop_offers_new RENAME TO locked_shop_offers;",
+
+    // Version 56: incremental (keyframe + delta) automatic profile snapshots for admin inspection & undoable rollback.
+    "CREATE TABLE IF NOT EXISTS profile_snapshots("
+    "id INTEGER PRIMARY KEY AUTOINCREMENT,"
+    "account TEXT NOT NULL REFERENCES guests(token) ON DELETE CASCADE,"
+    "created_at_ms INTEGER NOT NULL,"
+    "reason TEXT NOT NULL,"
+    "summary TEXT NOT NULL DEFAULT '',"
+    "experience INTEGER NOT NULL CHECK(experience>=0),"
+    "stars INTEGER NOT NULL CHECK(stars>=0),"
+    "equipment_slots INTEGER NOT NULL CHECK(equipment_slots>=5),"
+    "profile_version INTEGER NOT NULL,"
+    "base_snapshot_id INTEGER,"
+    "total_petals INTEGER NOT NULL DEFAULT 0,"
+    "unique_stacks INTEGER NOT NULL DEFAULT 0,"
+    "high_rarity_petals INTEGER NOT NULL DEFAULT 0,"
+    "talent_count INTEGER NOT NULL DEFAULT 0,"
+    "inventory_blob TEXT NOT NULL,"
+    "talents_blob TEXT,"
+    "equipment_blob TEXT);"
+    "CREATE INDEX IF NOT EXISTS profile_snapshots_account_time "
+    "ON profile_snapshots(account,created_at_ms DESC,id DESC);",
 };
 constexpr int latest_schema = static_cast<int>(std::size(migrations));
 

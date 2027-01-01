@@ -720,6 +720,57 @@ class Guests {
                                                 const std::string& password,
                                                 bool clear_passkeys = true,
                                                 const std::string& note = {});
+  struct ProfileSnapshotMeta {
+    std::int64_t id{};
+    std::int64_t created_at_ms{};
+    std::string reason;
+    std::string summary;
+    std::int64_t experience{};
+    std::uint32_t level{};
+    std::uint32_t stars{};
+    std::uint64_t total_petals{};
+    std::uint32_t unique_stacks{};
+    std::uint32_t high_rarity_petals{};
+    std::uint32_t talent_count{};
+    bool is_delta{};
+    std::uint32_t stored_bytes{};
+  };
+  struct ProfileSnapshotDetail {
+    ProfileSnapshotMeta meta;
+    std::vector<InventoryEntry> inventory;
+    core::TalentSet talents;
+    std::vector<EquipmentEntry> equipment;
+    std::uint32_t equipment_slots{5};
+  };
+  struct SnapshotRestoreOptions {
+    bool restore_inventory{true};
+    bool restore_stars{true};
+    bool restore_experience{false};
+    bool restore_talents{false};
+  };
+  struct SnapshotRestoreResult {
+    bool committed{};
+    std::string error;
+    std::int64_t audit_id{};
+    std::int64_t pre_rollback_snapshot_id{};
+    std::size_t changed_stacks{};
+    std::int64_t stars_delta{};
+    std::int64_t exp_delta{};
+  };
+  std::int64_t capture_profile_snapshot(const std::string& account, std::string_view reason,
+                                        std::string_view summary = {}, std::int64_t now_ms = 0,
+                                        std::int64_t min_interval_ms = 0,
+                                        bool force_if_same_version = false);
+  [[nodiscard]] std::vector<ProfileSnapshotMeta> admin_profile_snapshots(
+      const std::string& account, std::size_t limit = 40) const;
+  [[nodiscard]] std::optional<ProfileSnapshotDetail> admin_profile_snapshot_detail(
+      const std::string& account, std::int64_t snapshot_id) const;
+  SnapshotRestoreResult admin_restore_snapshot(const std::string& actor,
+                                               const std::string& account,
+                                               std::int64_t snapshot_id,
+                                               const SnapshotRestoreOptions& options,
+                                               std::int64_t now_ms = 0,
+                                               const std::string& note = {});
   AdminResult admin_lock_player_shop(const std::string& actor, const std::string& account,
                                      const std::vector<ShopOffer>& offers);
   AdminResult admin_flush(const std::string& actor);
@@ -798,6 +849,7 @@ class Guests {
   [[nodiscard]] bool has_passkey(const std::string& token) const;
   [[nodiscard]] std::uint32_t passkey_count(const std::string& token) const;
   [[nodiscard]] bool has_password(const std::string& token) const;
+  [[nodiscard]] bool has_rotated_token(const std::string& token) const;
   [[nodiscard]] bool has_credentials(const std::string& token) const;
   [[nodiscard]] bool has_gameplay_progress(const std::string& token) const;
   [[nodiscard]] std::optional<Passkey> passkey(const std::string& credential_id) const;

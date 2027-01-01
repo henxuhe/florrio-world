@@ -27,5 +27,9 @@ enum class InventoryCheck {
 };
 void remap_equipment(sqlite3* db, const std::string& token, std::uint32_t old_slots,
                      std::uint32_t new_slots, InventoryCheck check);
+std::int64_t capture_profile_snapshot_locked(sqlite3* db, const std::string& account,
+                                             std::string_view reason, std::string_view summary,
+                                             std::int64_t now_ms, std::int64_t min_interval_ms = 0,
+                                             bool force_if_same_version = false);
 
 }  // namespace florr::store

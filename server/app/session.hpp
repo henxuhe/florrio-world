@@ -123,6 +123,7 @@ struct LogicalSession {
   std::chrono::steady_clock::time_point chat_refilled{std::chrono::steady_clock::now()};
   std::string client_ip;
   std::string user_agent;
+  std::int64_t last_snapshot_ms{};
   bool chat_gameplay_verified{};
   std::chrono::steady_clock::time_point squad_auto_after{};
   std::uint64_t chat_messages{}, social_dropped{};

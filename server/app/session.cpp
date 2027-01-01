@@ -51,6 +51,13 @@ void Sessions::finalize_expired_session(const std::shared_ptr<LogicalSession>& s
   if (identity == by_identity_.end() || identity->second.lock() != state) return;
   log_activity(*state, "logout",
                "{\"playing\":" + std::string(state->playing ? "true" : "false") + "}");
+  if (!guests_.transient() && !state->identity.empty()) {
+    const auto now_ms = static_cast<std::int64_t>(unix_seconds() * 1000.0);
+    if (guests_.capture_profile_snapshot(state->identity, "logout", "离线自动快照", now_ms,
+                                         5LL * 60 * 1000, false) > 0) {
+      state->last_snapshot_ms = now_ms;
+    }
+  }
   by_identity_.erase(identity);
   if (router_) world = router_->world_for(state->account);
   if (world && state->account.valid()) {

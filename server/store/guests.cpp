@@ -318,6 +318,8 @@ AccountResult Guests::reset_password(const std::string& token, const std::string
     }
     current = result.name;
   }
+  capture_profile_snapshot_locked(db_, account, "pre_password_reset", "自助重设密码前自动备份", 0,
+                                  0, false);
   run(db_,
       "INSERT INTO account_passwords(account,scheme,salt,digest) VALUES(?1,'scrypt/1',?2,?3) "
       "ON CONFLICT(account) DO UPDATE SET scheme=excluded.scheme,salt=excluded.salt,"
@@ -436,6 +438,13 @@ bool Guests::has_password(const std::string& token) const {
   if (memory_) return false;
   std::lock_guard lock(mutex_);
   Statement query(db_, "SELECT 1 FROM account_passwords WHERE account=?1 LIMIT 1", token);
+  return query.step() == SQLITE_ROW;
+}
+
+bool Guests::has_rotated_token(const std::string& token) const {
+  if (memory_) return false;
+  std::lock_guard lock(mutex_);
+  Statement query(db_, "SELECT 1 FROM account_tokens WHERE account=?1 LIMIT 1", token);
   return query.step() == SQLITE_ROW;
 }
 
