@@ -1846,4 +1846,7 @@ test('mobile hardening: growable 64 MiB initial WASM heap, WebView unblocking, a
   assert.ok(exportsList.some((e) => e.name === '__world_guild_bridge_ptr' && e.kind === 'function'));
   const memWat = readFileSync(new URL('../client/wasm/18_meta.wat', import.meta.url), 'utf8');
   assert.match(memWat, /\(memory \$Nf 1024 4096\)/, 'client.wasm must start at 64 MiB (1024 pages) and grow up to 256 MiB (4096 pages)');
+  const helpersWat = readFileSync(new URL('../client/wasm/17_custom_helpers.wat', import.meta.url), 'utf8');
+  assert.ok(!helpersWat.includes('i32.const 5484336'), 'Squad button StyledText starts at 5484340 (+4 inside MeasuredStyledText 5484336)');
+  assert.ok(helpersWat.includes('i32.const 5484340'), 'Squad popup helper must target embedded StyledText 5484340');
 });

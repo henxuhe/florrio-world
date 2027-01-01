@@ -2252,7 +2252,8 @@
         i32.add
         i32.const 126
         call $f_world_copy_styled_text_cstr
-        i32.const 5484336
+        ;; 5484336 is a MeasuredStyledText wrapper whose embedded StyledText starts at +4 (5484340).
+        i32.const 5484340
         local.get $bridge
         i32.const 11968
         i32.add
@@ -2280,7 +2281,7 @@
       local.get $bridge
       i32.load8_u offset=11712
       if $has_btn
-        i32.const 5484336
+        i32.const 5484340
         local.get $bridge
         i32.const 11712
         i32.add
@@ -2306,7 +2307,7 @@
         local.get $bridge
         i32.load8_u offset=11968
         if $rest_btn
-          i32.const 5484336
+          i32.const 5484340
           local.get $bridge
           i32.const 11968
           i32.add
