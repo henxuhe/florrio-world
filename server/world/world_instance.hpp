@@ -528,7 +528,15 @@ class WorldInstance {
     if (skin == 0) custom_flower_skins_.erase(owner);
     else custom_flower_skins_[owner] = skin;
   }
-  void clear_all_custom_flower_skins() { custom_flower_skins_.clear(); }
+  bool clear_custom_flower_skin(core::AccountId account) {
+    const auto owner = owner_account(account);
+    return custom_flower_skins_.erase(owner) > 0;
+  }
+  std::size_t clear_all_custom_flower_skins() {
+    const auto count = custom_flower_skins_.size();
+    custom_flower_skins_.clear();
+    return count;
+  }
   bool dispell_player(core::AccountId account);
   bool tap_player(core::AccountId account);
   std::size_t kill_wild_mobs_in_radius(core::Vec2 center, double radius, bool with_drops,
@@ -1021,6 +1029,86 @@ class WorldInstance {
   CallbackDispatcher callback_dispatcher_;
   CombatRules combat_rules_;
   sim::EntityTable<EntityProfile> profiles_;
+  // L1-resident 1-byte-per-slot entity kind cache (0 = empty, 1 + uint8(EntityKind) = live).
+  // Lets hot tick loops skip thousands of drops without touching 600B EntityProfile slots.
+  std::vector<std::uint8_t> profile_slot_kind_;
+  static constexpr std::uint8_t profile_slot_code(EntityKind kind) noexcept {
+    return static_cast<std::uint8_t>(static_cast<std::uint8_t>(kind) + 1u);
+  }
+  void set_profile(core::EntityId id, EntityProfile value) {
+    const auto code = profile_slot_code(value.kind);
+    if (id.slot >= profile_slot_kind_.size()) {
+      profile_slot_kind_.resize(static_cast<std::size_t>(id.slot) + 1, 0);
+    }
+    profile_slot_kind_[id.slot] = code;
+    profiles_[id] = std::move(value);
+  }
+  void erase_profile(core::EntityId id) {
+    if (profiles_.find(id)) {
+      if (id.slot < profile_slot_kind_.size()) {
+        profile_slot_kind_[id.slot] = 0;
+      }
+      profiles_.erase(id);
+    }
+  }
+  [[nodiscard]] bool profile_slot_is_non_drop(std::size_t slot) const noexcept {
+    if (slot >= profile_slot_kind_.size()) return false;
+    const auto code = profile_slot_kind_[slot];
+    return code != 0 && code != profile_slot_code(EntityKind::drop);
+  }
+  [[nodiscard]] bool profile_slot_is_kind(std::size_t slot, EntityKind kind) const noexcept {
+    return slot < profile_slot_kind_.size() && profile_slot_kind_[slot] == profile_slot_code(kind);
+  }
+  template <typename Fn>
+  void for_each_non_drop_profile(Fn&& fn) {
+    const std::size_t n = std::min(profiles_.slot_count(), profile_slot_kind_.size());
+    constexpr auto drop_code = profile_slot_code(EntityKind::drop);
+    const auto* kinds = profile_slot_kind_.data();
+    for (std::size_t slot = 0; slot < n; ++slot) {
+      const auto code = kinds[slot];
+      if (code == 0 || code == drop_code) continue;
+      if (auto* entry = profiles_.find_slot(slot)) {
+        fn(entry->first, entry->second);
+      }
+    }
+  }
+  template <typename Fn>
+  void for_each_non_drop_profile(Fn&& fn) const {
+    const std::size_t n = std::min(profiles_.slot_count(), profile_slot_kind_.size());
+    constexpr auto drop_code = profile_slot_code(EntityKind::drop);
+    const auto* kinds = profile_slot_kind_.data();
+    for (std::size_t slot = 0; slot < n; ++slot) {
+      const auto code = kinds[slot];
+      if (code == 0 || code == drop_code) continue;
+      if (const auto* entry = profiles_.find_slot(slot)) {
+        fn(entry->first, entry->second);
+      }
+    }
+  }
+  template <typename Fn>
+  void for_each_profile_of_kind(EntityKind kind, Fn&& fn) {
+    const std::size_t n = std::min(profiles_.slot_count(), profile_slot_kind_.size());
+    const auto target_code = profile_slot_code(kind);
+    const auto* kinds = profile_slot_kind_.data();
+    for (std::size_t slot = 0; slot < n; ++slot) {
+      if (kinds[slot] != target_code) continue;
+      if (auto* entry = profiles_.find_slot(slot)) {
+        fn(entry->first, entry->second);
+      }
+    }
+  }
+  template <typename Fn>
+  void for_each_profile_of_kind(EntityKind kind, Fn&& fn) const {
+    const std::size_t n = std::min(profiles_.slot_count(), profile_slot_kind_.size());
+    const auto target_code = profile_slot_code(kind);
+    const auto* kinds = profile_slot_kind_.data();
+    for (std::size_t slot = 0; slot < n; ++slot) {
+      if (kinds[slot] != target_code) continue;
+      if (const auto* entry = profiles_.find_slot(slot)) {
+        fn(entry->first, entry->second);
+      }
+    }
+  }
   std::set<core::EntityId> termite_mound_ids_;
   sim::EntityTable<MobBrain> mob_brains_;
   EntityQuery* entity_query_{};
@@ -1174,6 +1262,8 @@ class WorldInstance {
   bool entity_query_index_ready_{};
   core::SnapshotGrid snapshot_grid_;
   core::SnapshotGrid friendly_effect_grid_;
+  core::SnapshotGrid wild_mob_grid_;
+  core::SnapshotGrid summon_grid_;
   std::vector<core::EntityId> friendly_psionic_mobs_;
   // Post-step AOI is read-only until the next mutation. Store each center once,
   // including off-map bodies clamped into the outer cells.

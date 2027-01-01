@@ -24,15 +24,15 @@ void WorldInstance::apply_health_changes() {
     auto changes = std::exchange(pending_health_, {});
     HealthPass(*this).resolve(changes, recipients);
   }
-  for (auto& [id, segment] : profiles_) {
+  for_each_profile_of_kind(EntityKind::mob, [&](core::EntityId id, EntityProfile& segment) {
     (void)id;
-    if (!segment.health_owner.valid()) continue;
+    if (!segment.health_owner.valid()) return;
     if (const auto* head = profile(segment.health_owner)) {
       segment.health = head->health;
       segment.max_health = head->max_health;
       segment.status = head->status;
     }
-  }
+  });
 }
 
 void WorldInstance::HealthPass::resolve(std::span<DamageEvent> changes,
@@ -382,6 +382,7 @@ void WorldInstance::HealthPass::split_damage(Hit hit) {
     } else {
       world.entity_query_->index().query_if(core::aabb_around(body.position, radius),
                                              psionic_candidates, [&](std::size_t slot) {
+        if (!world.profile_slot_is_kind(slot, EntityKind::mob)) return false;
         const auto* entry = world.profiles_.find_slot(slot);
         return entry && !entry->second.owner.valid() && entry->second.kind == EntityKind::mob &&
                is_psionic_mob(entry->second.mob) && entry->second.health > 0;

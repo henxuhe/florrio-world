@@ -425,8 +425,7 @@ void Sessions::bind_identity(LogicalSession& state, const std::string& identity)
   state.administrator = guests_.is_admin(identity);
   state.access = guests_.account_access(identity);
   state.public_id = store::public_account_id(identity);
-  guests_.claim_daily_stars(identity, unix_seconds());
-  state.login_stars_day = static_cast<std::int64_t>(std::floor((unix_seconds() + 8 * 3600) / 86400));
+  try_claim_daily_stars(state, unix_seconds());
   state.ban_until = guests_.ban_until(identity, unix_seconds());
   state.ban_applied = false;
   state.social_settings = guests_.social_settings(identity);

@@ -37,7 +37,7 @@ core::EntityId WorldInstance::spawn_entity(EntityKind kind, std::string name, co
   value.owner = owner;
   value.owner_life = owner_life;
   value.previous_position = position;
-  profiles_[entity] = std::move(value);
+  set_profile(entity, std::move(value));
   if (kind == EntityKind::projectile) {
     track_projectile(entity);
   }
@@ -178,7 +178,7 @@ bool WorldInstance::erase_entity_impl(core::EntityId entity, bool compact_drops)
         drop_index_by_slot_[entity.slot] = std::numeric_limits<std::uint32_t>::max();
       }
     }
-    profiles_.erase(entity);
+    erase_profile(entity);
   }
   return true;
 }

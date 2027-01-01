@@ -903,7 +903,8 @@ bool Sessions::handle_admin_chat_command(LogicalSession& state, std::string_view
       reply("[ADMIN] 记录 #" + std::to_string(audit_id) + " 已被撤销过。");
       return true;
     }
-    if (record->action == "spawn") {
+    if (record->action == "spawn" || record->action == "spawn_mob" ||
+        record->action == "spawn_sacrifice") {
       try {
         const auto payload = core::parse_json(record->undo_payload);
         const auto& map_id = payload.at("map").as_string();
@@ -1744,13 +1745,23 @@ bool Sessions::handle_native_admin_slash_command(LogicalSession& state, std::str
       return true;
     }
     const auto map_id = state.world->map().map_id();
-    guests_.admin_record_audit(
+    const auto rev = map_revision_string(*state.world);
+    std::string undo_payload = "{\"kind\":\"spawn\",\"map\":" + core::quote_json(map_id) +
+                               ",\"revision\":" + core::quote_json(rev) + ",\"entities\":[";
+    for (std::size_t i = 0; i < batch.entities.size(); ++i) {
+      if (i) undo_payload += ',';
+      undo_payload += '[' + std::to_string(batch.entities[i].slot) + ',' +
+                      std::to_string(batch.entities[i].generation) + ']';
+    }
+    undo_payload += "]}";
+    const auto audit = guests_.admin_record_audit(
         state.identity, "spawn_mob",
         "在 " + map_id + " 生成 " + std::to_string(batch.positions.size()) + " 只 " +
             std::string(rarity_display(world::client_rarity(*rarity))) + " " + found.match->name,
-        map_id, map_id, false, "");
+        map_id, map_id, true, undo_payload);
     reply("[ADMIN] 已生成 " + std::to_string(batch.positions.size()) + " 只 " +
-          std::string(rarity_display(world::client_rarity(*rarity))) + " " + found.match->name + "。");
+          std::string(rarity_display(world::client_rarity(*rarity))) + " " + found.match->name +
+          "（#" + std::to_string(audit.audit_id) + "，可撤销）。");
     return true;
   }
 
@@ -1821,12 +1832,18 @@ bool Sessions::handle_native_admin_slash_command(LogicalSession& state, std::str
     }
     const auto* def = catalog->find_mob(kind);
     const std::string mob_name = def ? def->name : std::string(world::mob_sid(kind));
-    guests_.admin_record_audit(
+    const auto map_id = state.world->map().map_id();
+    const auto rev = map_revision_string(*state.world);
+    const std::string undo_payload = "{\"kind\":\"spawn\",\"map\":" + core::quote_json(map_id) +
+                                     ",\"revision\":" + core::quote_json(rev) + ",\"entities\":[[" +
+                                     std::to_string(spawned.slot) + "," +
+                                     std::to_string(spawned.generation) + "]]}";
+    const auto audit = guests_.admin_record_audit(
         state.identity, "spawn_sacrifice",
         "血祭召唤 " + std::string(rarity_display(world::client_rarity(rarity))) + " " + mob_name,
-        state.world->map().map_id(), state.world->map().map_id(), false, "");
+        map_id, map_id, true, undo_payload);
     reply("[ADMIN] 已血祭召唤 " + std::string(rarity_display(world::client_rarity(rarity))) +
-          " " + mob_name + "。");
+          " " + mob_name + "（#" + std::to_string(audit.audit_id) + "，可撤销）。");
     return true;
   }
 

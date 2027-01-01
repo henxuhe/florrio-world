@@ -56,8 +56,14 @@ struct WorldInstance::MobTargets {
                                            double radius, double padding) const;
   std::vector<core::EntityId> summoned_targets;
   std::vector<std::uint32_t> summon_generations;
+  std::vector<std::uint32_t> wild_mob_generations;
+  std::vector<std::uint32_t> summon_team_ids;
+  std::map<core::AccountId, std::uint32_t> account_team_ids;
   std::vector<std::uint32_t> non_mecha_generations;
   std::vector<core::EntityId> honey_targets;
+  bool has_corrupted_player{};
+  bool wild_mob_grid_ready{};
+  bool summon_grid_ready{};
 };
 
 }  // namespace florr::world

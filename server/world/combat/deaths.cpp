@@ -41,6 +41,7 @@ void WorldInstance::settle_deaths(const TickTasks& tasks) {
   using Entities = std::vector<core::EntityId>;
   const auto depleted = tasks.collect<Entities>(profiles_.slot_count(), 2048,
                                                 [&](std::size_t slot, Entities& ids) {
+    if (!profile_slot_is_non_drop(slot)) return;
     const auto* entry = profiles_.find_slot(slot);
     if (entry && entry->second.health <= 0) ids.push_back(entry->first);
   });
@@ -234,6 +235,7 @@ void WorldInstance::settle_deaths(const TickTasks& tasks) {
       };
       const auto links = tasks.collect<Relationships>(profiles_.slot_count(), 1024,
           [&](std::size_t slot, Relationships& found) {
+        if (!profile_slot_is_kind(slot, EntityKind::mob)) return;
         const auto* entry = profiles_.find_slot(slot);
         if (!entry) return;
         const auto& [other, part] = *entry;

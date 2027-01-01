@@ -92,15 +92,14 @@ void WorldInstance::update_mobs(double dt, const TickTasks& tasks) {
   MobTargets candidates(*this);
   auto& targets = candidates.targets;
   std::vector<core::EntityId> expired_summons;
-  for (const auto& [entity, value] : profiles_) {
-    if (value.kind == EntityKind::mob &&
-        (value.owner.valid() || value.mob == Mob::termite_mound ||
+  for_each_profile_of_kind(EntityKind::mob, [&](core::EntityId entity, const EntityProfile& value) {
+    if ((value.owner.valid() || value.mob == Mob::termite_mound ||
          (value.mob == Mob::tomb && value.health <= 0)) &&
         value.lifetime > 0 &&
         elapsed_ + 1e-9 >= value.lifetime) {
       expired_summons.push_back(entity);
     }
-  }
+  });
   for (const auto entity : expired_summons) {
     const auto* value = profile(entity);
     const auto* body = store_.find(entity);
@@ -135,7 +134,12 @@ void WorldInstance::update_mobs(double dt, const TickTasks& tasks) {
   };
   std::vector<std::vector<core::EntityId>> segments;
   std::vector<std::pair<core::EntityId, double>> carried_attacks;
-  for (auto& [entity, mob] : profiles_) {
+  const std::size_t slot_limit = profiles_.slot_count();
+  for (std::size_t slot = 0; slot < slot_limit; ++slot) {
+    if (!profile_slot_is_kind(slot, EntityKind::mob)) continue;
+    auto* entry = profiles_.find_slot(slot);
+    if (!entry) continue;
+    auto& [entity, mob] = *entry;
     if (mob.kind != EntityKind::mob || mob.map_object != MapObjectKind::none || mob.health <= 0) {
       continue;
     }
@@ -365,6 +369,7 @@ void WorldInstance::update_mobs(double dt, const TickTasks& tasks) {
               elapsed_ + carried_brain.behavior->mechanic("flySpawnIntervalSeconds", 10);
           brain.carrying = carried;
           auto& carried_profile = profiles_.at(carried);
+          carried_profile.spawn_root = mob.spawn_root.valid() ? mob.spawn_root : entity;
           carried_profile.projectile_attached = true;
           carried_profile.projectile_source = entity;
           carried_profile.projectile_offset = {offset, 0};

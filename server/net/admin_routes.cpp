@@ -10,6 +10,8 @@
 #include <array>
 #include <charconv>
 #include <cmath>
+#include <filesystem>
+#include <fstream>
 #include <iomanip>
 #include <limits>
 #include <map>
@@ -117,6 +119,34 @@ std::string audit_entries_json(const std::vector<store::AdminAuditEntry>& entrie
   return result + "]}";
 }
 
+std::string percent_decode(std::string_view raw) {
+  std::string out;
+  out.reserve(raw.size());
+  auto hex = [](char c) -> int {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+  };
+  for (std::size_t i = 0; i < raw.size(); ++i) {
+    if (raw[i] == '+') {
+      out.push_back(' ');
+    } else if (raw[i] == '%' && i + 2 < raw.size()) {
+      const int hi = hex(raw[i + 1]);
+      const int lo = hex(raw[i + 2]);
+      if (hi >= 0 && lo >= 0) {
+        out.push_back(static_cast<char>((hi << 4) | lo));
+        i += 2;
+        continue;
+      }
+      out.push_back('%');
+    } else {
+      out.push_back(raw[i]);
+    }
+  }
+  return out;
+}
+
 std::optional<std::string_view> query_param(std::string_view target, std::string_view key) {
   const auto q = target.find('?');
   if (q == std::string_view::npos) return std::nullopt;
@@ -180,6 +210,7 @@ std::string user_json(const store::AdminUser& user, const app::Sessions& session
   const auto now = sessions.unix_seconds();
   const auto map = sessions.online_map(user.account);
   const bool playing = map && sessions.online_playing(user.account);
+  const auto ip = map ? sessions.online_ip(user.account) : std::string{};
   const auto spam = sessions.chat_spam_summary(user.account);
   const bool banned = user.ban_until > now;
   const bool permanent = user.ban_until == std::numeric_limits<std::int64_t>::max();
@@ -201,6 +232,7 @@ std::string user_json(const store::AdminUser& user, const app::Sessions& session
                        : "null") +
          ",\"online\":" + (map ? "true" : "false") +
          ",\"playing\":" + (playing ? "true" : "false") +
+         ",\"ip\":" + core::quote_json(ip) +
          ",\"map\":" + core::quote_json(map ? *map : user.map_id) + ",\"guild\":" +
          (user.guild_id.empty() ? "null"
                                 : "{\"id\":" + core::quote_json(user.guild_id) +
@@ -719,6 +751,387 @@ std::string admin_shop_json(store::Guests& guests, const app::Sessions& sessions
     }
     out += "]}";
   }
+  const auto locked_groups = guests.admin_locked_shop_groups();
+  std::size_t total_locked_accounts = 0;
+  for (const auto& group : locked_groups) total_locked_accounts += group.account_count;
+  out += "],\"totalLockedAccounts\":" + std::to_string(total_locked_accounts) +
+         ",\"lockedGroups\":[";
+  for (std::size_t g = 0; g < locked_groups.size(); ++g) {
+    if (g) out += ',';
+    const auto& group = locked_groups[g];
+    out += "{\"signature\":" + core::quote_json(group.signature) +
+           ",\"rotation\":" + std::to_string(group.rotation) +
+           ",\"accountCount\":" + std::to_string(group.account_count) +
+           ",\"halfOffCount\":" + std::to_string(group.half_off_count) +
+           ",\"offers\":[";
+    for (std::size_t i = 0; i < group.offers.size(); ++i) {
+      if (i) out += ',';
+      const auto& offer = group.offers[i];
+      const auto kind = world::petal_from_client(offer.type);
+      const auto* def = kind ? catalog.find_petal(*kind) : nullptr;
+      const auto price = store::shop_price(offer, rules);
+      const store::ShopOffer undiscounted{offer.type, offer.rarity, 0};
+      const auto base_price = store::shop_price(undiscounted, rules);
+      out += "{\"slot\":" + std::to_string(i) +
+             ",\"type\":" + std::to_string(offer.type) +
+             ",\"name\":" + core::quote_json(def ? def->name : ("#" + std::to_string(offer.type))) +
+             ",\"rarity\":" + std::to_string(offer.rarity) +
+             ",\"discount\":" + std::to_string(offer.discount) +
+             ",\"basePrice\":" + std::to_string(base_price) +
+             ",\"price\":" + std::to_string(price) +
+             ",\"magic\":" + std::string(def && def->magic ? "true" : "false") + "}";
+    }
+    out += "],\"sampleNames\":[";
+    for (std::size_t i = 0; i < group.sample_names.size(); ++i) {
+      if (i) out += ',';
+      out += core::quote_json(group.sample_names[i]);
+    }
+    out += "],\"sampleIds\":[";
+    for (std::size_t i = 0; i < group.sample_ids.size(); ++i) {
+      if (i) out += ',';
+      out += core::quote_json(group.sample_ids[i]);
+    }
+    out += "]}";
+  }
+  return out + "]}";
+}
+
+std::string locked_shops_json(store::Guests& guests, const world::WorldCatalog& catalog) {
+  const auto cached_settings = guests.cached_world_settings();
+  const auto& settings = *cached_settings.value;
+  const auto rules_ptr =
+      catalog.cached_effective_shop_rules(cached_settings.cache_id, settings.gameplay_tuning);
+  const auto& rules = *rules_ptr;
+  const auto locked_groups = guests.admin_locked_shop_groups();
+  std::size_t total_locked_accounts = 0;
+  for (const auto& group : locked_groups) total_locked_accounts += group.account_count;
+  std::string out = "{\"totalLockedAccounts\":" + std::to_string(total_locked_accounts) +
+                    ",\"lockedGroups\":[";
+  for (std::size_t g = 0; g < locked_groups.size(); ++g) {
+    if (g) out += ',';
+    const auto& group = locked_groups[g];
+    out += "{\"signature\":" + core::quote_json(group.signature) +
+           ",\"rotation\":" + std::to_string(group.rotation) +
+           ",\"accountCount\":" + std::to_string(group.account_count) +
+           ",\"halfOffCount\":" + std::to_string(group.half_off_count) +
+           ",\"offers\":[";
+    for (std::size_t i = 0; i < group.offers.size(); ++i) {
+      if (i) out += ',';
+      const auto& offer = group.offers[i];
+      const auto kind = world::petal_from_client(offer.type);
+      const auto* def = kind ? catalog.find_petal(*kind) : nullptr;
+      const auto price = store::shop_price(offer, rules);
+      const store::ShopOffer undiscounted{offer.type, offer.rarity, 0};
+      const auto base_price = store::shop_price(undiscounted, rules);
+      out += "{\"slot\":" + std::to_string(i) +
+             ",\"type\":" + std::to_string(offer.type) +
+             ",\"name\":" + core::quote_json(def ? def->name : ("#" + std::to_string(offer.type))) +
+             ",\"rarity\":" + std::to_string(offer.rarity) +
+             ",\"discount\":" + std::to_string(offer.discount) +
+             ",\"basePrice\":" + std::to_string(base_price) +
+             ",\"price\":" + std::to_string(price) +
+             ",\"magic\":" + std::string(def && def->magic ? "true" : "false") + "}";
+    }
+    out += "],\"sampleNames\":[";
+    for (std::size_t i = 0; i < group.sample_names.size(); ++i) {
+      if (i) out += ',';
+      out += core::quote_json(group.sample_names[i]);
+    }
+    out += "],\"sampleIds\":[";
+    for (std::size_t i = 0; i < group.sample_ids.size(); ++i) {
+      if (i) out += ',';
+      out += core::quote_json(group.sample_ids[i]);
+    }
+    out += "]}";
+  }
+  return out + "]}";
+}
+
+bool contains_icase(std::string_view haystack, std::string_view needle) {
+  if (needle.empty()) return true;
+  if (haystack.size() < needle.size()) return false;
+  for (std::size_t i = 0; i + needle.size() <= haystack.size(); ++i) {
+    bool ok = true;
+    for (std::size_t j = 0; j < needle.size(); ++j) {
+      unsigned char a = static_cast<unsigned char>(haystack[i + j]);
+      unsigned char b = static_cast<unsigned char>(needle[j]);
+      if (a >= 'A' && a <= 'Z') a = static_cast<unsigned char>(a - 'A' + 'a');
+      if (b >= 'A' && b <= 'Z') b = static_cast<unsigned char>(b - 'A' + 'a');
+      if (a != b) {
+        ok = false;
+        break;
+      }
+    }
+    if (ok) return true;
+  }
+  return false;
+}
+
+std::optional<std::int64_t> extract_json_i64(std::string_view line, std::string_view key_prefix) {
+  const auto pos = line.find(key_prefix);
+  if (pos == std::string_view::npos) return std::nullopt;
+  std::size_t idx = pos + key_prefix.size();
+  while (idx < line.size() && (line[idx] == ' ' || line[idx] == '\t')) ++idx;
+  std::int64_t value{};
+  const auto [end, ec] = std::from_chars(line.data() + idx, line.data() + line.size(), value);
+  if (ec != std::errc{} || end == line.data() + idx) return std::nullopt;
+  return value;
+}
+
+std::string extract_json_string(std::string_view line, std::string_view key_prefix) {
+  const auto pos = line.find(key_prefix);
+  if (pos == std::string_view::npos) return {};
+  std::size_t idx = pos + key_prefix.size();
+  std::string out;
+  while (idx < line.size()) {
+    const char c = line[idx++];
+    if (c == '"') break;
+    if (c == '\\' && idx < line.size()) {
+      const char esc = line[idx++];
+      if (esc == '"' || esc == '\\' || esc == '/') out.push_back(esc);
+      else if (esc == 'n') out.push_back('\n');
+      else if (esc == 'r') out.push_back('\r');
+      else if (esc == 't') out.push_back('\t');
+      else out.push_back(esc);
+    } else {
+      out.push_back(c);
+    }
+  }
+  return out;
+}
+
+std::string multi_accounts_json(store::Guests& guests, const app::Sessions& sessions,
+                                std::uint32_t hours, std::size_t min_accounts,
+                                std::string_view query_raw) {
+  const double now_sec = sessions.unix_seconds();
+  const auto now_ms = static_cast<std::int64_t>(std::llround(now_sec * 1000.0));
+  const std::int64_t cutoff_ms =
+      hours > 0 ? now_ms - static_cast<std::int64_t>(hours) * 3600LL * 1000LL : 0;
+
+  struct SeenMeta {
+    std::int64_t last_seen_ms{};
+    std::string device;
+  };
+  // ip -> (public_id -> SeenMeta)
+  std::unordered_map<std::string, std::unordered_map<std::string, SeenMeta>> by_ip;
+
+  // 1. Live online sessions (always authoritative for current online state).
+  for (const auto& entry : sessions.online_ip_snapshot()) {
+    if (entry.ip.empty() || entry.public_id.empty()) continue;
+    auto& meta = by_ip[entry.ip][entry.public_id];
+    meta.last_seen_ms = now_ms;
+    const auto parsed = core::parse_user_agent(entry.ua);
+    if (!parsed.browser.empty() || !parsed.os.empty()) {
+      meta.device = parsed.browser + " / " + parsed.os;
+    }
+  }
+
+  // 2. Scan recent activity-logs JSONL files when hours > 0.
+  std::size_t scanned_files = 0;
+  std::size_t scanned_lines = 0;
+  bool scan_truncated = false;
+  if (hours > 0) {
+    if (const auto* log = sessions.activity_log(); log && log->enabled()) {
+      const auto st = log->stats();
+      if (!st.directory.empty()) {
+        std::error_code ec;
+        std::vector<std::filesystem::path> files;
+        const std::string min_date =
+            core::format_utc8_date(cutoff_ms - 86400LL * 1000LL);
+        for (const auto& dir_entry : std::filesystem::directory_iterator(st.directory, ec)) {
+          if (ec || !dir_entry.is_regular_file()) continue;
+          const auto fname = dir_entry.path().filename().string();
+          if (fname.size() != 25 || !fname.starts_with("activity-") ||
+              !fname.ends_with(".jsonl")) {
+            continue;
+          }
+          const std::string file_date = fname.substr(9, 10);
+          if (file_date < min_date) continue;
+          files.push_back(dir_entry.path());
+        }
+        std::sort(files.begin(), files.end(), std::greater<>{});
+        constexpr std::size_t kMaxBytes = 128u * 1024u * 1024u;
+        constexpr std::size_t kMaxLines = 1500000u;
+        std::size_t total_bytes = 0;
+        std::string line;
+        for (const auto& path : files) {
+          std::ifstream in(path, std::ios::binary);
+          if (!in.is_open()) continue;
+          ++scanned_files;
+          while (std::getline(in, line)) {
+            total_bytes += line.size() + 1;
+            ++scanned_lines;
+            if (total_bytes > kMaxBytes || scanned_lines > kMaxLines) {
+              scan_truncated = true;
+              break;
+            }
+            const auto ts = extract_json_i64(line, "\"ts\":");
+            if (!ts || *ts < cutoff_ms) continue;
+            const auto ip = extract_json_string(line, "\"ip\":\"");
+            if (ip.empty()) continue;
+            const auto acc = extract_json_string(line, "\"account\":\"");
+            if (acc.empty()) continue;
+            auto& meta = by_ip[ip][acc];
+            if (*ts >= meta.last_seen_ms) {
+              meta.last_seen_ms = *ts;
+              const auto browser = extract_json_string(line, "\"browser\":\"");
+              const auto os = extract_json_string(line, "\"os\":\"");
+              if (!browser.empty() || !os.empty()) {
+                meta.device = browser + " / " + os;
+              }
+            }
+          }
+          if (scan_truncated) break;
+        }
+      }
+    }
+  }
+
+  // 3. Load user metadata from store for enrichment.
+  const auto all_users = guests.admin_users();
+  const auto progression = guests.progression();
+  std::unordered_map<std::string, const store::AdminUser*> users_by_id;
+  users_by_id.reserve(all_users.size());
+  for (const auto& u : all_users) {
+    users_by_id.emplace(cached_public_account_id(u.account), &u);
+  }
+
+  const std::string query(query_raw);
+  struct AccountView {
+    std::string id;
+    std::string name;
+    std::uint32_t level{};
+    std::uint32_t stars{};
+    bool has_gameplay{};
+    bool online{};
+    bool playing{};
+    std::string map;
+    bool banned{};
+    bool is_admin{};
+    std::string created_at;
+    std::string device;
+    std::int64_t last_seen_ms{};
+  };
+  struct IpGroup {
+    std::string ip;
+    std::vector<AccountView> accounts;
+    std::size_t online_count{};
+    std::size_t playing_count{};
+    std::size_t unbanned_count{};
+    std::size_t zero_kill_count{};
+    std::uint64_t total_stars{};
+    std::uint32_t max_level{};
+    std::int64_t last_seen_ms{};
+  };
+
+  std::vector<IpGroup> groups;
+  groups.reserve(by_ip.size());
+  for (const auto& [ip, seen_map] : by_ip) {
+    const bool ip_matches = !query.empty() && contains_icase(ip, query);
+    if (query.empty() && seen_map.size() < min_accounts) continue;
+    IpGroup group;
+    group.ip = ip;
+    bool member_matches = false;
+    group.accounts.reserve(seen_map.size());
+    for (const auto& [pub_id, meta] : seen_map) {
+      const auto it = users_by_id.find(pub_id);
+      if (it == users_by_id.end()) continue;
+      const auto& u = *it->second;
+      AccountView av;
+      av.id = pub_id;
+      av.name = u.name;
+      av.level = progression.level(u.experience);
+      av.stars = u.stars;
+      av.has_gameplay = u.has_gameplay;
+      const auto omap = sessions.online_map(u.account);
+      av.online = omap.has_value();
+      av.playing = av.online && sessions.online_playing(u.account);
+      av.map = omap ? *omap : u.map_id;
+      av.banned = u.ban_until > now_sec;
+      av.is_admin = u.administrator;
+      av.created_at = u.created_at;
+      av.device = meta.device;
+      av.last_seen_ms = meta.last_seen_ms;
+      if (!query.empty() && !ip_matches &&
+          (contains_icase(av.name, query) || contains_icase(av.id, query))) {
+        member_matches = true;
+      }
+      if (av.online) ++group.online_count;
+      if (av.playing) ++group.playing_count;
+      if (!av.banned) ++group.unbanned_count;
+      if (!av.has_gameplay) ++group.zero_kill_count;
+      group.total_stars += av.stars;
+      group.max_level = std::max(group.max_level, av.level);
+      group.last_seen_ms = std::max(group.last_seen_ms, av.last_seen_ms);
+      group.accounts.push_back(std::move(av));
+    }
+    if (group.accounts.empty()) continue;
+    if (!query.empty()) {
+      if (!ip_matches && !member_matches) continue;
+    } else if (group.accounts.size() < min_accounts) {
+      continue;
+    }
+    std::sort(group.accounts.begin(), group.accounts.end(),
+              [](const AccountView& a, const AccountView& b) {
+                if (a.level != b.level) return a.level > b.level;
+                if (a.stars != b.stars) return a.stars > b.stars;
+                if (a.playing != b.playing) return a.playing > b.playing;
+                if (a.online != b.online) return a.online > b.online;
+                return a.id < b.id;
+              });
+    groups.push_back(std::move(group));
+  }
+
+  std::sort(groups.begin(), groups.end(), [](const IpGroup& a, const IpGroup& b) {
+    if (a.accounts.size() != b.accounts.size()) return a.accounts.size() > b.accounts.size();
+    if (a.playing_count != b.playing_count) return a.playing_count > b.playing_count;
+    if (a.total_stars != b.total_stars) return a.total_stars > b.total_stars;
+    return a.last_seen_ms > b.last_seen_ms;
+  });
+
+  const std::size_t total_groups = groups.size();
+  constexpr std::size_t kMaxReturned = 200;
+  if (groups.size() > kMaxReturned) groups.resize(kMaxReturned);
+
+  std::string out = "{\"hours\":" + std::to_string(hours) +
+                    ",\"minAccounts\":" + std::to_string(min_accounts) +
+                    ",\"totalGroups\":" + std::to_string(total_groups) +
+                    ",\"scannedFiles\":" + std::to_string(scanned_files) +
+                    ",\"scannedLines\":" + std::to_string(scanned_lines) +
+                    ",\"scanTruncated\":" + std::string(scan_truncated ? "true" : "false") +
+                    ",\"groups\":[";
+  for (std::size_t gi = 0; gi < groups.size(); ++gi) {
+    if (gi) out += ',';
+    const auto& g = groups[gi];
+    out += "{\"ip\":" + core::quote_json(g.ip) +
+           ",\"accountCount\":" + std::to_string(g.accounts.size()) +
+           ",\"onlineCount\":" + std::to_string(g.online_count) +
+           ",\"playingCount\":" + std::to_string(g.playing_count) +
+           ",\"unbannedCount\":" + std::to_string(g.unbanned_count) +
+           ",\"zeroKillCount\":" + std::to_string(g.zero_kill_count) +
+           ",\"totalStars\":" + std::to_string(g.total_stars) +
+           ",\"maxLevel\":" + std::to_string(g.max_level) +
+           ",\"lastSeenMs\":" + std::to_string(g.last_seen_ms) +
+           ",\"accounts\":[";
+    for (std::size_t ai = 0; ai < g.accounts.size(); ++ai) {
+      if (ai) out += ',';
+      const auto& a = g.accounts[ai];
+      out += "{\"id\":" + core::quote_json(a.id) +
+             ",\"name\":" + core::quote_json(a.name) +
+             ",\"level\":" + std::to_string(a.level) +
+             ",\"stars\":" + std::to_string(a.stars) +
+             ",\"hasGameplay\":" + std::string(a.has_gameplay ? "true" : "false") +
+             ",\"online\":" + std::string(a.online ? "true" : "false") +
+             ",\"playing\":" + std::string(a.playing ? "true" : "false") +
+             ",\"map\":" + core::quote_json(a.map) +
+             ",\"banned\":" + std::string(a.banned ? "true" : "false") +
+             ",\"isAdmin\":" + std::string(a.is_admin ? "true" : "false") +
+             ",\"createdAt\":" + core::quote_json(a.created_at) +
+             ",\"device\":" + core::quote_json(a.device) +
+             ",\"lastSeenMs\":" + std::to_string(a.last_seen_ms) + "}";
+    }
+    out += "]}";
+  }
   return out + "]}";
 }
 
@@ -883,6 +1296,30 @@ AccountResponse handle_admin_request(std::string_view method, std::string_view t
     }
     if (route == "/world/admin/shop") {
       return {200, admin_shop_json(guests, sessions, catalog)};
+    }
+    if (route == "/world/admin/shop/locked") {
+      return {200, locked_shops_json(guests, catalog)};
+    }
+    if (route == "/world/admin/users/multi-accounts") {
+      std::uint32_t hours = 24;
+      if (const auto raw = query_param(target, "hours")) {
+        std::uint32_t parsed{};
+        const auto [end, ec] = std::from_chars(raw->data(), raw->data() + raw->size(), parsed);
+        if (ec == std::errc{} && end == raw->data() + raw->size()) {
+          hours = std::min<std::uint32_t>(parsed, 168);
+        }
+      }
+      std::size_t min_accounts = 2;
+      if (const auto raw = query_param(target, "minAccounts")) {
+        std::size_t parsed{};
+        const auto [end, ec] = std::from_chars(raw->data(), raw->data() + raw->size(), parsed);
+        if (ec == std::errc{} && end == raw->data() + raw->size() && parsed >= 1) {
+          min_accounts = std::min<std::size_t>(parsed, 50);
+        }
+      }
+      const auto raw_query = query_param(target, "query").value_or(std::string_view{});
+      const auto query = raw_query.empty() ? std::string{} : percent_decode(raw_query);
+      return {200, multi_accounts_json(guests, sessions, hours, min_accounts, query)};
     }
     if (route == "/world/admin/maps") {
       return {200, maps_json(sessions, true)};
@@ -1056,6 +1493,8 @@ AccountResponse handle_admin_request(std::string_view method, std::string_view t
   const bool notice = route == "/world/admin/notices" && method == "POST";
   const bool spawn = route == "/world/admin/spawn" && method == "POST";
   const bool refresh_shop = route == "/world/admin/shop/refresh" && method == "POST";
+  const bool unlock_locked_shop = route == "/world/admin/shop/unlock-locked" && method == "POST";
+  const bool reset_skins = route == "/world/admin/skins/reset" && method == "POST";
   const bool broadcast_grant = route == "/world/admin/broadcast-grant" && method == "POST";
   const bool broadcast_level = route == "/world/admin/broadcast-level" && method == "POST";
   const bool batch_ban = route == "/world/admin/batch-ban" && method == "POST";
@@ -1125,6 +1564,7 @@ AccountResponse handle_admin_request(std::string_view method, std::string_view t
       route.size() > user_prefix.size() + reset_talents_suffix.size();
   if (method != "PATCH" && method != "PUT" && !notice && !spawn && !bulk_grant && !release_hel &&
       !broadcast_grant && !broadcast_level && !batch_ban && !audit_undo && !refresh_shop &&
+      !unlock_locked_shop && !reset_skins &&
       !server_restart && !server_shutdown && !server_cancel && !server_kick_banned &&
       !map_clear_mobs && !map_clear_drops && !map_heal_all && !map_shift && !map_trim_spawn &&
       !user_kick && !user_kill && !user_heal && !user_teleport && !user_reset_talents) {
@@ -1143,7 +1583,8 @@ AccountResponse handle_admin_request(std::string_view method, std::string_view t
     if (!record) return error(404, "unknown-audit");
     if (!record->undoable) return error(400, "not-undoable");
     if (!record->undone_at.empty()) return error(409, "already-undone");
-    if (record->action == "spawn") {
+    if (record->action == "spawn" || record->action == "spawn_mob" ||
+        record->action == "spawn_sacrifice") {
       try {
         const auto payload = core::parse_json(record->undo_payload);
         const auto& map_id = payload.at("map").as_string();
@@ -1211,6 +1652,70 @@ AccountResponse handle_admin_request(std::string_view method, std::string_view t
         sessions.refresh_shop_projection(catalog);
       }
       return mutation_result(result);
+    }
+    if (unlock_locked_shop) {
+      const auto* raw_sigs = input.find("signatures");
+      if (!raw_sigs || !raw_sigs->is_array() || raw_sigs->items().empty() ||
+          raw_sigs->items().size() > 500) {
+        return error(400, "invalid-request");
+      }
+      std::vector<std::string> signatures;
+      signatures.reserve(raw_sigs->items().size());
+      for (const auto& entry : raw_sigs->items()) {
+        const auto& sig = entry.as_string();
+        if (sig.empty() || sig.size() > 512) return error(400, "invalid-request");
+        signatures.push_back(sig);
+      }
+      std::string note;
+      if (const auto* raw_note = input.find("note"); raw_note && !raw_note->is_null()) {
+        note = raw_note->as_string();
+        if (!valid_audit_note(note)) return error(400, "invalid-request");
+      }
+      const auto result = guests.admin_unlock_locked_shops(actor, signatures, note);
+      if (!result.committed) {
+        if (result.error == "admin-required") return error(403, result.error);
+        if (result.error == "empty-update") return error(409, result.error);
+        return error(400, result.error);
+      }
+      for (const auto& token : result.affected_tokens) {
+        sessions.refresh_admin_profile(token);
+      }
+      return {200, "{\"saved\":true,\"unlockedAccounts\":" +
+                       std::to_string(result.unlocked_accounts) +
+                       ",\"matchedGroups\":" + std::to_string(result.matched_groups) +
+                       ",\"auditId\":" + std::to_string(result.audit_id) + "}"};
+    }
+    if (reset_skins) {
+      std::string user_id;
+      if (const auto* raw_id = input.find("userId"); raw_id && !raw_id->is_null()) {
+        user_id = raw_id->as_string();
+      }
+      if (!user_id.empty()) {
+        const auto account = guests.account_by_public_id(user_id);
+        if (!account) return error(404, "unknown-user");
+        const auto outcome = sessions.reset_custom_flower_skin(*account);
+        const auto name = guests.name(*account);
+        const std::string target_label = name.empty() ? user_id : name;
+        const auto audit = guests.admin_record_audit(
+            actor, "skin_reset",
+            "重置玩家 " + target_label + " 的自定义皮肤（清除 " + std::to_string(outcome.cleared) +
+                " 条地图记录，含离线）",
+            user_id, target_label, false, "");
+        return {200, "{\"saved\":true,\"scope\":\"user\",\"cleared\":" +
+                         std::to_string(outcome.cleared) +
+                         ",\"worlds\":" + std::to_string(outcome.worlds) +
+                         ",\"auditId\":" + std::to_string(audit.audit_id) + "}"};
+      }
+      const auto outcome = sessions.reset_all_custom_flower_skins();
+      const auto audit = guests.admin_record_audit(
+          actor, "skin_reset",
+          "一键重置全服自定义皮肤（清除 " + std::to_string(outcome.cleared) + " 条记录，覆盖 " +
+              std::to_string(outcome.worlds) + " 张地图，含离线玩家）",
+          "all", "全服皮肤", false, "");
+      return {200, "{\"saved\":true,\"scope\":\"all\",\"cleared\":" +
+                       std::to_string(outcome.cleared) +
+                       ",\"worlds\":" + std::to_string(outcome.worlds) +
+                       ",\"auditId\":" + std::to_string(audit.audit_id) + "}"};
     }
     if (route == "/world/admin/shop" && method == "PUT") {
       const auto& raw_offers = input.at("offers");

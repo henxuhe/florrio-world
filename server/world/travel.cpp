@@ -475,7 +475,7 @@ bool WorldInstance::accept_transfer(const TransferPlayer& incoming, core::Vec2 p
     unrevivable_until_.erase(incoming.account);
     unrevivable_duration_.erase(incoming.account);
   }
-  profiles_[result.body] = std::move(value);
+  set_profile(result.body, std::move(value));
   if (incoming.dead) {
     if (!players_.kill(result.life).ok) {
       return false;

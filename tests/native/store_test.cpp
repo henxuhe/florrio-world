@@ -1437,6 +1437,73 @@ void talent_presets_and_ui_preferences(const std::filesystem::path& path) {
           "Talent presets and UI preferences must maintain foreign key integrity");
 }
 
+void locked_shop_selective_unlock_and_daily_stars_gate(const std::filesystem::path& path) {
+  using florr::store::Guests;
+  using florr::store::ShopOffer;
+  Guests guests(path);
+  const auto admin = guests.identify("").token;
+  guests.set_name(admin, "Admin");
+  const auto p1 = guests.identify("").token;
+  guests.set_name(p1, "AltOne");
+  const auto p2 = guests.identify("").token;
+  guests.set_name(p2, "AltTwo");
+  const auto p3 = guests.identify("").token;
+  guests.set_name(p3, "NormalThree");
+  {
+    Database db(path);
+    const std::string sql = "UPDATE guests SET is_admin=1 WHERE token='" + admin +
+                            "'; UPDATE world_settings SET daily_login_stars=500 WHERE id=1;";
+    db.execute(sql.c_str());
+  }
+  const double now = 1'750'000'000.0;
+  // Daily Stars min-level gate must reject Lv 1 without burning last_stars_day.
+  require(!guests.claim_daily_stars(p1, now, 20) && guests.stars(p1) == 0,
+          "Lv 1 account must not claim daily Stars when min_level=20");
+  // Once leveled up to Lv 20, the same day claim must succeed once.
+  guests.record_mob_defeat(p1, "xp-lv20", 1, 0, 60000);
+  require(guests.claim_daily_stars(p1, now, 20) && guests.stars(p1) == 500,
+          "Leveled-up account must claim daily Stars once meeting min_level");
+  require(!guests.claim_daily_stars(p1, now, 20) && guests.stars(p1) == 500,
+          "Account must not claim daily Stars twice on the same UTC+8 day");
+
+  // Lock p1 & p2 on a 10x -50% shop, and p3 on a different full-price shop.
+  std::vector<ShopOffer> half_off_offers;
+  std::vector<ShopOffer> normal_offers;
+  for (std::uint32_t i = 0; i < 10; ++i) {
+    half_off_offers.push_back({1u + i, 6, 3});
+    normal_offers.push_back({20u + i, 5, 0});
+  }
+  require(guests.admin_lock_player_shop(admin, p1, half_off_offers).committed &&
+              guests.admin_lock_player_shop(admin, p2, half_off_offers).committed &&
+              guests.admin_lock_player_shop(admin, p3, normal_offers).committed,
+          "Admin must be able to seed distinct locked shops");
+  const auto groups = guests.admin_locked_shop_groups();
+  require(groups.size() == 2 && groups[0].account_count == 2 && groups[0].half_off_count == 10 &&
+              groups[1].account_count == 1 && groups[1].half_off_count == 0,
+          "Locked shops must group by exact layout sorted by account count");
+
+  // Selectively unlock only the -50% group; p3 must stay locked.
+  const auto unlock =
+      guests.admin_unlock_locked_shops(admin, {groups[0].signature}, "clean -50% event");
+  require(unlock.committed && unlock.unlocked_accounts == 2 && unlock.matched_groups == 1 &&
+              unlock.audit_id > 0 && unlock.affected_tokens.size() == 2,
+          "Selective locked shop unlock must affect only matched group");
+  const auto after_unlock = guests.admin_locked_shop_groups();
+  require(after_unlock.size() == 1 && after_unlock[0].signature == groups[1].signature &&
+              after_unlock[0].account_count == 1,
+          "Unmatched locked shop must remain intact after selective unlock");
+
+  // Undo must restore both unlocked players' locked shops.
+  const auto undone = guests.admin_undo_audit(admin, unlock.audit_id, now);
+  require(undone.committed && undone.action == "shop_unlock" && undone.restored_accounts == 2 &&
+              undone.affected_tokens.size() == 2,
+          "Undoing shop_unlock must restore unlocked accounts");
+  const auto after_undo = guests.admin_locked_shop_groups();
+  require(after_undo.size() == 2 && after_undo[0].account_count == 2 &&
+              after_undo[0].half_off_count == 10,
+          "Restored locked shops must match pre-unlock layout and counts");
+}
+
 int main() {
   try {
     TemporaryDirectory temporary;
@@ -1463,6 +1530,7 @@ int main() {
     deferred_equipment_slots(temporary.path / "deferred-slots.sqlite");
     equipment_slots_migration(temporary.path / "slot-migration.sqlite");
     talent_presets_and_ui_preferences(temporary.path / "talent-presets.sqlite");
+    locked_shop_selective_unlock_and_daily_stars_gate(temporary.path / "locked-shop-unlock.sqlite");
     std::cout
         << "Guest identity, pickup transactions, concurrency, rollback, restart and migrations passed\n";
   } catch (const std::exception& error) {

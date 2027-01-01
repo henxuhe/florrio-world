@@ -130,7 +130,8 @@ void Sessions::expire_disconnected() {
   prune_expired(std::chrono::steady_clock::time_point::max());
 }
 
-std::shared_ptr<LogicalSession> Sessions::create(const std::string& account_token) {
+std::shared_ptr<LogicalSession> Sessions::create(const std::string& account_token,
+                                                 const std::string& client_ip) {
   prune();
   while (sessions_.size() >= maximum_sessions_ && !session_expiries_.empty()) {
     // Reclaim the oldest disconnected session before rejecting a live login.
@@ -160,6 +161,9 @@ std::shared_ptr<LogicalSession> Sessions::create(const std::string& account_toke
   auto state = std::make_shared<LogicalSession>();
   state->rift = rift_mode();
   state->group = next_group_++;
+  if (!client_ip.empty()) {
+    state->client_ip = client_ip;
+  }
   bind_identity(*state, identity);
   if (const auto lang = last_client_language_.find(identity);
       lang != last_client_language_.end()) {
@@ -314,6 +318,111 @@ std::optional<std::string> Sessions::online_map(const std::string& identity) con
 bool Sessions::online_playing(const std::string& identity) const {
   const auto state = online(identity);
   return state && state->playing;
+}
+
+std::string Sessions::online_ip(const std::string& identity) const {
+  const auto state = online(identity);
+  return state ? state->client_ip : std::string{};
+}
+
+std::vector<Sessions::OnlineIpEntry> Sessions::online_ip_snapshot() const {
+  std::vector<OnlineIpEntry> out;
+  out.reserve(by_identity_.size());
+  for (const auto& [identity, weak] : by_identity_) {
+    const auto state = weak.lock();
+    if (!state || state->connections.empty() || state->client_ip.empty()) continue;
+    out.push_back({identity,
+                   state->public_id.empty() ? store::public_account_id(identity) : state->public_id,
+                   state->name,
+                   state->client_ip,
+                   state->user_agent,
+                   state->world ? state->world->map().map_id() : std::string{},
+                   state->playing});
+  }
+  return out;
+}
+
+std::size_t Sessions::count_other_playing_on_ip(
+    std::string_view ip, const std::string& exclude_identity) const {
+  if (ip.empty()) return 0;
+  std::size_t count = 0;
+  for (const auto& [identity, weak] : by_identity_) {
+    if (identity == exclude_identity) continue;
+    const auto state = weak.lock();
+    if (!state || state->connections.empty() || !state->playing || state->administrator) continue;
+    if (state->client_ip == ip) ++count;
+  }
+  return count;
+}
+
+bool Sessions::try_claim_daily_stars(LogicalSession& state, double now) {
+  const auto day = static_cast<std::int64_t>(std::floor((now + 8 * 3600) / 86400));
+  const auto cached = guests_.cached_world_settings().value;
+  if (!cached || cached->daily_login_stars == 0) {
+    state.login_stars_day = day;
+    state.login_stars_claimed = false;
+    return false;
+  }
+  const auto& tuning = cached->gameplay_tuning;
+  const std::uint32_t min_level = state.administrator ? 0u : tuning.daily_stars_min_level;
+  const std::uint32_t max_per_ip = state.administrator ? 0u : tuning.daily_stars_max_per_ip;
+  if (max_per_ip > 0 && !state.client_ip.empty()) {
+    if (daily_stars_ip_day_ != day) {
+      daily_stars_ip_claims_.clear();
+      daily_stars_ip_day_ = day;
+    }
+    const auto it = daily_stars_ip_claims_.find(state.client_ip);
+    if (it != daily_stars_ip_claims_.end() && !it->second.contains(state.identity) &&
+        it->second.size() >= max_per_ip) {
+      state.login_stars_day = day;
+      state.login_stars_claimed = false;
+      return false;
+    }
+  }
+  const bool claimed = guests_.claim_daily_stars(state.identity, now, min_level);
+  state.login_stars_day = day;
+  state.login_stars_claimed = claimed;
+  if (claimed && max_per_ip > 0 && !state.client_ip.empty()) {
+    if (daily_stars_ip_day_ != day) {
+      daily_stars_ip_claims_.clear();
+      daily_stars_ip_day_ = day;
+    }
+    daily_stars_ip_claims_[state.client_ip].insert(state.identity);
+  }
+  return claimed;
+}
+
+Sessions::SkinResetOutcome Sessions::reset_all_custom_flower_skins() {
+  SkinResetOutcome out;
+  if (router_) {
+    for (const auto& [route, instance] : router_->worlds()) {
+      (void)route;
+      if (!instance) continue;
+      ++out.worlds;
+      out.cleared += instance->clear_all_custom_flower_skins();
+    }
+  } else if (world_) {
+    out.worlds = 1;
+    out.cleared = world_->clear_all_custom_flower_skins();
+  }
+  return out;
+}
+
+Sessions::SkinResetOutcome Sessions::reset_custom_flower_skin(const std::string& identity) {
+  SkinResetOutcome out;
+  const auto account = account_from_token(identity);
+  if (router_) {
+    for (const auto& [route, instance] : router_->worlds()) {
+      (void)route;
+      if (!instance) continue;
+      ++out.worlds;
+      if (instance->clear_custom_flower_skin(account)) ++out.cleared;
+    }
+  } else if (world_) {
+    out.worlds = 1;
+    if (world_->clear_custom_flower_skin(account)) out.cleared = 1;
+  }
+  return out;
 }
 
 std::vector<std::string> Sessions::online_identities() const {
@@ -621,7 +730,7 @@ Result Session::identify(const Bytes& frame) {
     state_ = sessions_.resume(wire::parse_resume_hello(frame));
   } else {
     const auto hello = wire::parse_guest_hello(frame);
-    state_ = sessions_.create(hello.player_id);
+    state_ = sessions_.create(hello.player_id, client_ip_);
     if (!state_->account.valid()) {
       state_->account = account_from_token(state_->identity);
     }

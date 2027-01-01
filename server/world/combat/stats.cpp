@@ -465,12 +465,12 @@ void WorldInstance::update_statuses(double dt, const TickTasks& tasks) {
   };
   auto blocks = tasks.collect<Effects>(profiles_.slot_count(), 1024, [&](std::size_t slot,
                                                                        Effects& effects) {
+    if (!profile_slot_is_non_drop(slot) || profile_slot_is_kind(slot, EntityKind::projectile)) {
+      return;
+    }
     auto* entry = profiles_.find_slot(slot);
     if (!entry) return;
     auto& [entity, value] = *entry;
-    if (value.kind == EntityKind::drop || value.kind == EntityKind::projectile) {
-      return;
-    }
     const bool active_sponge =
         value.kind == EntityKind::petal && value.petal == Petal::sponge &&
         (!value.sponge_damage.empty() || value.petal_counter > 0);

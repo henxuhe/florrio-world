@@ -779,14 +779,26 @@ WorldInstance::AdminSpawnBatch WorldInstance::spawn_mobs_at_tracked(
 }
 
 std::size_t WorldInstance::despawn_mobs(std::span<const core::EntityId> heads) {
+  std::set<core::EntityId> requested_roots;
   std::set<core::EntityId> targets;
   for (const auto head : heads) {
-    if (head.valid() && store_.find(head) != nullptr) {
+    if (!head.valid()) continue;
+    requested_roots.insert(head);
+    if (store_.find(head) != nullptr) {
       targets.insert(head);
     }
   }
-  if (targets.empty()) return 0;
-  // Also collect all attached body segments (Centipede / Leech / Worm chains).
+  if (requested_roots.empty()) return 0;
+  // Collect all descendants spawned by these heads (Ant Eggs laid by a Queen Ant,
+  // Soldier Ants hatched from those eggs, summoned minions, carried mobs, and
+  // body segments) even if the original head/egg already died.
+  for_each_profile_of_kind(EntityKind::mob, [&](core::EntityId id, const EntityProfile& value) {
+    if (targets.contains(id) || store_.find(id) == nullptr) return;
+    if (value.spawn_root.valid() && requested_roots.contains(value.spawn_root)) {
+      targets.insert(id);
+    }
+  });
+  // Also collect any remaining attached segments, health-linked bodies, or summons.
   bool added = true;
   while (added) {
     added = false;
@@ -794,22 +806,31 @@ std::size_t WorldInstance::despawn_mobs(std::span<const core::EntityId> heads) {
       if (targets.contains(id)) continue;
       const auto* value = profile(id);
       const bool linked_leader = brain.leader.valid() && targets.contains(brain.leader);
-      const bool linked_health = value && value->health_owner.valid() && targets.contains(value->health_owner);
-      if ((linked_leader || linked_health) && store_.find(id) != nullptr) {
+      const bool linked_summoner = brain.summoner.valid() &&
+                                   (targets.contains(brain.summoner) ||
+                                    requested_roots.contains(brain.summoner));
+      const bool linked_health =
+          value && value->health_owner.valid() && targets.contains(value->health_owner);
+      const bool linked_root =
+          value && value->spawn_root.valid() && targets.contains(value->spawn_root);
+      if ((linked_leader || linked_summoner || linked_health || linked_root) &&
+          store_.find(id) != nullptr) {
         targets.insert(id);
         added = true;
       }
     }
   }
-  std::size_t removed_heads{};
-  for (const auto head : heads) {
-    if (targets.contains(head)) ++removed_heads;
+  if (targets.empty()) return 0;
+  std::size_t removed_mobs{};
+  for (const auto entity : targets) {
+    const auto* value = profile(entity);
+    if (!value || !value->segment) ++removed_mobs;
   }
   interest_index_state_ = InterestIndex::unavailable;
   for (const auto entity : targets) {
     erase_entity(entity);
   }
-  return removed_heads;
+  return removed_mobs;
 }
 
 WorldInstance::AdminEntityCounts WorldInstance::admin_entity_counts() const {
@@ -818,30 +839,28 @@ WorldInstance::AdminEntityCounts WorldInstance::admin_entity_counts() const {
   counts.rare_mobs = rare_mob_ids_.size();
   counts.drops = drops_.size();
   counts.entities = store_.size();
-  for (const auto& [id, value] : profiles_) {
-    if (value.kind != EntityKind::mob || value.owner_life.valid() ||
-        value.map_object != MapObjectKind::none || !store_.find(id)) {
-      continue;
+  for_each_profile_of_kind(EntityKind::mob, [&](core::EntityId id, const EntityProfile& value) {
+    if (value.owner_life.valid() || value.map_object != MapObjectKind::none || !store_.find(id)) {
+      return;
     }
     const auto* brain = mob_brains_.find(id);
-    if ((brain && brain->leader.valid()) || value.health_owner.valid()) continue;
+    if ((brain && brain->leader.valid()) || value.health_owner.valid()) return;
     ++counts.mobs;
-  }
+  });
   return counts;
 }
 
 std::size_t WorldInstance::clear_wild_mobs(bool include_rare) {
   std::vector<core::EntityId> heads;
-  for (const auto& [id, value] : profiles_) {
-    if (value.kind != EntityKind::mob || value.owner_life.valid() ||
-        value.map_object != MapObjectKind::none || !store_.find(id)) {
-      continue;
+  for_each_profile_of_kind(EntityKind::mob, [&](core::EntityId id, const EntityProfile& value) {
+    if (value.owner_life.valid() || value.map_object != MapObjectKind::none || !store_.find(id)) {
+      return;
     }
-    if (!include_rare && value.rarity >= Rarity::super) continue;
+    if (!include_rare && value.rarity >= Rarity::super) return;
     const auto* brain = mob_brains_.find(id);
-    if ((brain && brain->leader.valid()) || value.health_owner.valid()) continue;
+    if ((brain && brain->leader.valid()) || value.health_owner.valid()) return;
     heads.push_back(id);
-  }
+  });
   if (heads.empty()) return 0;
   return despawn_mobs(heads);
 }
@@ -1046,6 +1065,7 @@ core::EntityId WorldInstance::spawn_mob_with_radius(Mob kind, Rarity rarity, cor
           segment_profile.armor = value.armor;
           segment_profile.invisible = value.invisible;
           segment_profile.segment = true;
+          segment_profile.spawn_root = value.spawn_root.valid() ? value.spawn_root : entity;
           if (kind == Mob::leech) {
             segment_profile.health_owner = entity;
           }

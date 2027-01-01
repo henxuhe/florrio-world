@@ -99,6 +99,13 @@ struct GameplayTuning {
   bool allow_split_squads{true};
   // Count a split player's multiple bodies (2 or 3 parts) as a single squad slot.
   bool split_single_squad_slot{true};
+  // Anti-alt controls:
+  // Minimum player level required to claim daily login Stars (0 = no minimum).
+  std::uint32_t daily_stars_min_level{0};
+  // Maximum distinct accounts per IP per UTC+8 day allowed to claim daily login Stars (0 = unlimited).
+  std::uint32_t daily_stars_max_per_ip{0};
+  // Maximum concurrent non-admin playing accounts per IP (0 = unlimited).
+  std::uint32_t max_playing_per_ip{0};
   // Per-zone spawn overrides keyed by stable spawn area id (e.g. "ant_hell/4/72").
   std::map<std::string, SpawnZoneOverride> spawn_zone_overrides;
 
@@ -161,6 +168,9 @@ struct GameplayTuning {
     }
     return crown_summon_rarity <= 9 &&
            corruption_pvp_min_level >= 1 && corruption_pvp_min_level <= 320 &&
+           daily_stars_min_level <= 320 &&
+           daily_stars_max_per_ip <= 100 &&
+           max_playing_per_ip <= 100 &&
            finite_in(corruption_aura_radius, 100.0, 5000.0) &&
            finite_in(relic_aura_radius, 100.0, 5000.0) &&
            finite_in(summon_size_multiplier, 0.1, 5.0) &&
@@ -301,6 +311,9 @@ struct GameplayTuning {
            ",\"spawnExclusionRadius\":" + num(spawn_exclusion_radius) +
            ",\"allowSplitSquads\":" + (allow_split_squads ? "true" : "false") +
            ",\"splitSingleSquadSlot\":" + (split_single_squad_slot ? "true" : "false") +
+           ",\"dailyStarsMinLevel\":" + std::to_string(daily_stars_min_level) +
+           ",\"dailyStarsMaxPerIp\":" + std::to_string(daily_stars_max_per_ip) +
+           ",\"maxPlayingPerIp\":" + std::to_string(max_playing_per_ip) +
            ",\"spawnZoneOverrides\":" + zones + "}";
   }
 
@@ -428,6 +441,21 @@ struct GameplayTuning {
       }
       if (const auto* v = object.find("splitSingleSquadSlot")) {
         base.split_single_squad_slot = v->as_bool();
+      }
+      if (const auto* v = object.find("dailyStarsMinLevel")) {
+        const auto raw = v->as_integer();
+        if (raw < 0 || raw > 320) return std::nullopt;
+        base.daily_stars_min_level = static_cast<std::uint32_t>(raw);
+      }
+      if (const auto* v = object.find("dailyStarsMaxPerIp")) {
+        const auto raw = v->as_integer();
+        if (raw < 0 || raw > 100) return std::nullopt;
+        base.daily_stars_max_per_ip = static_cast<std::uint32_t>(raw);
+      }
+      if (const auto* v = object.find("maxPlayingPerIp")) {
+        const auto raw = v->as_integer();
+        if (raw < 0 || raw > 100) return std::nullopt;
+        base.max_playing_per_ip = static_cast<std::uint32_t>(raw);
       }
       if (const auto* v = object.find("spawnZoneOverrides")) {
         if (!v->is_object()) return std::nullopt;

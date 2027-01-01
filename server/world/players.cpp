@@ -174,7 +174,7 @@ void WorldInstance::apply_join(const JoinQueueEntry& entry) {
   }
   if (!profile(result.body)) {
     loadouts_.try_emplace(entry.account);
-    profiles_[result.body] = new_player_profile(entry.account, result.life);
+    set_profile(result.body, new_player_profile(entry.account, result.life));
     refresh_entity_query(result.body);
     start_hel_second_chance_cooldown(entry.account);
     equip_initial_petals(result.life);
@@ -194,12 +194,11 @@ void WorldInstance::apply_join(const JoinQueueEntry& entry) {
 
 void WorldInstance::remove_owned_entities(core::LifeId life) {
   std::vector<core::EntityId> removed;
-  for (const auto& [entity, value] : profiles_) {
-    if (value.owner_life == life && value.kind != EntityKind::player &&
-        value.kind != EntityKind::drop) {
+  for_each_non_drop_profile([&](core::EntityId entity, const EntityProfile& value) {
+    if (value.owner_life == life && value.kind != EntityKind::player) {
       removed.push_back(entity);
     }
-  }
+  });
   for (const auto i : petal_indices(life)) {
     const auto& slot = petal_slots_[i];
     if (slot.crown_source.valid()) removed.push_back(slot.entity);
@@ -243,7 +242,7 @@ void WorldInstance::remove_orphans() {
       remove_rare_mob(id, *value);
     }
     mob_brains_.erase(id);
-    profiles_.erase(id);
+    erase_profile(id);
   }
   orphaned_entities_.clear();
 }
@@ -535,10 +534,10 @@ void WorldInstance::apply_respawn(const RespawnQueueEntry& entry) {
   remove_owned_entities(entry.life);
   second_chance_ready_.erase(account);
   start_hel_second_chance_cooldown(account);
-  profiles_.erase(previous_body);
+  erase_profile(previous_body);
   auto profile_value = new_player_profile(account, result.life);
   profile_value.status.invulnerable_until = elapsed_ + combat_rules_.respawn_protection;
-  profiles_[result.body] = std::move(profile_value);
+  set_profile(result.body, std::move(profile_value));
   refresh_entity_query(result.body);
   equip_initial_petals(result.life);
   recompute_player_stats(result.life);
@@ -577,13 +576,13 @@ bool WorldInstance::mark_respawn(core::LifeId life, std::optional<core::Vec2> re
   const auto result = players_.respawn(connection, life, *spawn);
   if (!result.ok) return false;
   remove_owned_entities(life);
-  profiles_.erase(previous_body);
+  erase_profile(previous_body);
   second_chance_ready_.erase(account);
   start_hel_second_chance_cooldown(account);
   auto value = new_player_profile(account, result.life);
   value.previous_position = *spawn;
   value.status.invulnerable_until = elapsed_ + combat_rules_.respawn_protection;
-  profiles_[result.body] = std::move(value);
+  set_profile(result.body, std::move(value));
   refresh_entity_query(result.body);
   equip_initial_petals(result.life);
   recompute_player_stats(result.life);
@@ -646,7 +645,7 @@ bool WorldInstance::rescue_player(core::LifeId rescuer_life, core::LifeId target
     return false;
   }
   remove_owned_entities(target_life);
-  profiles_.erase(old_body);
+  erase_profile(old_body);
   next_profile.owner_life = revived.life;
   next_profile.health = next_profile.max_health;
   next_profile.status = {};
@@ -654,7 +653,7 @@ bool WorldInstance::rescue_player(core::LifeId rescuer_life, core::LifeId target
   next_profile.killer_mob.reset();
   next_profile.poison_death = false;
   next_profile.knockback = {};
-  profiles_[revived.body] = std::move(next_profile);
+  set_profile(revived.body, std::move(next_profile));
   refresh_entity_query(revived.body);
   equip_initial_petals(revived.life);
   prevent_revival(target_account, cooldown);
@@ -710,14 +709,14 @@ bool WorldInstance::heal_or_revive_player(core::AccountId account) {
     const auto revived = players_.respawn(connection, old_life, *spawn);
     if (!revived.ok) return false;
     remove_owned_entities(old_life);
-    profiles_.erase(old_body);
+    erase_profile(old_body);
     next_profile.owner_life = revived.life;
     next_profile.status = {};
     next_profile.status.invulnerable_until = elapsed_ + combat_rules_.respawn_protection;
     next_profile.killer_mob.reset();
     next_profile.poison_death = false;
     next_profile.knockback = {};
-    profiles_[revived.body] = std::move(next_profile);
+    set_profile(revived.body, std::move(next_profile));
     refresh_entity_query(revived.body);
     equip_initial_petals(revived.life);
     recompute_player_stats(revived.life);
@@ -798,10 +797,10 @@ void WorldInstance::update_knockback(double dt, const TickTasks& tasks) {
   using Moved = std::vector<core::EntityId>;
   const auto moved = tasks.collect<Moved>(profiles_.slot_count(), 2048, [&](std::size_t slot,
                                                                            Moved& changes) {
+    if (!profile_slot_is_non_drop(slot)) return;
     auto* entry = profiles_.find_slot(slot);
     if (!entry) return;
     auto& [entity, value] = *entry;
-    if (value.kind == EntityKind::drop) return;
     if (value.knockback_displacement != core::Vec2{}) {
       value.knockback_displacement = {};
     }
@@ -984,7 +983,7 @@ bool WorldInstance::sync_split_group(core::AccountId owner, core::ConnectionId b
       const auto joined = players_.join(part_acc, part_conn, point);
       topology_changed = topology_changed || joined.ok;
       if (joined.ok && !profile(joined.body)) {
-        profiles_[joined.body] = new_player_profile(part_acc, joined.life);
+        set_profile(joined.body, new_player_profile(part_acc, joined.life));
         refresh_entity_query(joined.body);
         start_hel_second_chance_cooldown(part_acc);
         equip_initial_petals(joined.life);
@@ -1090,10 +1089,10 @@ void WorldInstance::clear_split_group(core::AccountId owner, bool preserve_activ
           const auto revived = players_.respawn(base->controller, old_life, target_pos);
           if (revived.ok) {
             remove_owned_entities(old_life);
-            profiles_.erase(old_body);
+            erase_profile(old_body);
             auto next = new_player_profile(owner, revived.life);
             next.previous_position = target_pos;
-            profiles_[revived.body] = std::move(next);
+            set_profile(revived.body, std::move(next));
             refresh_entity_query(revived.body);
             equip_initial_petals(revived.life);
             recompute_player_stats(revived.life);

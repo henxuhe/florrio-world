@@ -159,6 +159,8 @@ struct EntityProfile {
   core::Vec2 projectile_offset;
   // Leech segments keep their own collision bodies while sharing head health/status.
   core::EntityId health_owner;
+  // Root mob that spawned this entity via laying eggs, hatching, summoning, carrying, or chaining.
+  core::EntityId spawn_root;
   core::Vec2 projectile_heading;
   double projectile_age{};
   double projectile_curve_amplitude{};

@@ -109,7 +109,7 @@ void WorldInstance::prepare_petals(PetalPass& pass, double dt, const TickTasks& 
   // target structures excluded by the narrower attraction rule.
   if (!petal_slots_.empty()) {
     snapshot_grid_.clear();
-    for (const auto& [id, candidate] : profiles_) {
+    for_each_non_drop_profile([&](core::EntityId id, const EntityProfile& candidate) {
       const bool solid_petal =
           candidate.kind == EntityKind::petal &&
           (candidate.petal == Petal::moon || candidate.petal == Petal::wax);
@@ -118,15 +118,15 @@ void WorldInstance::prepare_petals(PetalPass& pass, double dt, const TickTasks& 
           candidate.health <= 0 ||
           !pass.interactions.can_target(AttackSource::any_player(), candidate,
                                         InteractionRules::Attack::direct)) {
-        continue;
+        return;
       }
       if (mob_underground(id)) {
-        continue;
+        return;
       }
       if (const auto* body = store_.find(id); body && body->alive) {
         snapshot_grid_.insert(id.slot, core::aabb_around(body->position, candidate.radius));
       }
-    }
+    });
   }
   for (std::size_t i = 0; i < petal_slots_.size(); ++i) {
     auto& slot = petal_slots_[i];

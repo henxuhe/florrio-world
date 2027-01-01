@@ -26,6 +26,7 @@ void WorldInstance::resolve_contacts(double dt, const TickTasks& tasks) {
   using Sources = std::vector<Source>;
   auto blocks = tasks.collect<Sources>(profiles_.slot_count(), 1024,
                                        [&](std::size_t slot, Sources& block) {
+    if (!profile_slot_is_non_drop(slot)) return;
     auto* entry = profiles_.find_slot(slot);
     if (!entry) return;
     auto& [entity, value] = *entry;

@@ -133,6 +133,7 @@
                   <option value="level-asc">等级从低到高</option>
                   <option value="newest">最新注册</option>
                 </select>
+                <button id="open-multi-ip" class="chip-btn accent" type="button" title="按同 IP 聚合排查小号并一键保大号封小号">同 IP 多开查封</button>
                 <button id="open-batch-ban" class="chip-btn danger" type="button" title="按刷屏/前缀/名单批量封禁或解封">批量封禁</button>
                 <button id="kick-banned-online" class="chip-btn danger" type="button" hidden title="立即断开所有已被封禁但仍连着标题页的脚本僵尸连接">踢出已封禁连接</button>
               </div>
@@ -263,6 +264,8 @@
                   </div>
                   <div class="user-ops-row">
                     <button id="user-op-reset-talents" type="button">重置天赋</button>
+                    <button id="user-op-reset-skin" type="button" title="清除此玩家在全地图的自定义皮肤（离线玩家同样生效）">重置皮肤</button>
+                    <button id="user-op-lookup-ip" class="chip-btn" type="button" title="反查该玩家同 IP 下的其他小号">查同 IP 小号</button>
                     <button id="user-op-toggle-admin" type="button">设为管理员</button>
                   </div>
                   <p id="user-ops-status" class="message" role="status" hidden></p>
@@ -761,6 +764,21 @@
                     <span id="daily-login-stars-description" class="muted">按 UTC+8 每天首次登录发放。0 表示不赠送。</span>
                   </div>
                   <div class="level-row">
+                    <label for="gt-daily-stars-min-level">每日 Stars 最低领取等级</label>
+                    <input id="gt-daily-stars-min-level" type="number" min="0" max="320" step="1" value="0" required />
+                    <span class="muted">0 表示不限制；建议设为 20~40 防止 1 级小号白嫖每日 Stars 买血祭/Stick（正常玩家升级达标后自动补发）。</span>
+                  </div>
+                  <div class="level-row">
+                    <label for="gt-daily-stars-max-per-ip">同 IP 每日 Stars 最多领取账号数</label>
+                    <input id="gt-daily-stars-max-per-ip" type="number" min="0" max="100" step="1" value="0" required />
+                    <span class="muted">按 UTC+8 自然日按 IP 限制可领每日 Stars 的账号数，0 表示不限制（管理员豁免）。</span>
+                  </div>
+                  <div class="level-row">
+                    <label for="gt-max-playing-per-ip">同 IP 最大同时在图账号数</label>
+                    <input id="gt-max-playing-per-ip" type="number" min="0" max="100" step="1" value="0" required />
+                    <span class="muted">限制同一 IP 同时进入地图游玩的账号数，防单人批量多开 Stick 挂机；0 表示不限制（管理员豁免）。</span>
+                  </div>
+                  <div class="level-row">
                     <label for="squad-level-limit">组队等级限制</label>
                     <input
                       id="squad-level-limit"
@@ -958,6 +976,7 @@
                   <div class="shop-actions-row">
                     <button id="refresh-shop-now" type="button">立即刷新商店</button>
                     <button id="open-shop-live" class="chip-btn" type="button">实时编辑在售商品 / 自定义花瓣定价 →</button>
+                    <button id="open-locked-shops" class="chip-btn accent" type="button">查看 / 精准解锁锁定商店 →</button>
                   </div>
                   <p id="shop-refresh-status" class="message" role="status" hidden></p>
                 </div>
@@ -1051,6 +1070,44 @@
               <button id="save-shop-offers" class="primary" type="button">保存并推送到在线商店</button>
             </div>
             <p id="shop-offers-status" class="message" role="status" hidden></p>
+
+            <hr class="shop-divider" />
+
+            <section id="locked-shops-section" class="locked-shops-section" aria-labelledby="locked-shops-title">
+              <div class="section-heading">
+                <div>
+                  <h3 id="locked-shops-title">已锁定个人商店排版 <span id="locked-shops-summary" class="count-pill">0 个排版 · 0 人</span></h3>
+                  <p class="muted">按完整 10 格排版聚合展示所有玩家锁定的商店。可按花瓣、稀有度、折扣或玩家筛选后精准解锁，不影响其他锁定商店，并支持一键撤销。</p>
+                </div>
+                <button id="reload-locked-shops" class="chip-btn" type="button">刷新锁定列表</button>
+              </div>
+              <div class="locked-shop-filters">
+                <input id="locked-shop-search" type="search" placeholder="筛选花瓣名、玩家名/ID 或轮次（如 Stick / Leaf / #42）…" aria-label="筛选锁定商店排版" />
+                <select id="locked-shop-rarity" aria-label="按稀有度筛选锁定商店">
+                  <option value="">全部稀有度</option>
+                  <option value="7">含 Super</option>
+                  <option value="6">含 Ultra</option>
+                  <option value="5">含 Mythic</option>
+                  <option value="4">含 Legendary</option>
+                </select>
+                <select id="locked-shop-discount" aria-label="按折扣筛选锁定商店">
+                  <option value="">全部折扣</option>
+                  <option value="all50">全部 -50% (10/10)</option>
+                  <option value="has50">含 -50% 折扣</option>
+                  <option value="none">无折扣</option>
+                </select>
+                <button id="locked-shop-select-all" class="chip-btn" type="button">全选筛选结果</button>
+                <button id="locked-shop-clear-sel" class="chip-btn" type="button">清空勾选</button>
+                <button id="locked-shop-unlock-selected" class="danger" type="button" disabled>一键解锁已选</button>
+              </div>
+              <div id="locked-shop-last-undo" class="last-undo-banner" hidden>
+                <span id="locked-shop-last-undo-text"></span>
+                <button id="locked-shop-last-undo-btn" class="chip-btn accent" type="button">一键撤销刚才的解锁</button>
+              </div>
+              <p id="locked-shop-status" class="message" role="status" hidden></p>
+              <div id="locked-shop-groups" class="locked-shop-groups"></div>
+              <p id="locked-shop-empty" class="empty" hidden>当前没有符合筛选条件的锁定商店排版</p>
+            </section>
 
             <hr class="shop-divider" />
 
@@ -1433,7 +1490,9 @@
               <input id="audit-search" type="search" placeholder="搜索操作人、目标或摘要…" aria-label="搜索操作记录" />
               <select id="audit-action-filter" aria-label="按操作类型筛选">
                 <option value="">全部操作类型</option>
-                <option value="spawn">刷怪</option>
+                <option value="spawn">控制台刷怪</option>
+                <option value="spawn_mob">聊天刷怪 (/spawn)</option>
+                <option value="spawn_sacrifice">血祭召唤 (/spawn-sacrifice)</option>
                 <option value="broadcast_grant">全服发放</option>
                 <option value="broadcast_level">批量调级</option>
                 <option value="bulk_grant">单人批量发放</option>
@@ -1448,6 +1507,8 @@
                 <option value="settings">全局设置</option>
                 <option value="shop_refresh">商店刷新</option>
                 <option value="shop_edit">商店编辑</option>
+                <option value="shop_unlock">解锁锁定商店</option>
+                <option value="skin_reset">重置皮肤</option>
                 <option value="unique_cooldown">Unique 冷却</option>
                 <option value="server_restart">计划重启</option>
                 <option value="server_shutdown">计划关服</option>
@@ -1600,6 +1661,18 @@
               <button id="ops-restart-btn" class="accent" type="button">重启服务器</button>
               <button id="ops-shutdown-btn" class="danger" type="button">关闭服务器</button>
             </div>
+          </section>
+
+          <section class="card ops-appearance-card">
+            <div class="section-heading">
+              <h3>全服玩家外观 / 皮肤重置</h3>
+              <span class="muted">一键清除所有已加载地图中记录的自定义花朵皮肤（含已离线或切图残留的玩家，立即生效）</span>
+            </div>
+            <div class="save-row compact-save">
+              <span class="muted">用于彻底还原此前通过 /skin 给全服或单人设置的自定义皮肤。</span>
+              <button id="ops-reset-all-skins-btn" class="danger" type="button">一键重置全服皮肤（含离线）</button>
+            </div>
+            <p id="ops-skins-status" class="message" role="status" hidden></p>
           </section>
 
           <section class="card ops-maps-card">
@@ -2096,6 +2169,71 @@
         <div class="save-row">
           <button id="bb-cancel" type="button">取消</button>
           <button id="bb-submit" class="danger" type="button" disabled>确认批量封禁</button>
+        </div>
+      </div>
+    </dialog>
+
+    <dialog id="multi-ip-dialog" class="dialog multi-ip-dialog" aria-labelledby="multi-ip-title">
+      <div class="dialog-header">
+        <div>
+          <h3 id="multi-ip-title">同 IP 多开排查与批量封禁小号</h3>
+          <p class="muted">合并实时在线会话与近期活动日志，按 IP 聚合展示多开账号；支持按玩家名/ID 反查同 IP 小号、一键「保大号选小号」并批量封禁（支持撤销）。</p>
+        </div>
+        <button id="mip-close" class="icon" type="button" aria-label="关闭">&#10005;</button>
+      </div>
+      <div class="multi-ip-body">
+        <div class="mip-filter-row">
+          <select id="mip-hours" aria-label="统计时间范围">
+            <option value="0">仅当前在线会话</option>
+            <option value="24" selected>最近 24 小时</option>
+            <option value="72">最近 3 天 (72h)</option>
+            <option value="168">最近 7 天 (168h)</option>
+          </select>
+          <select id="mip-min" aria-label="同 IP 最少账号数">
+            <option value="2" selected>同 IP ≥ 2 个账号</option>
+            <option value="3">同 IP ≥ 3 个账号</option>
+            <option value="5">同 IP ≥ 5 个账号</option>
+            <option value="10">同 IP ≥ 10 个账号</option>
+          </select>
+          <input id="mip-query" type="search" placeholder="输入 IP、玩家昵称或 ID 反查同 IP 全部账号…" aria-label="搜索 IP 或玩家" />
+          <label class="checkbox"><input id="mip-hide-banned" type="checkbox" checked />隐藏已全封禁 IP</label>
+          <button id="mip-reload" class="chip-btn" type="button">重新扫描</button>
+        </div>
+
+        <div class="mip-toolbar">
+          <span id="mip-summary" class="muted">正在扫描同 IP 账号…</span>
+          <div class="shop-actions-row">
+            <button id="mip-keep-main-all" class="chip-btn accent" type="button" title="对当前列表每个 IP 保留最高等级大号，自动勾选其余未封禁小号">全局保大号选小号</button>
+            <button id="mip-select-zero-kill" class="chip-btn" type="button" title="勾选当前列表中全部 0 击杀未封禁非管理员账号">勾选全部 0 击杀号</button>
+            <button id="mip-clear-sel" class="chip-btn" type="button">清空勾选</button>
+          </div>
+        </div>
+
+        <div id="mip-groups" class="mip-groups"></div>
+        <p id="mip-empty" class="empty" hidden>当前筛选条件下未发现同 IP 多开记录</p>
+
+        <div class="batch-ban-action-grid">
+          <label class="blvl-field" for="mip-duration">
+            <span>批量操作 / 封禁时长</span>
+            <select id="mip-duration">
+              <option value="permanent">永久封禁</option>
+              <option value="3600">限时封禁 1 小时</option>
+              <option value="86400">限时封禁 1 天</option>
+              <option value="604800">限时封禁 7 天</option>
+              <option value="2592000">限时封禁 30 天</option>
+              <option value="0">批量解除封禁</option>
+            </select>
+          </label>
+          <label class="blvl-field" for="mip-note">
+            <span>备注（记入操作记录）</span>
+            <input id="mip-note" type="text" maxlength="120" value="同 IP 批量小号" placeholder="例如：同 IP 批量小号刷每日 Stars" />
+          </label>
+        </div>
+
+        <p id="mip-status" class="message" role="status" hidden></p>
+        <div class="save-row">
+          <button id="mip-cancel" type="button">关闭</button>
+          <button id="mip-submit" class="danger" type="button" disabled>确认批量封禁</button>
         </div>
       </div>
     </dialog>
