@@ -16,7 +16,8 @@ bool is_account_route(std::string_view target) {
 AccountResponse handle_account_request(std::string_view method, std::string_view target,
                                        std::string_view content_type, std::string_view body,
                                        store::Guests& guests, RegistrationGuard& guard,
-                                       const world::WorldCatalog* catalog) {
+                                       const world::WorldCatalog* catalog,
+                                       std::string_view client_ip) {
   if (!is_account_route(target)) {
     return error(404, "unknown-route");
   }
@@ -56,8 +57,14 @@ AccountResponse handle_account_request(std::string_view method, std::string_view
     if (!token || !token->is_string()) {
       return error(400, "invalid-request");
     }
-    return !guests.account_for_token(token->as_string()).empty() ? AccountResponse{204, {}}
-                                                                 : error(401, "invalid-token");
+    if (!client_ip.empty()) {
+      if (auto blocked = guard.check_login_allowed(client_ip, {})) return *blocked;
+    }
+    if (!guests.account_for_token(token->as_string()).empty()) {
+      return AccountResponse{204, {}};
+    }
+    if (!client_ip.empty()) guard.record_login_failure(client_ip, {});
+    return error(401, "invalid-token");
   }
   const auto* name = input.find("username");
   const auto* password = input.find("password");
@@ -71,12 +78,18 @@ AccountResponse handle_account_request(std::string_view method, std::string_view
     if (!token || !token->is_string()) {
       return error(400, "invalid-request");
     }
+    if (!client_ip.empty()) {
+      if (auto blocked = guard.check_login_allowed(client_ip, {})) return *blocked;
+    }
     const auto resolved = guests.account_for_token(token->as_string());
     if (!resolved.empty() && is_account_banned(resolved, guests)) {
       return error(403, "account-banned");
     }
     account = guests.reset_password(token->as_string(), password->as_string(),
                                     name ? name->as_string() : "");
+    if (!account.success && account.error == "invalid-token" && !client_ip.empty()) {
+      guard.record_login_failure(client_ip, {});
+    }
   } else {
     if (!name) {
       return error(400, "invalid-request");
@@ -90,7 +103,15 @@ AccountResponse handle_account_request(std::string_view method, std::string_view
         return *failure;
       account = guests.register_account(name->as_string(), password->as_string());
     } else {
+      if (auto blocked = guard.check_login_allowed(client_ip, name->as_string())) {
+        return *blocked;
+      }
       account = guests.account_token(name->as_string(), password->as_string());
+      if (account.success) {
+        guard.record_login_success(client_ip, name->as_string());
+      } else if (account.error == "invalid-credentials") {
+        guard.record_login_failure(client_ip, name->as_string());
+      }
     }
   }
   if (!account.success) {

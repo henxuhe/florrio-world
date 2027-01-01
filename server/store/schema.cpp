@@ -589,6 +589,28 @@ constexpr const char* migrations[] = {
     "CHECK(guild_id<>blocked_guild_id));"
     "CREATE INDEX IF NOT EXISTS guild_squad_blacklist_blocked "
     "ON guild_squad_blacklist(blocked_guild_id);",
+
+    // Version 55: widen shop_offers & locked_shop_offers discount CHECK to allow
+    // custom 1%..99% discounts encoded as 101..199 alongside vanilla codes 0..3.
+    "CREATE TABLE shop_offers_new(slot INTEGER PRIMARY KEY CHECK(slot BETWEEN 0 AND 9),"
+    "type INTEGER NOT NULL CHECK(type BETWEEN 1 AND 118),"
+    "rarity INTEGER NOT NULL CHECK(rarity BETWEEN 4 AND 7),"
+    "discount INTEGER NOT NULL CHECK((discount BETWEEN 0 AND 3) OR (discount BETWEEN 101 AND 199)));"
+    "INSERT INTO shop_offers_new(slot,type,rarity,discount) "
+    "SELECT slot,type,rarity,discount FROM shop_offers;"
+    "DROP TABLE shop_offers;"
+    "ALTER TABLE shop_offers_new RENAME TO shop_offers;"
+    "CREATE TABLE locked_shop_offers_new("
+    "account TEXT NOT NULL REFERENCES locked_shops(account) ON DELETE CASCADE,"
+    "slot INTEGER NOT NULL CHECK(slot BETWEEN 0 AND 9),"
+    "type INTEGER NOT NULL CHECK(type BETWEEN 1 AND 118),"
+    "rarity INTEGER NOT NULL CHECK(rarity BETWEEN 4 AND 7),"
+    "discount INTEGER NOT NULL CHECK((discount BETWEEN 0 AND 3) OR (discount BETWEEN 101 AND 199)),"
+    "PRIMARY KEY(account,slot));"
+    "INSERT INTO locked_shop_offers_new(account,slot,type,rarity,discount) "
+    "SELECT account,slot,type,rarity,discount FROM locked_shop_offers;"
+    "DROP TABLE locked_shop_offers;"
+    "ALTER TABLE locked_shop_offers_new RENAME TO locked_shop_offers;",
 };
 constexpr int latest_schema = static_cast<int>(std::size(migrations));
 

@@ -477,6 +477,45 @@ int main() {
       check(thin_world.spawn_area_status().front().population >= 1 &&
                 thin_world.spawn_area_status().front().blocked_attempts == 0,
             "skinny diagonal spawn polygon triangulates and spawns without starving");
+
+      // Per-zone custom mob_weights override: disable rock (0), add ladybug (100), verify JSON round-trip and live spawns.
+      core::GameplayTuning mw_tuning;
+      core::SpawnZoneOverride mw_ov;
+      mw_ov.capacity_override = 6;
+      mw_ov.mob_weights = {{"rock", 0.0}, {"ladybug", 100.0}};
+      mw_tuning.spawn_zone_overrides["thin/1"] = mw_ov;
+      const auto parsed_tuning = core::GameplayTuning::parse_persisted_json(mw_tuning.to_json());
+      check(parsed_tuning == mw_tuning &&
+                parsed_tuning.spawn_zone_overrides.at("thin/1").mob_weights.at("rock") == 0.0 &&
+                parsed_tuning.spawn_zone_overrides.at("thin/1").mob_weights.at("ladybug") == 100.0,
+            "SpawnZoneOverride::mob_weights must survive GameplayTuning JSON round-trip");
+      auto custom_map = w::GardenMap::load_from_text(R"({
+        "schema":"world.compiled-map/1","mapId":"weight_fixture","source":{"sha256":"test"},
+        "grid":{"width":64,"height":64,"tileWidth":64},
+        "bounds":{"minX":0,"minY":0,"maxX":4096,"maxY":4096},
+        "playableRegion":{"minX":0,"minY":0,"maxX":4096,"maxY":4096},
+        "spawn":[500,500],"collision":[],
+        "spawnAreas":[{
+          "id":"thin/1","mobs":"rock:10;bee:5;","density":1,"difficulty":0,"team":0,"extraSpawnDelay":0,
+          "bounds":{"minX":400,"minY":400,"maxX":3600,"maxY":3600},
+          "points":[[400,400],[3600,400],[3600,3600],[400,3600]],
+          "shape":{"kind":"polygon","points":[[400,400],[3600,400],[3600,3600],[400,3600]]}
+        }],
+        "checkpoints":[],"warps":[],"respawnAreas":[]
+      })");
+      mw_tuning.spawn_zone_overrides["thin/1"].mob_weights["bee"] = 0.0;
+      w::WorldInstance weight_world(core::WorldInstanceId(3), std::move(custom_map), 11, catalog);
+      weight_world.set_gameplay_tuning(mw_tuning);
+      weight_world.step(0.05);
+      std::size_t spawned_ladybugs = 0, spawned_others = 0;
+      for (const auto& entry : weight_world.visible_entities()) {
+        if (const auto* prof = weight_world.profile(entry.id); prof && prof->kind == w::EntityKind::mob) {
+          if (prof->mob == w::Mob::ladybug) ++spawned_ladybugs;
+          else ++spawned_others;
+        }
+      }
+      check(spawned_ladybugs == 6 && spawned_others == 0,
+            "per-zone mob_weights override must disable 0-weight mobs and spawn added/weighted mobs exclusively");
     }
   } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

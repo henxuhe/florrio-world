@@ -545,7 +545,7 @@ export async function startWorldHost({
         headers.ETag = `"${resource.sha256}"`;
       }
       if (route === '/client.wasm') {
-        const etag = `"${resource.sha256}"`;
+        const etag = `"${currentAssets.adapted?.audit?.wasm?.sha256 ?? resource.sha256}"`;
         headers['Cache-Control'] = 'public, max-age=0, must-revalidate';
         headers.ETag = etag;
         headers.Vary = 'Accept-Encoding';

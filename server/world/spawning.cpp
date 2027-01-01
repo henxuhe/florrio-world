@@ -140,10 +140,12 @@ void WorldInstance::balance_super_spawns() {
     const double difficulty = slot.effective_difficulty + (catalog_->rift_mode()
         ? std::clamp(rift_elapsed_ / 60, 0.0, 60.0) : 0);
     slot.rarity_weights = rarity_weights(difficulty);
+    const auto& effective_mobs = slot.effective_mobs;
     if (slot.capacity == 0 || area.force_rarity ||
         (area.max_rarity && *area.max_rarity < Rarity::super) ||
-        std::ranges::none_of(area.mobs, [](const auto& choice) {
-          return choice.kind != Mob::none && choice.map_object == MapObjectKind::none;
+        std::ranges::none_of(effective_mobs, [](const auto& choice) {
+          return choice.weight > 0.0 && choice.kind != Mob::none &&
+                 choice.map_object == MapObjectKind::none;
         })) {
       continue;
     }
@@ -294,9 +296,10 @@ void WorldInstance::update_spawn_areas() {
     // Back off failed probes. Successful refills keep only the zone's effective delay.
     slot.next_spawn =
         elapsed_ + std::max(slot.effective_extra_spawn_delay, limits::spawn_retry_seconds);
+    const auto& effective_mobs = slot.effective_mobs;
     double total = 0;
-    for (const auto& mob : area.mobs) {
-      total += mob.weight;
+    for (const auto& mob : effective_mobs) {
+      if (mob.weight > 0.0) total += mob.weight;
     }
     if (total <= 0) {
       continue;
@@ -305,14 +308,15 @@ void WorldInstance::update_spawn_areas() {
     while (slot.population < slot.capacity && population < maximum_ecology_mobs &&
            store_.size() < maximum_entities - maximum_drops) {
       double roll = rng_.unit(core::RngStream::ecology) * total;
-      const auto choice = std::ranges::find_if(area.mobs, [&roll](const auto& mob) {
+      const auto choice = std::ranges::find_if(effective_mobs, [&roll](const auto& mob) {
+        if (mob.weight <= 0.0) return false;
         if (roll < mob.weight) {
           return true;
         }
         roll -= mob.weight;
         return false;
       });
-      if (choice == area.mobs.end()) {
+      if (choice == effective_mobs.end()) {
         break;
       }
       if (choice->kind == Mob::none && choice->map_object == MapObjectKind::none) {

@@ -1348,12 +1348,24 @@ void Connection::dispatch_request(std::chrono::steady_clock::time_point retry_un
         result = florr::net::handle_account_request(
             method, target, type, self->request.body(),
             host.account_store ? *host.account_store : host.guests, host.registration_guard,
-            host.startup.content.get());
+            host.startup.content.get(), client_ip);
       } catch (const std::exception&) {
         result = {503, "{\"error\":\"account-unavailable\"}"};
       }
+      std::string attempted_user;
+      if (route_copy == "/world/accounts/token" && (result.status == 401 || result.status == 429)) {
+        try {
+          const auto parsed = florr::core::parse_json(self->request.body());
+          if (parsed.is_object()) {
+            if (const auto* u = parsed.find("username"); u && u->is_string()) {
+              attempted_user = u->as_string().substr(0, 64);
+            }
+          }
+        } catch (const std::exception&) {
+        }
+      }
       asio::post(self->host.io, [self, result = std::move(result), client_ip, client_ua,
-                                 route_copy]() mutable {
+                                 route_copy, attempted_user = std::move(attempted_user)]() mutable {
         --self->host.account_requests;
         if (result.status < 400 &&
             (route_copy == "/world/accounts/register" || route_copy == "/world/accounts/token" ||
@@ -1363,6 +1375,12 @@ void Connection::dispatch_request(std::chrono::steady_clock::time_point retry_un
               : route_copy == "/world/accounts/token"         ? "account_login"
                                                               : "reset_password",
               {}, {}, client_ip, client_ua, {},
+              "{\"path\":" + florr::core::quote_json(route_copy) +
+                  ",\"status\":" + std::to_string(result.status) + "}");
+        } else if (route_copy == "/world/accounts/token" &&
+                   (result.status == 401 || result.status == 429)) {
+          self->host.sessions.log_raw_activity(
+              "account_login_failed", {}, attempted_user, client_ip, client_ua, {},
               "{\"path\":" + florr::core::quote_json(route_copy) +
                   ",\"status\":" + std::to_string(result.status) + "}");
         }

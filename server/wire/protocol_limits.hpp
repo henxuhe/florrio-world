@@ -32,6 +32,27 @@ inline constexpr std::size_t maximum_entity_name_bytes = 96;
 inline constexpr std::size_t maximum_request_records = 1024;
 inline constexpr std::uint8_t maximum_combat_number_kind = 5;
 inline constexpr std::uint8_t maximum_entity_flags = 3;
-inline constexpr std::uint8_t maximum_shop_discount = 3;
+inline constexpr std::uint8_t custom_shop_discount_base = 100;
+inline constexpr std::uint8_t maximum_shop_discount = 199;
+
+[[nodiscard]] constexpr bool is_valid_shop_discount(std::uint8_t code) noexcept {
+  return code <= 3 || (code >= 101 && code <= 199);
+}
+
+[[nodiscard]] constexpr std::uint8_t shop_discount_percent(std::uint8_t code) noexcept {
+  if (code == 1) return 10;
+  if (code == 2) return 20;
+  if (code == 3) return 50;
+  if (code >= 101 && code <= 199) return static_cast<std::uint8_t>(code - 100);
+  return 0;
+}
+
+[[nodiscard]] constexpr std::uint8_t encode_shop_discount_percent(std::uint8_t percent) noexcept {
+  if (percent == 0) return 0;
+  if (percent == 10) return 1;
+  if (percent == 20) return 2;
+  if (percent == 50) return 3;
+  return static_cast<std::uint8_t>(100 + percent);
+}
 
 }  // namespace florr::wire::limits

@@ -708,6 +708,18 @@ class Guests {
                                      const std::vector<std::pair<std::uint32_t, std::uint8_t>>& entries);
   AdminResult admin_set_name(const std::string& actor, const std::string& account,
                              const std::string& next_name);
+  struct AdminPasswordResetResult {
+    bool committed{};
+    std::string error;
+    std::uint64_t audit_id{};
+    std::uint32_t cleared_passkeys{};
+    std::string target_name;
+  };
+  AdminPasswordResetResult admin_reset_password(const std::string& actor,
+                                                const std::string& account,
+                                                const std::string& password,
+                                                bool clear_passkeys = true,
+                                                const std::string& note = {});
   AdminResult admin_lock_player_shop(const std::string& actor, const std::string& account,
                                      const std::vector<ShopOffer>& offers);
   AdminResult admin_flush(const std::string& actor);
@@ -784,6 +796,8 @@ class Guests {
                                   std::uint64_t forge_count, std::int64_t ready_at_ms,
                                   std::int64_t remaining_seconds, double now);
   [[nodiscard]] bool has_passkey(const std::string& token) const;
+  [[nodiscard]] std::uint32_t passkey_count(const std::string& token) const;
+  [[nodiscard]] bool has_password(const std::string& token) const;
   [[nodiscard]] bool has_credentials(const std::string& token) const;
   [[nodiscard]] bool has_gameplay_progress(const std::string& token) const;
   [[nodiscard]] std::optional<Passkey> passkey(const std::string& credential_id) const;

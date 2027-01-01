@@ -424,6 +424,21 @@ bool Guests::has_passkey(const std::string& token) const {
   return query.step() == SQLITE_ROW;
 }
 
+std::uint32_t Guests::passkey_count(const std::string& token) const {
+  if (memory_) return 0;
+  std::lock_guard lock(mutex_);
+  Statement query(db_, "SELECT count(*) FROM passkeys WHERE account=?1", token);
+  return query.step() == SQLITE_ROW ? static_cast<std::uint32_t>(sqlite3_column_int64(query.value, 0))
+                                    : 0u;
+}
+
+bool Guests::has_password(const std::string& token) const {
+  if (memory_) return false;
+  std::lock_guard lock(mutex_);
+  Statement query(db_, "SELECT 1 FROM account_passwords WHERE account=?1 LIMIT 1", token);
+  return query.step() == SQLITE_ROW;
+}
+
 bool Guests::has_credentials(const std::string& token) const {
   if (memory_) return false;
   std::lock_guard lock(mutex_);

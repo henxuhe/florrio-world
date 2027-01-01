@@ -552,7 +552,9 @@ std::string map_spawn_areas_json(std::string_view id, const world::WorldInstance
     }
     areas += "],\"mobs\":[";
     bool first_mob = true;
+    std::set<std::string> seen_sids;
     for (const auto& m : area->mobs) {
+      seen_sids.insert(m.source_sid);
       if (!first_mob) areas += ',';
       first_mob = false;
       std::string display_name = m.source_sid;
@@ -561,10 +563,37 @@ std::string map_spawn_areas_json(std::string_view id, const world::WorldInstance
       } else if (m.map_object != world::MapObjectKind::none) {
         display_name = std::string(world::map_object_definition(m.map_object).name);
       }
+      double eff_weight = m.weight;
+      bool weight_overridden = false;
+      if (has_ov) {
+        if (const auto wit = ov->second.mob_weights.find(m.source_sid);
+            wit != ov->second.mob_weights.end()) {
+          eff_weight = wit->second;
+          weight_overridden = true;
+        }
+      }
       areas += "{\"sid\":" + core::quote_json(m.source_sid) +
                ",\"name\":" + core::quote_json(display_name) + ",\"weight\":";
+      append_coordinate(areas, eff_weight);
+      areas += ",\"defaultWeight\":";
       append_coordinate(areas, m.weight);
-      areas += '}';
+      areas += ",\"overridden\":" + std::string(weight_overridden ? "true" : "false") +
+               ",\"added\":false}";
+    }
+    if (has_ov) {
+      for (const auto& [sid, weight] : ov->second.mob_weights) {
+        if (seen_sids.contains(sid) || weight <= 0.0) continue;
+        const auto kind = world::mob_from_sid(sid);
+        if (!kind || *kind == world::Mob::none) continue;
+        const auto* def = catalog.find_mob(*kind);
+        if (!def) continue;
+        if (!first_mob) areas += ',';
+        first_mob = false;
+        areas += "{\"sid\":" + core::quote_json(sid) +
+                 ",\"name\":" + core::quote_json(def->name) + ",\"weight\":";
+        append_coordinate(areas, weight);
+        areas += ",\"defaultWeight\":0,\"overridden\":true,\"added\":true}";
+      }
     }
     areas += "],\"override\":";
     areas += has_ov ? core::GameplayTuning::zone_override_json(ov->second) : "null";
@@ -678,6 +707,18 @@ std::string admin_shop_json(store::Guests& guests, const app::Sessions& sessions
     first_mult = false;
     out += core::quote_json(std::to_string(type)) + ":" + format_shop_number(mult);
   }
+  out += "},\"petalRarityPrices\":{";
+  bool first_rp = true;
+  for (const auto& [type, arr] : tuning.shop_petal_rarity_prices) {
+    if (!first_rp) out += ',';
+    first_rp = false;
+    out += core::quote_json(std::to_string(type)) + ":[";
+    for (std::size_t s = 0; s < 4; ++s) {
+      if (s) out += ',';
+      out += arr[s] ? std::to_string(*arr[s]) : std::string("null");
+    }
+    out += ']';
+  }
   out += "},\"offers\":[";
   for (std::size_t i = 0; i < shop.offers.size(); ++i) {
     if (i) out += ',';
@@ -687,11 +728,13 @@ std::string admin_shop_json(store::Guests& guests, const app::Sessions& sessions
     const auto price = store::shop_price(offer, rules);
     const store::ShopOffer undiscounted{offer.type, offer.rarity, 0};
     const auto base_price = store::shop_price(undiscounted, rules);
+    const auto disc_pct = store::limits::shop_discount_percent(offer.discount);
     out += "{\"slot\":" + std::to_string(i) +
            ",\"type\":" + std::to_string(offer.type) +
            ",\"name\":" + core::quote_json(def ? def->name : ("#" + std::to_string(offer.type))) +
            ",\"rarity\":" + std::to_string(offer.rarity) +
            ",\"discount\":" + std::to_string(offer.discount) +
+           ",\"discountPercent\":" + std::to_string(disc_pct) +
            ",\"basePrice\":" + std::to_string(base_price) +
            ",\"price\":" + std::to_string(price) +
            ",\"magic\":" + std::string(def && def->magic ? "true" : "false") + "}";
@@ -702,6 +745,7 @@ std::string admin_shop_json(store::Guests& guests, const app::Sessions& sessions
     const auto& petal = catalog.petals()[idx];
     const auto type = world::client_petal(petal.kind);
     const auto custom = tuning.shop_petal_multipliers.find(type);
+    const auto rp_it = tuning.shop_petal_rarity_prices.find(type);
     const auto rule_it = rules.find(type);
     std::array<bool, 4> native_shoppable{};
     std::array<bool, 4> existing{};
@@ -728,7 +772,16 @@ std::string admin_shop_json(store::Guests& guests, const app::Sessions& sessions
            ",\"customMultiplier\":" +
            (custom != tuning.shop_petal_multipliers.end() ? format_shop_number(custom->second)
                                                           : std::string("null")) +
-           ",\"effectiveMultiplier\":" + format_shop_number(eff_mult) +
+           ",\"customRarityPrices\":[";
+    for (std::size_t s = 0; s < 4; ++s) {
+      if (s) out += ',';
+      if (rp_it != tuning.shop_petal_rarity_prices.end() && rp_it->second[s].has_value()) {
+        out += std::to_string(*rp_it->second[s]);
+      } else {
+        out += "null";
+      }
+    }
+    out += "],\"effectiveMultiplier\":" + format_shop_number(eff_mult) +
            ",\"existingRarities\":[";
     for (std::size_t s = 0; s < 4; ++s) {
       if (s) out += ',';
@@ -772,11 +825,13 @@ std::string admin_shop_json(store::Guests& guests, const app::Sessions& sessions
       const auto price = store::shop_price(offer, rules);
       const store::ShopOffer undiscounted{offer.type, offer.rarity, 0};
       const auto base_price = store::shop_price(undiscounted, rules);
+      const auto disc_pct = store::limits::shop_discount_percent(offer.discount);
       out += "{\"slot\":" + std::to_string(i) +
              ",\"type\":" + std::to_string(offer.type) +
              ",\"name\":" + core::quote_json(def ? def->name : ("#" + std::to_string(offer.type))) +
              ",\"rarity\":" + std::to_string(offer.rarity) +
              ",\"discount\":" + std::to_string(offer.discount) +
+             ",\"discountPercent\":" + std::to_string(disc_pct) +
              ",\"basePrice\":" + std::to_string(base_price) +
              ",\"price\":" + std::to_string(price) +
              ",\"magic\":" + std::string(def && def->magic ? "true" : "false") + "}";
@@ -823,11 +878,13 @@ std::string locked_shops_json(store::Guests& guests, const world::WorldCatalog& 
       const auto price = store::shop_price(offer, rules);
       const store::ShopOffer undiscounted{offer.type, offer.rarity, 0};
       const auto base_price = store::shop_price(undiscounted, rules);
+      const auto disc_pct = store::limits::shop_discount_percent(offer.discount);
       out += "{\"slot\":" + std::to_string(i) +
              ",\"type\":" + std::to_string(offer.type) +
              ",\"name\":" + core::quote_json(def ? def->name : ("#" + std::to_string(offer.type))) +
              ",\"rarity\":" + std::to_string(offer.rarity) +
              ",\"discount\":" + std::to_string(offer.discount) +
+             ",\"discountPercent\":" + std::to_string(disc_pct) +
              ",\"basePrice\":" + std::to_string(base_price) +
              ",\"price\":" + std::to_string(price) +
              ",\"magic\":" + std::string(def && def->magic ? "true" : "false") + "}";
@@ -1182,6 +1239,18 @@ AccountResponse public_shop_pricing(store::Guests& guests, const world::WorldCat
     first = false;
     out += core::quote_json(std::to_string(type)) + ":" + format_shop_number(*emit);
   }
+  out += "},\"petalRarityPrices\":{";
+  bool first_rp = true;
+  for (const auto& [type, arr] : tuning.shop_petal_rarity_prices) {
+    if (!first_rp) out += ',';
+    first_rp = false;
+    out += core::quote_json(std::to_string(type)) + ":[";
+    for (std::size_t s = 0; s < 4; ++s) {
+      if (s) out += ',';
+      out += arr[s] ? std::to_string(*arr[s]) : std::string("null");
+    }
+    out += ']';
+  }
   out += "}}";
   if (cached_settings.cache_id != 0) {
     std::lock_guard lock(response_cache.mutex);
@@ -1480,7 +1549,11 @@ AccountResponse handle_admin_request(std::string_view method, std::string_view t
         if (store::public_account_id(user.account) == id) {
           auto result = user_json(user, sessions, guests.progression());
           result.pop_back();
-          return {200, result + ",\"inventory\":" +
+          return {200, result + ",\"hasPassword\":" +
+                           (guests.has_password(user.account) ? "true" : "false") +
+                           ",\"passkeyCount\":" +
+                           std::to_string(guests.passkey_count(user.account)) +
+                           ",\"inventory\":" +
                            inventory_json(guests.administrative_inventory(user.account)) +
                            ",\"forgedUniques\":" +
                            forged_uniques_json(guests.user_forged_uniques(user.account)) + "}"};
@@ -1562,12 +1635,18 @@ AccountResponse handle_admin_request(std::string_view method, std::string_view t
       method == "POST" && route.starts_with(user_prefix) &&
       route.ends_with(reset_talents_suffix) &&
       route.size() > user_prefix.size() + reset_talents_suffix.size();
+  constexpr std::string_view reset_password_suffix = "/reset-password";
+  const bool user_reset_password =
+      method == "POST" && route.starts_with(user_prefix) &&
+      route.ends_with(reset_password_suffix) &&
+      route.size() > user_prefix.size() + reset_password_suffix.size();
   if (method != "PATCH" && method != "PUT" && !notice && !spawn && !bulk_grant && !release_hel &&
       !broadcast_grant && !broadcast_level && !batch_ban && !audit_undo && !refresh_shop &&
       !unlock_locked_shop && !reset_skins &&
       !server_restart && !server_shutdown && !server_cancel && !server_kick_banned &&
       !map_clear_mobs && !map_clear_drops && !map_heal_all && !map_shift && !map_trim_spawn &&
-      !user_kick && !user_kill && !user_heal && !user_teleport && !user_reset_talents) {
+      !user_kick && !user_kill && !user_heal && !user_teleport && !user_reset_talents &&
+      !user_reset_password) {
     return error(405, "method-not-allowed");
   }
   if (audit_undo) {
@@ -1728,14 +1807,25 @@ AccountResponse handle_admin_request(std::string_view method, std::string_view t
         if (!entry.is_object()) return error(400, "invalid-shop-offers");
         const auto raw_type = entry.at("type").as_integer();
         const auto raw_rarity = entry.at("rarity").as_integer();
-        const auto raw_discount =
-            entry.find("discount") ? entry.at("discount").as_integer() : std::int64_t{0};
-        if (raw_type < 1 || raw_type > 118 || raw_rarity < 4 || raw_rarity > 7 ||
-            raw_discount < 0 || raw_discount > 3) {
+        std::uint8_t discount_code{};
+        if (const auto* raw_pct = entry.find("discountPercent")) {
+          const auto pct = raw_pct->as_integer();
+          if (pct < 0 || pct > 99) return error(400, "invalid-shop-offers");
+          discount_code = store::limits::encode_shop_discount_percent(static_cast<std::uint8_t>(pct));
+        } else {
+          const auto raw_discount =
+              entry.find("discount") ? entry.at("discount").as_integer() : std::int64_t{0};
+          if (raw_discount < 0 || raw_discount > store::limits::maximum_shop_discount ||
+              !store::limits::is_valid_shop_discount(static_cast<std::uint8_t>(raw_discount))) {
+            return error(400, "invalid-shop-offers");
+          }
+          discount_code = static_cast<std::uint8_t>(raw_discount);
+        }
+        if (raw_type < 1 || raw_type > 118 || raw_rarity < 4 || raw_rarity > 7) {
           return error(400, "invalid-shop-offers");
         }
         offers.push_back({static_cast<std::uint32_t>(raw_type), static_cast<int>(raw_rarity),
-                          static_cast<std::uint8_t>(raw_discount)});
+                          discount_code});
       }
       bool reset_timer = false;
       if (const auto* raw_reset = input.find("resetTimer")) {
@@ -1788,6 +1878,33 @@ AccountResponse handle_admin_request(std::string_view method, std::string_view t
               static_cast<double>(static_cast<float>(raw));
         }
         tuning.shop_petal_multipliers = std::move(parsed);
+      }
+      if (const auto* raw_rp = input.find("petalRarityPrices")) {
+        if (!raw_rp->is_object()) return error(400, "invalid-shop-pricing");
+        std::map<std::uint32_t, std::array<std::optional<std::uint32_t>, 4>> parsed;
+        for (const auto& [key, val] : raw_rp->members()) {
+          if (key.empty() || key.size() > 8) return error(400, "invalid-shop-pricing");
+          std::uint64_t type{};
+          for (const char ch : key) {
+            if (ch < '0' || ch > '9') return error(400, "invalid-shop-pricing");
+            type = type * 10 + static_cast<std::uint64_t>(ch - '0');
+          }
+          if (type < 1 || type > 118) return error(400, "invalid-shop-pricing");
+          if (val.is_null()) continue;
+          if (!val.is_array() || val.items().size() != 4) return error(400, "invalid-shop-pricing");
+          std::array<std::optional<std::uint32_t>, 4> arr{};
+          bool any = false;
+          for (std::size_t s = 0; s < 4; ++s) {
+            const auto& item = val.items()[s];
+            if (item.is_null()) continue;
+            const auto raw = item.as_integer();
+            if (raw < 0 || raw > 4294967294LL) return error(400, "invalid-shop-pricing");
+            arr[s] = static_cast<std::uint32_t>(raw);
+            any = true;
+          }
+          if (any) parsed[static_cast<std::uint32_t>(type)] = arr;
+        }
+        tuning.shop_petal_rarity_prices = std::move(parsed);
       }
       if (const auto* raw_rand = input.find("customPricedPetalsInRandomShop")) {
         tuning.custom_priced_petals_in_random_shop = raw_rand->as_bool();
@@ -1943,12 +2060,18 @@ AccountResponse handle_admin_request(std::string_view method, std::string_view t
         const auto current = guests.world_settings(false);
         const auto version =
             input.find("version") ? version_of(input) : current.version;
-        std::set<std::string> valid_ids;
-        for (const auto& st : instance->spawn_area_status()) valid_ids.insert(st.id);
+        std::map<std::string, std::set<std::string>> valid_area_sids;
+        const auto area_statuses = instance->spawn_area_status();
+        for (std::size_t idx = 0; idx < area_statuses.size(); ++idx) {
+          auto& sids = valid_area_sids[area_statuses[idx].id];
+          if (const auto* area = instance->spawn_area_at(idx)) {
+            for (const auto& m : area->mobs) sids.insert(m.source_sid);
+          }
+        }
         auto tuning = current.gameplay_tuning;
         if (const auto* raw_clear_map = input.find("clearMap");
             raw_clear_map && raw_clear_map->as_bool()) {
-          for (const auto& area_id : valid_ids) {
+          for (const auto& [area_id, _] : valid_area_sids) {
             tuning.spawn_zone_overrides.erase(area_id);
           }
         }
@@ -1956,7 +2079,7 @@ AccountResponse handle_admin_request(std::string_view method, std::string_view t
           if (!raw_clear_ids->is_array()) return error(400, "invalid-spawn-zone");
           for (const auto& item : raw_clear_ids->items()) {
             const auto& area_id = item.as_string();
-            if (!valid_ids.contains(area_id)) return error(400, "unknown-spawn-zone");
+            if (!valid_area_sids.contains(area_id)) return error(400, "unknown-spawn-zone");
             tuning.spawn_zone_overrides.erase(area_id);
           }
         }
@@ -1967,9 +2090,17 @@ AccountResponse handle_admin_request(std::string_view method, std::string_view t
           for (const auto& item : raw_updates->items()) {
             if (!item.is_object()) return error(400, "invalid-spawn-zone");
             const auto& area_id = item.at("id").as_string();
-            if (!valid_ids.contains(area_id)) return error(400, "unknown-spawn-zone");
+            const auto area_it = valid_area_sids.find(area_id);
+            if (area_it == valid_area_sids.end()) return error(400, "unknown-spawn-zone");
             const auto parsed = core::GameplayTuning::parse_zone_override(item);
             if (!parsed) return error(400, "invalid-spawn-zone");
+            for (const auto& [sid, _] : parsed->mob_weights) {
+              if (area_it->second.contains(sid)) continue;
+              const auto kind = world::mob_from_sid(sid);
+              if (!kind || *kind == world::Mob::none || !catalog.find_mob(*kind)) {
+                return error(400, "invalid-spawn-zone");
+              }
+            }
             if (parsed->empty()) {
               tuning.spawn_zone_overrides.erase(area_id);
             } else {
@@ -2062,16 +2193,47 @@ AccountResponse handle_admin_request(std::string_view method, std::string_view t
       return {200, "{\"shifted\":true,\"map\":" + core::quote_json(map_id) +
                        ",\"auditId\":" + std::to_string(audit.audit_id) + "}"};
     }
-    if (user_kick || user_kill || user_heal || user_teleport || user_reset_talents) {
+    if (user_kick || user_kill || user_heal || user_teleport || user_reset_talents ||
+        user_reset_password) {
       auto id = route.substr(user_prefix.size());
       if (user_kick) id.remove_suffix(kick_suffix.size());
       else if (user_kill) id.remove_suffix(kill_suffix.size());
       else if (user_heal) id.remove_suffix(heal_suffix.size());
       else if (user_teleport) id.remove_suffix(teleport_suffix.size());
-      else id.remove_suffix(reset_talents_suffix.size());
+      else if (user_reset_talents) id.remove_suffix(reset_talents_suffix.size());
+      else id.remove_suffix(reset_password_suffix.size());
       const auto account = guests.account_by_public_id(std::string(id));
       if (!account) return error(404, "unknown-user");
       const auto target_name = guests.name(*account);
+      if (user_reset_password) {
+        if (*account == actor) return error(400, "cannot-reset-self-password");
+        const auto* raw_password = input.find("password");
+        if (!raw_password || !raw_password->is_string()) return error(400, "invalid-password");
+        bool clear_passkeys = true;
+        if (const auto* raw_clear = input.find("clearPasskeys");
+            raw_clear && !raw_clear->is_null()) {
+          clear_passkeys = raw_clear->as_bool();
+        }
+        std::string note;
+        if (const auto* raw_note = input.find("note"); raw_note && !raw_note->is_null()) {
+          note = raw_note->as_string();
+          if (!valid_audit_note(note)) return error(400, "invalid-request");
+        }
+        const auto result = guests.admin_reset_password(
+            actor, *account, raw_password->as_string(), clear_passkeys, note);
+        if (!result.committed) {
+          if (result.error == "admin-required") return error(403, result.error);
+          if (result.error == "unknown-user") return error(404, result.error);
+          return error(400, result.error);
+        }
+        const auto kick_outcome = sessions.kick_admin_player(
+            *account, "Password reset by administrator", wire::disconnect_reason::invalid_token);
+        return {200, "{\"saved\":true,\"id\":" + core::quote_json(std::string(id)) +
+                         ",\"name\":" + core::quote_json(result.target_name) +
+                         ",\"clearedPasskeys\":" + std::to_string(result.cleared_passkeys) +
+                         ",\"kicked\":" + std::to_string(kick_outcome.count) +
+                         ",\"auditId\":" + std::to_string(result.audit_id) + "}"};
+      }
       if (user_kick) {
         if (*account == actor) return error(400, "cannot-kick-self");
         std::string reason;

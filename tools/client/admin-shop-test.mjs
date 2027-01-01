@@ -32,35 +32,35 @@ try {
   const page = await context.newPage();
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
-  async function openSettings() {
+  async function openShopRules() {
     await page.goto(host.url + 'admin');
     await page.locator('#console:not([hidden])').waitFor();
-    await page.locator('#settings-tab').click();
-    await page.locator('#settings-fields:not([disabled])').waitFor();
+    await page.locator('#shop-tab').click();
+    await page.locator('#shop-rules-fields:not([disabled])').waitFor();
   }
   const counts = () => Promise.all(ids.map((id) => page.locator('#' + id).inputValue()));
-  await openSettings();
+  await openShopRules();
   assert.deepEqual(await counts(), ['2', '3', '3', '2']);
   assert.equal(await page.locator('#shop-refresh-seconds').inputValue(), '72000');
-  const card = page.locator('.settings-card').filter({ has: page.getByRole('heading', { name: '商店', exact: true }) });
-  for (const id of [...ids, 'shop-refresh-seconds', 'refresh-shop-now'])
+  const card = page.locator('#settings-card-shop-rules');
+  for (const id of [...ids, 'shop-refresh-seconds', 'refresh-shop-now', 'save-shop-rules'])
     assert.equal(await card.locator('#' + id).count(), 1);
   for (const [index, value] of ['0', '0', '2', '7'].entries())
     await page.locator('#' + ids[index]).fill(value);
   assert.equal(await page.locator('#shop-count-total').innerText(), '商品数量合计：9 / 10');
-  await page.locator('#save-settings').click();
+  await page.locator('#save-shop-rules').click();
   assert.equal(await page.locator('#shop-legendary-count').evaluate((input) => input.checkValidity()), false);
   assert.equal(query('SELECT shop_super_count AS count FROM world_settings')[0].count, 2);
   await page.locator('#shop-super-count').fill('8');
   await page.locator('#shop-refresh-seconds').fill('3600');
-  await page.locator('#save-settings').click();
-  await page.locator('#settings-status').filter({ hasText: '全局设置已保存。' }).waitFor();
-  await openSettings();
+  await page.locator('#save-shop-rules').click();
+  await page.locator('#shop-rules-status').filter({ hasText: '商店轮换规则已保存' }).waitFor();
+  await openShopRules();
   assert.deepEqual(await counts(), ['0', '0', '2', '8']);
   assert.equal(await page.locator('#shop-refresh-seconds').inputValue(), '3600');
   const before = query('SELECT rotation FROM shop_rotation')[0]?.rotation;
   await page.locator('#refresh-shop-now').click();
-  await page.locator('#shop-refresh-status').filter({ hasText: '商店已刷新' }).waitFor();
+  await page.locator('#shop-refresh-status').filter({ hasText: '商店已随机刷新' }).waitFor();
   assert.deepEqual(query('SELECT rarity,count(*) AS count FROM shop_offers GROUP BY rarity ORDER BY rarity')
     .map((row) => [row.rarity, row.count]), [[6, 2], [7, 8]]);
   assert.equal(query('SELECT shop_refresh_seconds AS seconds FROM world_settings')[0].seconds, 3600);

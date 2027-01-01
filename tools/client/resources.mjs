@@ -154,6 +154,7 @@ export function isCdnResource(resource) {
 
 export async function resourceBody(route, resource, adapted) {
   if (route === '/client.js' && adapted) return Buffer.from(adapted.source);
+  if (route === '/client.wasm' && adapted?.wasm) return adapted.wasm;
   if (resource.preview) return resource.preview;
   let body = await readFile(path.join(root, resource.path));
   if (route.startsWith('/static/maps/')) {
@@ -198,7 +199,12 @@ export async function computeResourceVersions(resources, adapted) {
   for (const [route, resource] of resources) {
     if (isCdnResource(resource)) {
       let fullHash;
-      if (route !== '/client.js' && typeof resource.sha256 === 'string' && resource.sha256) {
+      if (
+        route !== '/client.js' &&
+        !(route === '/client.wasm' && adapted?.wasm) &&
+        typeof resource.sha256 === 'string' &&
+        resource.sha256
+      ) {
         fullHash = resource.sha256;
       } else {
         const body = await resourceBody(route, resource, adapted);

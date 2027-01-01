@@ -660,23 +660,33 @@ core::ShopRules WorldCatalog::effective_shop_rules(const core::GameplayTuning& t
     }
     const auto custom = tuning.shop_petal_multipliers.find(type);
     const bool has_custom = custom != tuning.shop_petal_multipliers.end();
+    const auto rarity_override = tuning.shop_petal_rarity_prices.find(type);
+    const bool has_rarity_override = rarity_override != tuning.shop_petal_rarity_prices.end();
     const float multiplier =
         has_custom ? static_cast<float>(custom->second)
                    : static_cast<float>(petal.premium_price.value_or(0.0));
-    if (multiplier > 0.0f) {
-      for (int tier = 4; tier <= 7; ++tier) {
-        const auto slot = static_cast<std::size_t>(tier - 4);
-        const auto& row = petal.rarities[static_cast<Rarity>(tier)];
-        if (!row) continue;
-        if (!has_custom && !native_shoppable[slot]) continue;
-        const double raw = std::floor(
-            static_cast<double>(tuning.shop_rarity_base_prices[slot]) *
-            static_cast<double>(multiplier));
-        if (raw >= 1.0 && raw <= static_cast<double>(std::numeric_limits<std::uint32_t>::max())) {
-          shop.prices[slot] = static_cast<std::uint32_t>(raw);
+    for (int tier = 4; tier <= 7; ++tier) {
+      const auto slot = static_cast<std::size_t>(tier - 4);
+      const auto& row = petal.rarities[static_cast<Rarity>(tier)];
+      if (!row) continue;
+      if (has_rarity_override && rarity_override->second[slot].has_value()) {
+        const std::uint32_t exact = *rarity_override->second[slot];
+        if (exact >= 1) {
+          shop.prices[slot] = exact;
           shop.random_eligible[slot] =
-              native_shoppable[slot] || (has_custom && tuning.custom_priced_petals_in_random_shop);
+              native_shoppable[slot] || tuning.custom_priced_petals_in_random_shop;
         }
+        continue;
+      }
+      if (multiplier <= 0.0f) continue;
+      if (!has_custom && !native_shoppable[slot]) continue;
+      const double raw = std::floor(
+          static_cast<double>(tuning.shop_rarity_base_prices[slot]) *
+          static_cast<double>(multiplier));
+      if (raw >= 1.0 && raw <= static_cast<double>(std::numeric_limits<std::uint32_t>::max())) {
+        shop.prices[slot] = static_cast<std::uint32_t>(raw);
+        shop.random_eligible[slot] =
+            native_shoppable[slot] || (has_custom && tuning.custom_priced_petals_in_random_shop);
       }
     }
     rules.emplace(type, shop);
