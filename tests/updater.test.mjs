@@ -447,3 +447,60 @@ test('updater avoids sequential GitHub timeout stalls, caches unreachable status
   assert.equal(run.check.mirror.state, 'skipped');
   assert.equal(githubCalls, 1, 'ignoreMirrorLag must skip GitHub probe completely');
 });
+
+test('updater builds client/ sources out-of-process and adapt.mjs propagates cache-busting query to build-client.mjs', async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const path = await import('node:path');
+  const { pathToFileURL } = await import('node:url');
+
+  // 1. Verify tools/client/adapt.mjs propagates ?t= cache-busting query to ./build-client.mjs.
+  const adaptSrc = readFileSync(new URL('../tools/client/adapt.mjs', import.meta.url), 'utf8');
+  assert.ok(
+    adaptSrc.includes('new URL(import.meta.url).search') && adaptSrc.includes('./build-client.mjs${cacheQuery}'),
+    'adapt.mjs must propagate ?t= query string to ./build-client.mjs',
+  );
+
+  // 2. Verify a simulated build-client.mjs edit is freshly loaded when adapt.mjs is imported with a new ?t=.
+  const tmpRoot = mkdtempSync(path.join(tmpdir(), 'florrio-adapt-bust-'));
+  try {
+    mkdirSync(path.join(tmpRoot, 'tools/client'), { recursive: true });
+    writeFileSync(path.join(tmpRoot, 'tools/client/protocol.mjs'), 'export const buildHash = "test";\n');
+    writeFileSync(path.join(tmpRoot, 'tools/client/wasm-shop-patch.mjs'), 'export const ORIGINAL_WASM_SHA256 = "0".repeat(64);\n');
+    writeFileSync(path.join(tmpRoot, 'tools/client/adapt.mjs'), adaptSrc);
+    const bcPath = path.join(tmpRoot, 'tools/client/build-client.mjs');
+    const makeBc = (tag) => `export function ensureBuiltClient() { return { sourceHash: "${tag}", source: "// ${tag}", wasm: Buffer.from([0,97,115,109]), manifest: { js: { bytes: 6, sha256: "${tag}" }, wasm: { bytes: 4, sha256: "${tag}" } } }; }\n`;
+    writeFileSync(bcPath, makeBc('v1'));
+    const adaptUrl = pathToFileURL(path.join(tmpRoot, 'tools/client/adapt.mjs')).href;
+    const m1 = await import(`${adaptUrl}?t=1`);
+    assert.equal(m1.adaptClient().source, '// v1');
+    writeFileSync(bcPath, makeBc('v2'));
+    const m2 = await import(`${adaptUrl}?t=2`);
+    assert.equal(m2.adaptClient().source, '// v2');
+  } finally {
+    rmSync(tmpRoot, { recursive: true, force: true });
+  }
+
+  // 3. Verify updater runs node tools/client/build-client.mjs in a subprocess when client/ changes.
+  const targetSha = '8888888888888888888888888888888888888888';
+  const env = createMockGitEnv({
+    remoteSha: targetSha,
+    changedFiles: ['client/js/client.js', 'tools/client/build-client.mjs'],
+  });
+  const updater = createUpdater({
+    cdn: 'https://florrio-cdn.pages.dev/',
+    cdnPollIntervalMs: 5,
+    sleep: async () => {},
+    execCommand: env.execCommand,
+    binaryExistsFn: () => true,
+    computeExpectedCdnHashesFn: async () => new Map(),
+    fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ sha: targetSha, commit: { message: 'Rename client.js' } }) }),
+    triggerScheduledRestart: async () => {},
+  });
+  const final = await updater.start({ backupDatabase: false }).promise;
+  assert.equal(final.phase, 'done', `Expected done, got error: ${final.error}`);
+  assert.ok(
+    env.commands.some((c) => c[0] === process.execPath && c[1] === 'tools/client/build-client.mjs'),
+    'Updater must run tools/client/build-client.mjs out-of-process when client/ changes',
+  );
+});

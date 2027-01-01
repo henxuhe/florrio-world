@@ -885,6 +885,30 @@ export function createUpdater({
         appendLog('本次更新未改动服务端 C++ 代码，跳过 world_host 编译。');
       }
 
+      // Build editable client/ sources out-of-process so the freshly pulled build-client.mjs runs
+      // without stale ESM cache and without blocking serve.mjs's event loop during WAT->WASM assembly.
+      const needsClientBuild =
+        effectiveChanges.files.some(
+          (f) =>
+            f.startsWith('client/') ||
+            f === 'tools/client/build-client.mjs' ||
+            f === 'tools/client/wat.py',
+        ) || forceRebuild;
+      if (needsClientBuild && existsSync(path.join(root, 'tools/client/build-client.mjs'))) {
+        state.phase = 'building';
+        appendLog('正在后台子进程构建客户端资源 (build-client.mjs)...');
+        const clientBuildRes = await execCommand(process.execPath, ['tools/client/build-client.mjs'], {
+          cwd: root,
+          timeoutMs: 180_000,
+          onLine: appendLog,
+        });
+        if (clientBuildRes.code !== 0) {
+          throw new Error(
+            `build-client.mjs failed (${clientBuildRes.code}): ${(clientBuildRes.stderr || clientBuildRes.stdout || '').trim()}`,
+          );
+        }
+      }
+
       if (cdn && (effectiveChanges.touchesCdn || forceRebuild) && !skipCdnWait) {
         state.phase = 'waiting_cdn';
         await waitForCdnSync(effectiveChanges.files);

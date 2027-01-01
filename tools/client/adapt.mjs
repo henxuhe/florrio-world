@@ -4,10 +4,13 @@ import { createHash } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ensureBuiltClient } from './build-client.mjs';
 export { buildHash } from './protocol.mjs';
 import { buildHash } from './protocol.mjs';
 import { ORIGINAL_WASM_SHA256 } from './wasm-shop-patch.mjs';
+
+// Propagate cache-busting query (?t=...) so hot-reloads pick up updated build-client.mjs.
+const cacheQuery = new URL(import.meta.url).search;
+const { ensureBuiltClient } = await import(`./build-client.mjs${cacheQuery}`);
 
 export const bridgeIds = Object.freeze({
   websocketConstruct: 4612512,
