@@ -47847,6 +47847,18 @@
           f32.add
           f32.store
           local.get $address16
+          local.get $address23
+          f32.load
+          local.get $address9
+          f32.load offset=44
+          local.get $address7
+          f32.load offset=148
+          local.get $address7
+          i32.load offset=64
+          f32.load offset=44
+          f32.sub
+          call $f_world_draw_chat_super_craft_pill
+          local.get $address16
           local.get $address7
           i64.load offset=104
           i64.store offset=16
@@ -166958,6 +166970,9 @@
                   i32.wrap_i64
                   local.set $address6
                   block $B3439
+                    local.get $address9
+                    call $f_world_guild_apply_members_header
+                    br_if $B3439
                     i32.const 5990708
                     i32.load
                     i32.const 5990715

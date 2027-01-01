@@ -22297,6 +22297,12 @@
           select
           i32.store offset=9448
           local.get $address7
+          i32.load offset=9448
+          local.get $address7
+          i32.load offset=9452
+          call $f_world_squad_popup_set_sender
+          br_if $B692
+          local.get $address7
           i32.const 17056
           i32.add
           local.get $address8
@@ -27642,6 +27648,7 @@
           i32.const 1
           i32.store8
         end
+        call $f_world_squad_popup_sync
         i32.const 5485464
         i32.load8_u
         if $I764

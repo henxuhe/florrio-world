@@ -122111,7 +122111,7 @@
     end)
   ;; #2230  行为推断 · 处理登录面板中的账号关联状态，解析已关联文案并测量和绘制文字。
   (func $f2230_drawLinkedAccountUi (type $t0) (param $inputAddress0 i32) (param $inputAddress1 i32)
-    (local $address2 i32) (local $address3 i32) (local $address4 i32) (local $address5 i32) (local $address6 i32) (local $address7 i32) (local $frame i32) (local $address9 i32) (local $address10 i32) (local $address11 i32) (local $address12 i32) (local $address13 i32) (local $address14 i32) (local $address15 i32) (local $address16 i32) (local $v17 i32) (local $v18 i32) (local $v19 i32) (local $v20 i32) (local $v21 i32) (local $v22 i32) (local $address23 i32) (local $v24 f32) (local $v25 f32) (local $v26 f32) (local $v27 f32) (local $v28 f32) (local $v29 f32) (local $v30 f32) (local $v31 f32) (local $v32 f32) (local $v33 f32) (local $v34 f32) (local $v35 f32) (local $v36 f32) (local $v37 f32) (local $v38 f32) (local $v39 f32) (local $v40 f32) (local $v41 f32) (local $v42 f32) (local $v43 f32) (local $v44 f32) (local $v45 f32) (local $v46 f32) (local $v47 f32) (local $v48 i64) (local $v49 f64)
+    (local $address2 i32) (local $address3 i32) (local $address4 i32) (local $address5 i32) (local $address6 i32) (local $address7 i32) (local $frame i32) (local $address9 i32) (local $address10 i32) (local $address11 i32) (local $address12 i32) (local $address13 i32) (local $address14 i32) (local $address15 i32) (local $address16 i32) (local $v17 i32) (local $v18 i32) (local $v19 i32) (local $v20 i32) (local $v21 i32) (local $v22 i32) (local $address23 i32) (local $v24 f32) (local $v25 f32) (local $v26 f32) (local $v27 f32) (local $v28 f32) (local $v29 f32) (local $v30 f32) (local $v31 f32) (local $v32 f32) (local $v33 f32) (local $v34 f32) (local $v35 f32) (local $v36 f32) (local $v37 f32) (local $v38 f32) (local $v39 f32) (local $v40 f32) (local $v41 f32) (local $v42 f32) (local $v43 f32) (local $v44 f32) (local $v45 f32) (local $v46 f32) (local $v47 f32) (local $v48 i64) (local $v49 f64) (local $world_y0 f32) (local $world_logout_step f32)
     global.get $g0
     i32.const 160
     i32.sub
@@ -127011,7 +127011,32 @@
       i32.load offset=20
       local.tee $address13
       f32.load
-      local.set $v25
+      local.tee $world_y0
+      local.get $address9
+      f32.load offset=84
+      local.get $v27
+      f32.add
+      local.set $world_logout_step
+      local.get $address9
+      f32.load offset=84
+      f32.add
+      local.get $address9
+      f32.load offset=124
+      f32.add
+      local.get $address9
+      f32.load offset=164
+      f32.add
+      local.get $address9
+      f32.load offset=204
+      f32.add
+      local.get $address9
+      f32.load offset=244
+      f32.add
+      local.tee $v25
+      local.get $address13
+      local.get $v25
+      f32.store
+      drop
       block $B103
         local.get $address2
         i32.load offset=16
@@ -128533,9 +128558,7 @@
         local.set $address7
       end
       local.get $address9
-      local.get $v25
-      local.get $v27
-      f32.add
+      local.get $world_y0
       f32.store
       local.get $address4
       local.get $address7
@@ -130450,6 +130473,8 @@
       local.get $address9
       local.get $v25
       local.get $v27
+      f32.add
+      local.get $world_logout_step
       f32.add
       f32.store
       local.get $address4

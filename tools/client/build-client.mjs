@@ -10,7 +10,7 @@ import { buildHash } from './protocol.mjs';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const clientDir = path.join(root, 'client');
 const wasmDir = path.join(clientDir, 'wasm');
-const jsSourcePath = path.join(clientDir, 'js/client.readable.js');
+const jsSourcePath = path.join(clientDir, 'js/client.js');
 const watAssemblerPath = path.join(root, 'tools/client/wat.py');
 const thisScriptPath = path.join(root, 'tools/client/build-client.mjs');
 const outDir = path.join(root, 'build/client');

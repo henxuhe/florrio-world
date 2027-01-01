@@ -534,6 +534,33 @@
       i32.lt_u
       br_if $init_ctrls
     end
+    ;; Initialize native Super Craft chat pill control (+10496), enabled=1 (+10240),
+    ;; and default label "Super Craft" (+10368 / StyledText +10432, Super green #2bffa3)
+    local.get $ptr
+    i32.const 10496
+    i32.add
+    call $f_world_ui_init_control
+    local.get $ptr
+    i32.const 1
+    i32.store8 offset=10240
+    local.get $ptr
+    i32.const 1701868883
+    i32.store offset=10368
+    local.get $ptr
+    i32.const 1917001842
+    i32.store offset=10372
+    local.get $ptr
+    i32.const 7628385
+    i32.store offset=10376
+    local.get $ptr
+    i32.const 10432
+    i32.add
+    local.get $ptr
+    i32.const 10368
+    i32.add
+    i32.const 10747691
+    f32.const 14.0
+    call $f_world_ui_set_styled_text
     ;; Initialize default digit StyledTexts "1".."5" at bridge + 8832 + i*64
     global.get $g0
     i32.const 16
@@ -1426,12 +1453,18 @@
         end
       end
       ;; Center digit StyledText inside button (0, btn_y, close_size, close_size)
-      ;; Note: $f0401_drawStyledText draws at (w/2 + stroke, fontSize*0.7) in local coords.
+      ;; Note: $f0401_drawStyledText adds f32(trunc(fontSize * 0.12 * 2.0) << 1) stroke padding.
       local.get $st
       call $f0389_measureTextWidthCached
       local.get $font_size
-      f32.const 0.24
+      f32.const 0x1.eb851ep-4 (;=0.12;)
       f32.mul
+      f32.const 2.0
+      f32.mul
+      i32.trunc_f32_s
+      i32.const 1
+      i32.shl
+      f32.convert_i32_s
       f32.add
       local.set $digit_w
       local.get $close_size
@@ -1484,5 +1517,1366 @@
     i32.store8 offset=48
     local.get $frame
     i32.const 64
+    i32.add
+    global.set $g0)
+  ;; Assign a UTF-8 C-string to an existing native StyledText (+4 widthValid, +16 spriteValid,
+  ;; +20 libc++ SSO std::string) only when bytes differ so native sprite caching stays hot.
+  (func $f_world_assign_styled_text_cstr (type $t0) (param $st i32) (param $cstr i32)
+    (local $new_len i32) (local $is_long i32) (local $cur_len i32) (local $cur_ptr i32)
+    i32.const 0
+    local.set $new_len
+    block $len_done
+      loop $len_loop
+        local.get $new_len
+        i32.const 250
+        i32.ge_u
+        br_if $len_done
+        local.get $cstr
+        local.get $new_len
+        i32.add
+        i32.load8_u
+        i32.eqz
+        br_if $len_done
+        local.get $new_len
+        i32.const 1
+        i32.add
+        local.set $new_len
+        br $len_loop
+      end
+    end
+    local.get $st
+    i32.load8_s offset=31
+    i32.const 0
+    i32.lt_s
+    local.tee $is_long
+    if $long_str
+      local.get $st
+      i32.load offset=24
+      local.set $cur_len
+      local.get $st
+      i32.load offset=20
+      local.set $cur_ptr
+    else
+      local.get $st
+      i32.load8_u offset=31
+      local.set $cur_len
+      local.get $st
+      i32.const 20
+      i32.add
+      local.set $cur_ptr
+    end
+    local.get $cur_len
+    local.get $new_len
+    i32.eq
+    if $same_len
+      local.get $new_len
+      i32.eqz
+      if $both_empty
+        return
+      end
+      local.get $cur_ptr
+      local.get $cstr
+      local.get $new_len
+      call $f0378_memcmp
+      i32.eqz
+      if $identical
+        return
+      end
+    end
+    local.get $st
+    i32.const 0
+    i32.store8 offset=4
+    local.get $st
+    i32.const 0
+    i32.store8 offset=16
+    local.get $st
+    i32.const 20
+    i32.add
+    local.get $cstr
+    local.get $new_len
+    call $f0415_assignStringBytes)
+  ;; Copy an existing native StyledText string (+20 SSO std::string) into a C-string buffer.
+  (func $f_world_copy_styled_text_cstr (type $t3) (param $st i32) (param $dst i32) (param $max_len i32)
+    (local $cur_len i32) (local $cur_ptr i32) (local $copy_len i32)
+    local.get $st
+    i32.load8_s offset=31
+    i32.const 0
+    i32.lt_s
+    if $long_str
+      local.get $st
+      i32.load offset=24
+      local.set $cur_len
+      local.get $st
+      i32.load offset=20
+      local.set $cur_ptr
+    else
+      local.get $st
+      i32.load8_u offset=31
+      local.set $cur_len
+      local.get $st
+      i32.const 20
+      i32.add
+      local.set $cur_ptr
+    end
+    local.get $cur_len
+    local.get $max_len
+    local.get $cur_len
+    local.get $max_len
+    i32.lt_u
+    select
+    local.tee $copy_len
+    if $has_bytes
+      local.get $dst
+      local.get $cur_ptr
+      local.get $copy_len
+      call $f0365_memcpy
+      drop
+    end
+    local.get $dst
+    local.get $copy_len
+    i32.add
+    i32.const 0
+    i32.store8)
+  ;; Draw the native "Super Craft" chat filter pill immediately after the 4th native chat
+  ;; channel pill (Whisper) using native canvas roundRect, 25x25 checkbox, StyledText, and UiControl.
+  ;; Shared fields inside $g_world_ui_bridge_ptr:
+  ;;   10240: u8  sc_enabled (default 1)
+  ;;   10241: u8  sc_seen (set to 1 each frame pill draws)
+  ;;   10244: u32 sc_toggle_seq (bumped by WASM on native click)
+  ;;   10248: u32 sc_label_gen (bumped by JS when sc_label_utf8 changes)
+  ;;   10252: u32 sc_label_synced_gen
+  ;;   10256: f32 sc_anim
+  ;;   10264: f64 sc_last_clock
+  ;;   10272: u8  sc_anim_init
+  ;;   10280..10299: f32[5] sc_pill_rect (left, top, right, bottom, active)
+  ;;   10304..10323: f32[5] sc_box_rect  (left, top, right, bottom, active)
+  ;;   10368..10431: char[64] sc_label_utf8
+  ;;   10432..10495: StyledText sc_label_st (14px #2bffa3)
+  ;;   10496..11135: UiControl sc_ctrl (640B)
+  (func $f_world_draw_chat_super_craft_pill (type $t46) (param $ctx i32) (param $x_after f32) (param $pill_h f32) (param $max_row_w f32)
+    (local $bridge i32) (local $ctrl i32) (local $st i32) (local $frame i32) (local $gen i32)
+    (local $ctx_alpha f64) (local $now f64) (local $alpha f64) (local $cur f64) (local $target f64)
+    (local $anim f32) (local $inner f32) (local $half f32) (local $text_w f32) (local $pill_w f32)
+    (local $pill_x f32) (local $pill_y f32)
+    (local $saved0 i64) (local $saved8 i64) (local $saved16 i64)
+    (local $m_a f32) (local $m_d f32) (local $m_e f32) (local $m_f f32)
+    local.get $ctx
+    f64.load offset=168
+    local.tee $ctx_alpha
+    f64.const 0.01
+    f64.le
+    if $invisible
+      return
+    end
+    call $f_world_ui_bridge_ptr
+    local.set $bridge
+    local.get $bridge
+    i32.const 1
+    i32.store8 offset=10241
+    ;; Rebuild Super Craft StyledText when JS updates sc_label_gen (+10248)
+    local.get $bridge
+    i32.load offset=10248
+    local.tee $gen
+    local.get $bridge
+    i32.load offset=10252
+    i32.ne
+    if $rebuild_label
+      local.get $bridge
+      local.get $gen
+      i32.store offset=10252
+      local.get $bridge
+      i32.const 10432
+      i32.add
+      local.get $bridge
+      i32.const 10368
+      i32.add
+      i32.const 10747691
+      f32.const 14.0
+      call $f_world_ui_set_styled_text
+    end
+    local.get $bridge
+    i32.const 10496
+    i32.add
+    local.set $ctrl
+    local.get $bridge
+    i32.const 10432
+    i32.add
+    local.set $st
+    ;; Handle native checkbox click when chat bar is visible
+    block $no_click
+      local.get $ctx_alpha
+      f64.const 0.1
+      f64.le
+      br_if $no_click
+      local.get $ctrl
+      i32.load offset=448
+      i32.const 5438104
+      i32.load
+      i32.ne
+      br_if $no_click
+      local.get $ctrl
+      i32.load8_u offset=440
+      local.get $ctrl
+      i32.load offset=512
+      i32.or
+      i32.eqz
+      br_if $no_click
+      local.get $bridge
+      local.get $bridge
+      i32.load8_u offset=10240
+      i32.const 1
+      i32.xor
+      i32.store8 offset=10240
+      local.get $bridge
+      local.get $bridge
+      i32.load offset=10244
+      i32.const 1
+      i32.add
+      i32.store offset=10244
+    end
+    ;; Smooth checkbox fill animation matching native channel pills (-0.0306495 * dt_ms)
+    call $f0375_readClock
+    local.set $now
+    local.get $bridge
+    i32.load8_u offset=10272
+    if $has_anim_clock
+      local.get $now
+      local.get $bridge
+      f64.load offset=10264
+      f64.sub
+      f64.const 0.0
+      f64.max
+      f64.const -0.0306495
+      f64.mul
+      call $f0392_expm1
+      f64.neg
+      f64.const 1.0
+      f64.min
+      local.set $alpha
+    else
+      local.get $bridge
+      i32.const 1
+      i32.store8 offset=10272
+      f64.const 1.0
+      local.set $alpha
+    end
+    local.get $bridge
+    local.get $now
+    f64.store offset=10264
+    f64.const 1.0
+    f64.const 0.0
+    local.get $bridge
+    i32.load8_u offset=10240
+    select
+    local.set $target
+    local.get $bridge
+    f32.load offset=10256
+    f64.promote_f32
+    local.tee $cur
+    local.get $target
+    local.get $cur
+    f64.sub
+    local.get $alpha
+    f64.mul
+    f64.add
+    f32.demote_f64
+    local.tee $anim
+    local.set $anim
+    local.get $bridge
+    local.get $anim
+    f32.store offset=10256
+    ;; Measure label width + 14px stroke padding (6.0), compute pill width & optional narrow-screen wrap
+    local.get $st
+    call $f0389_measureTextWidthCached
+    f32.const 6.0
+    f32.add
+    local.set $text_w
+    f32.const 28.0
+    local.get $text_w
+    f32.add
+    local.set $pill_w
+    local.get $x_after
+    f32.const 5.0
+    f32.add
+    local.set $pill_x
+    f32.const 0.0
+    local.set $pill_y
+    local.get $max_row_w
+    f32.const 40.0
+    f32.gt
+    if $check_wrap
+      local.get $pill_x
+      local.get $pill_w
+      f32.add
+      local.get $max_row_w
+      f32.const 4.0
+      f32.sub
+      f32.gt
+      if $do_wrap
+        f32.const 0.0
+        local.set $pill_x
+        local.get $pill_h
+        f32.const 5.0
+        f32.add
+        f32.neg
+        local.set $pill_y
+      end
+    end
+    ;; Save canvas transform and allocate scratch frame
+    local.get $ctx
+    i64.load offset=0
+    local.set $saved0
+    local.get $ctx
+    i64.load offset=8
+    local.set $saved8
+    local.get $ctx
+    i64.load offset=16
+    local.set $saved16
+    global.get $g0
+    i32.const 512
+    i32.sub
+    local.tee $frame
+    global.set $g0
+    ;; Stack RGB colors: [464]=#666666, [468]=#333333, [472]=#dddddd, [476]=#000000
+    local.get $frame
+    i32.const 6710886
+    i32.store offset=464
+    local.get $frame
+    i32.const 3355443
+    i32.store offset=468
+    local.get $frame
+    i32.const 14540253
+    i32.store offset=472
+    local.get $frame
+    i32.const 0
+    i32.store offset=476
+    ;; Translate to pill top-left (pill_x, pill_y)
+    local.get $ctx
+    local.get $pill_x
+    local.get $pill_y
+    call $f_world_ui_translate_ctx
+    ;; Record screen-space pill bounds in bridge + 10280
+    local.get $ctx
+    f32.load offset=0
+    local.set $m_a
+    local.get $ctx
+    f32.load offset=12
+    local.set $m_d
+    local.get $ctx
+    f32.load offset=16
+    local.set $m_e
+    local.get $ctx
+    f32.load offset=20
+    local.set $m_f
+    local.get $bridge
+    local.get $m_e
+    f32.store offset=10280
+    local.get $bridge
+    local.get $m_f
+    f32.store offset=10284
+    local.get $bridge
+    local.get $m_e
+    local.get $pill_w
+    local.get $m_a
+    f32.mul
+    f32.add
+    f32.store offset=10288
+    local.get $bridge
+    local.get $m_f
+    local.get $pill_h
+    local.get $m_d
+    f32.mul
+    f32.add
+    f32.store offset=10292
+    local.get $bridge
+    f32.const 1.0
+    f32.store offset=10296
+    ;; Draw translucent dark pill background matching native Local/Squad/Guild/Whisper (alpha 76/255, r=3)
+    local.get $ctx
+    local.get $ctx_alpha
+    f64.const 0.2980392156862745
+    f64.mul
+    local.tee $alpha
+    f64.store offset=168
+    local.get $ctx
+    i32.load offset=228
+    local.get $alpha
+    f32.demote_f64
+    call $f0390_canvas_setGlobalAlpha
+    local.get $ctx
+    local.get $frame
+    i32.const 476
+    i32.add
+    call $f0374_applyFillColor
+    local.get $ctx
+    i32.load offset=228
+    call $f0376_canvas_beginPath
+    local.get $ctx
+    call $f0368_syncCanvasTransform
+    local.get $ctx
+    i32.load offset=228
+    f32.const 0.0
+    f32.const 0.0
+    local.get $pill_w
+    local.get $pill_h
+    f32.const 3.0
+    f32.const 3.0
+    f32.const 3.0
+    f32.const 3.0
+    call $f0548_canvas_roundRect
+    local.get $ctx
+    i32.load offset=228
+    call $f0391_canvas_fill
+    ;; Restore globalAlpha
+    local.get $ctx
+    local.get $ctx_alpha
+    f64.store offset=168
+    local.get $ctx
+    i32.load offset=228
+    local.get $ctx_alpha
+    f32.demote_f64
+    call $f0390_canvas_setGlobalAlpha
+    ;; Draw native 25x25 checkbox scaled by 4/7 (0.571429) centered at (12.0, pill_h * 0.5)
+    local.get $ctx
+    f32.const 12.0
+    local.get $pill_h
+    f32.const 0.5
+    f32.mul
+    call $f_world_ui_translate_ctx
+    local.get $ctx
+    local.get $ctx
+    f32.load offset=0
+    f32.const 0x1.24924ap-1 (;=0.571429;)
+    f32.mul
+    f32.store offset=0
+    local.get $ctx
+    local.get $ctx
+    f32.load offset=4
+    f32.const 0x1.24924ap-1 (;=0.571429;)
+    f32.mul
+    f32.store offset=4
+    local.get $ctx
+    local.get $ctx
+    f32.load offset=8
+    f32.const 0x1.24924ap-1 (;=0.571429;)
+    f32.mul
+    f32.store offset=8
+    local.get $ctx
+    local.get $ctx
+    f32.load offset=12
+    f32.const 0x1.24924ap-1 (;=0.571429;)
+    f32.mul
+    f32.store offset=12
+    local.get $ctx
+    i32.const 1
+    i32.store8 offset=48
+    local.get $ctx
+    f32.const 4.0
+    f32.store offset=60
+    local.get $ctx
+    i32.load offset=228
+    f32.const 4.0
+    call $f0411_canvas_setLineWidth
+    local.get $ctx
+    i32.load8_u offset=56
+    i32.const 1
+    i32.ne
+    if $sc_set_join
+      local.get $ctx
+      i32.const 1
+      i32.store8 offset=56
+      local.get $ctx
+      i32.load offset=228
+      i32.const 1
+      call $f0428_canvas_setLineJoin
+    end
+    local.get $ctx
+    i32.load offset=228
+    call $f0376_canvas_beginPath
+    local.get $ctx
+    call $f0368_syncCanvasTransform
+    local.get $ctx
+    i32.load offset=228
+    f32.const -12.5
+    f32.const -12.5
+    f32.const 25.0
+    f32.const 25.0
+    call $f0449_canvas_rect
+    local.get $ctx
+    local.get $frame
+    i32.const 464
+    i32.add
+    call $f0374_applyFillColor
+    local.get $ctx
+    local.get $frame
+    i32.const 468
+    i32.add
+    call $f0407_applyStrokeColor
+    local.get $ctx
+    i32.load offset=228
+    call $f0391_canvas_fill
+    local.get $ctx
+    call $f0368_syncCanvasTransform
+    local.get $ctx
+    i32.load offset=228
+    call $f0414_canvas_stroke
+    local.get $anim
+    f32.const 0.005
+    f32.gt
+    if $sc_draw_inner
+      local.get $anim
+      f32.const 20.0
+      f32.mul
+      local.tee $inner
+      f32.const -0.5
+      f32.mul
+      local.set $half
+      local.get $ctx
+      i32.load offset=228
+      call $f0376_canvas_beginPath
+      local.get $ctx
+      call $f0368_syncCanvasTransform
+      local.get $ctx
+      i32.load offset=228
+      local.get $half
+      local.get $half
+      local.get $inner
+      local.get $inner
+      call $f0449_canvas_rect
+      local.get $ctx
+      local.get $frame
+      i32.const 472
+      i32.add
+      call $f0374_applyFillColor
+      local.get $ctx
+      i32.load offset=228
+      call $f0391_canvas_fill
+    end
+    ;; Register native checkbox hit rect (-12.5, -12.5, 25, 25) matching Local/Squad/Guild/Whisper
+    local.get $ctx_alpha
+    f64.const 0.1
+    f64.gt
+    if $reg_sc_ctrl
+      local.get $ctx
+      local.get $ctrl
+      local.get $frame
+      f32.const -12.5
+      f32.const -12.5
+      f32.const 25.0
+      f32.const 25.0
+      call $f_world_ui_register_rect_control
+    end
+    ;; Record screen-space checkbox bounds in bridge + 10304
+    local.get $ctx
+    f32.load offset=0
+    local.set $m_a
+    local.get $ctx
+    f32.load offset=12
+    local.set $m_d
+    local.get $ctx
+    f32.load offset=16
+    local.set $m_e
+    local.get $ctx
+    f32.load offset=20
+    local.set $m_f
+    local.get $bridge
+    local.get $m_e
+    f32.const 12.5
+    local.get $m_a
+    f32.mul
+    f32.sub
+    f32.store offset=10304
+    local.get $bridge
+    local.get $m_f
+    f32.const 12.5
+    local.get $m_d
+    f32.mul
+    f32.sub
+    f32.store offset=10308
+    local.get $bridge
+    local.get $m_e
+    f32.const 12.5
+    local.get $m_a
+    f32.mul
+    f32.add
+    f32.store offset=10312
+    local.get $bridge
+    local.get $m_f
+    f32.const 12.5
+    local.get $m_d
+    f32.mul
+    f32.add
+    f32.store offset=10316
+    local.get $bridge
+    f32.const 1.0
+    f32.store offset=10320
+    ;; Restore base transform, translate to label origin inside pill, and draw Super Craft StyledText
+    local.get $ctx
+    local.get $saved0
+    i64.store offset=0
+    local.get $ctx
+    local.get $saved8
+    i64.store offset=8
+    local.get $ctx
+    local.get $saved16
+    i64.store offset=16
+    local.get $ctx
+    local.get $pill_x
+    f32.const 24.0
+    f32.add
+    local.get $pill_y
+    local.get $pill_h
+    f32.const 19.6
+    f32.sub
+    f32.const 0.5
+    f32.mul
+    f32.add
+    call $f_world_ui_translate_ctx
+    local.get $st
+    local.get $ctx
+    call $f0401_drawStyledText
+    ;; Restore original canvas transform cleanly
+    local.get $ctx
+    local.get $saved0
+    i64.store offset=0
+    local.get $ctx
+    local.get $saved8
+    i64.store offset=8
+    local.get $ctx
+    local.get $saved16
+    i64.store offset=16
+    local.get $ctx
+    i32.const 1
+    i32.store8 offset=48
+    local.get $frame
+    i32.const 512
+    i32.add
+    global.set $g0)
+  ;; Squad Join / Merge popup native text bridge (inside $g_world_ui_bridge_ptr):
+  ;;   11264: u8  sq_override_active (set to 1 by JS for Join/Merge requests, 0 for normal invites)
+  ;;   11276: u8  sq_backup_state (0=clean, 2=overridden & original backed up)
+  ;;   11328..11455: char[128] sq_title_utf8
+  ;;   11456..11711: char[256] sq_sub_utf8
+  ;;   11712..11839: char[128] sq_btn_utf8
+  ;;   11840..11967: char[128] sq_orig_title_utf8 (WASM backup)
+  ;;   11968..12095: char[128] sq_orig_btn_utf8   (WASM backup)
+  ;;   12096..12223: char[128] sq_sender_utf8     (raw sender captured by WASM)
+  ;;   12224: u32 sq_sender_len
+  ;;   12228: u32 sq_sender_seq (bumped whenever sender changes)
+  (func $f_world_squad_popup_set_sender (type $t4) (param $ptr i32) (param $len i32) (result i32)
+    (local $bridge i32) (local $clamped i32) (local $same i32)
+    call $f_world_ui_bridge_ptr
+    local.set $bridge
+    local.get $len
+    i32.const 126
+    local.get $len
+    i32.const 126
+    i32.lt_u
+    select
+    local.set $clamped
+    i32.const 0
+    local.set $same
+    local.get $bridge
+    i32.load offset=12224
+    local.get $clamped
+    i32.eq
+    if $check_bytes
+      local.get $clamped
+      i32.eqz
+      if $empty_same
+        i32.const 1
+        local.set $same
+      else
+        local.get $bridge
+        i32.const 12096
+        i32.add
+        local.get $ptr
+        local.get $clamped
+        call $f0378_memcmp
+        i32.eqz
+        local.set $same
+      end
+    end
+    local.get $same
+    i32.eqz
+    if $sender_changed
+      local.get $clamped
+      if $has_sender_bytes
+        local.get $bridge
+        i32.const 12096
+        i32.add
+        local.get $ptr
+        local.get $clamped
+        call $f0365_memcpy
+        drop
+      end
+      local.get $bridge
+      i32.const 12096
+      i32.add
+      local.get $clamped
+      i32.add
+      i32.const 0
+      i32.store8
+      local.get $bridge
+      local.get $clamped
+      i32.store offset=12224
+      ;; Clear stale override when a new sender arrives
+      local.get $bridge
+      i32.const 0
+      i32.store8 offset=11264
+      local.get $bridge
+      local.get $bridge
+      i32.load offset=12228
+      i32.const 1
+      i32.add
+      i32.store offset=12228
+    end
+    local.get $bridge
+    i32.load8_u offset=11264)
+  (func $f_world_squad_popup_sync (type $t11)
+    (local $bridge i32) (local $backup i32)
+    call $f_world_ui_bridge_ptr
+    local.set $bridge
+    local.get $bridge
+    i32.load8_u offset=11276
+    local.set $backup
+    local.get $bridge
+    i32.load8_u offset=11264
+    if $apply_override
+      local.get $backup
+      i32.eqz
+      if $save_orig
+        i32.const 5483624
+        local.get $bridge
+        i32.const 11840
+        i32.add
+        i32.const 126
+        call $f_world_copy_styled_text_cstr
+        i32.const 5484336
+        local.get $bridge
+        i32.const 11968
+        i32.add
+        i32.const 126
+        call $f_world_copy_styled_text_cstr
+      end
+      local.get $bridge
+      i32.load8_u offset=11328
+      if $has_title
+        i32.const 5483624
+        local.get $bridge
+        i32.const 11328
+        i32.add
+        call $f_world_assign_styled_text_cstr
+      end
+      local.get $bridge
+      i32.load8_u offset=11456
+      if $has_sub
+        i32.const 5482836
+        local.get $bridge
+        i32.const 11456
+        i32.add
+        call $f_world_assign_styled_text_cstr
+      end
+      local.get $bridge
+      i32.load8_u offset=11712
+      if $has_btn
+        i32.const 5484336
+        local.get $bridge
+        i32.const 11712
+        i32.add
+        call $f_world_assign_styled_text_cstr
+      end
+      local.get $bridge
+      i32.const 2
+      i32.store8 offset=11276
+    else
+      local.get $backup
+      i32.const 2
+      i32.eq
+      if $restore_orig
+        local.get $bridge
+        i32.load8_u offset=11840
+        if $rest_title
+          i32.const 5483624
+          local.get $bridge
+          i32.const 11840
+          i32.add
+          call $f_world_assign_styled_text_cstr
+        end
+        local.get $bridge
+        i32.load8_u offset=11968
+        if $rest_btn
+          i32.const 5484336
+          local.get $bridge
+          i32.const 11968
+          i32.add
+          call $f_world_assign_styled_text_cstr
+        end
+        local.get $bridge
+        i32.const 0
+        i32.store8 offset=11276
+      end
+    end)
+  ;; Native Guild Officer & Members (N/200) bridge (total 135168 bytes):
+  ;;   0..3:     u32 magic = 0x57474C44 ('WGLD')
+  ;;   4..7:     u32 version = 1
+  ;;   8:        u8  loaded (1 when guild-ui state is populated)
+  ;;   9:        u8  viewer_is_leader
+  ;;   10:       u8  officer_count
+  ;;   11:       u8  max_officers (default 10)
+  ;;   12..15:   u32 click_seq (bumped by WASM on native Officer button click)
+  ;;   16..19:   i32 clicked_slot (0..199)
+  ;;   20:       u8  clicked_promote (1=promote, 0=demote)
+  ;;   24..27:   u32 strings_gen (bumped by JS on localized string update)
+  ;;   28..31:   u32 strings_synced_gen
+  ;;   32..35:   u32 last_guild_ptr (live active guild struct ptr written by WASM)
+  ;;   36..39:   u32 panel_seen_frame (i32[5438104] written by WASM while Guild panel draws)
+  ;;   40..43:   u32 guild_member_count (i32[6223616] written by WASM)
+  ;;   256..319: char[64]  officer_badge_utf8  (e.g. "(Officer)")
+  ;;   320..383: char[64]  officer_btn_utf8    (e.g. "Officer")
+  ;;   384..511: char[128] members_header_utf8 (e.g. "Members (150/200)")
+  ;;   512..711: u8[200]   slot_role (0=none, 1=leader, 2=officer badge, 3=officer btn gold, 4=member btn teal/gray)
+  ;;   768..831: StyledText officer_badge_st   (14px white)
+  ;;   832..895: StyledText officer_btn_on_st  (12px white)
+  ;;   896..959: StyledText officer_btn_off_st (12px #d8d8d8)
+  ;;   1024..129023:   200 x 640-byte native UiControl instances
+  ;;   129024..133023: 200 x 20-byte button screen bounds (f32 l,t,r,b + i32 seen_frame)
+  (func $f_world_guild_bridge_ptr (type $t8) (result i32)
+    (local $ptr i32) (local $i i32)
+    global.get $g_world_guild_bridge_ptr
+    local.tee $ptr
+    if $ready
+      local.get $ptr
+      return
+    end
+    i32.const 135168
+    call $f0369_malloc
+    local.tee $ptr
+    i32.const 0
+    i32.const 135168
+    call $f0396_memset
+    drop
+    local.get $ptr
+    i32.const 1464290372
+    i32.store offset=0
+    local.get $ptr
+    i32.const 1
+    i32.store offset=4
+    local.get $ptr
+    i32.const 10
+    i32.store8 offset=11
+    ;; Initialize 200 native UiControl instances for Officer toggle buttons
+    i32.const 0
+    local.set $i
+    loop $init_gctrls
+      local.get $ptr
+      i32.const 1024
+      i32.add
+      local.get $i
+      i32.const 640
+      i32.mul
+      i32.add
+      call $f_world_ui_init_control
+      local.get $i
+      i32.const 1
+      i32.add
+      local.tee $i
+      i32.const 200
+      i32.lt_u
+      br_if $init_gctrls
+    end
+    ;; Default "(Officer)" (+256) and "Officer" (+320)
+    local.get $ptr
+    i32.const 1717980968
+    i32.store offset=256
+    local.get $ptr
+    i32.const 1919247209
+    i32.store offset=260
+    local.get $ptr
+    i32.const 41
+    i32.store16 offset=264
+    local.get $ptr
+    i32.const 1768318543
+    i32.store offset=320
+    local.get $ptr
+    i32.const 7497059
+    i32.store offset=324
+    local.get $ptr
+    i32.const 768
+    i32.add
+    local.get $ptr
+    i32.const 256
+    i32.add
+    i32.const 16777215
+    f32.const 14.0
+    call $f_world_ui_set_styled_text
+    local.get $ptr
+    i32.const 832
+    i32.add
+    local.get $ptr
+    i32.const 320
+    i32.add
+    i32.const 16777215
+    f32.const 12.0
+    call $f_world_ui_set_styled_text
+    local.get $ptr
+    i32.const 896
+    i32.add
+    local.get $ptr
+    i32.const 320
+    i32.add
+    i32.const 14211288
+    f32.const 12.0
+    call $f_world_ui_set_styled_text
+    local.get $ptr
+    global.set $g_world_guild_bridge_ptr
+    local.get $ptr)
+  (func $f_world_guild_sync_strings (type $t1) (param $bridge i32)
+    (local $gen i32)
+    local.get $bridge
+    i32.load offset=24
+    local.tee $gen
+    local.get $bridge
+    i32.load offset=28
+    i32.eq
+    if $up_to_date
+      return
+    end
+    local.get $bridge
+    local.get $gen
+    i32.store offset=28
+    local.get $bridge
+    i32.const 768
+    i32.add
+    local.get $bridge
+    i32.const 256
+    i32.add
+    i32.const 16777215
+    f32.const 14.0
+    call $f_world_ui_set_styled_text
+    local.get $bridge
+    i32.const 832
+    i32.add
+    local.get $bridge
+    i32.const 320
+    i32.add
+    i32.const 16777215
+    f32.const 12.0
+    call $f_world_ui_set_styled_text
+    local.get $bridge
+    i32.const 896
+    i32.add
+    local.get $bridge
+    i32.const 320
+    i32.add
+    i32.const 14211288
+    f32.const 12.0
+    call $f_world_ui_set_styled_text)
+  (func $f_world_guild_apply_members_header (type $t2) (param $guild_ptr i32) (result i32)
+    (local $bridge i32)
+    call $f_world_guild_bridge_ptr
+    local.set $bridge
+    local.get $bridge
+    local.get $guild_ptr
+    i32.store offset=32
+    local.get $bridge
+    i32.const 5438104
+    i32.load
+    i32.store offset=36
+    local.get $bridge
+    i32.const 6223616
+    i32.load
+    i32.store offset=40
+    local.get $bridge
+    i32.load8_u offset=8
+    if $loaded
+      local.get $bridge
+      i32.load8_u offset=384
+      if $has_header
+        i32.const 5990684
+        local.get $bridge
+        i32.const 384
+        i32.add
+        call $f_world_assign_styled_text_cstr
+        i32.const 1
+        return
+      end
+    end
+    i32.const 0)
+  (func $f_world_draw_guild_role_col (type $t3) (param $ctx i32) (param $row i32) (param $col_entry i32)
+    (local $guild_mgr i32) (local $guild i32) (local $bridge i32) (local $frame_id i32)
+    (local $slot i32) (local $role i32) (local $can_toggle i32) (local $ctrl i32) (local $st i32)
+    (local $frame i32) (local $bptr i32)
+    (local $col_w f32) (local $col_h f32) (local $text_w f32) (local $btn_w f32)
+    (local $btn_x f32) (local $btn_y f32)
+    (local $saved0 i64) (local $saved8 i64) (local $saved16 i64)
+    (local $m_a f32) (local $m_d f32) (local $m_e f32) (local $m_f f32)
+    i32.const 5440332
+    i32.load8_u
+    i32.eqz
+    if $no_world
+      return
+    end
+    i32.const 5440336
+    local.tee $guild_mgr
+    i32.load offset=1036
+    i32.eqz
+    if $no_guild_cnt
+      return
+    end
+    local.get $guild_mgr
+    i32.load offset=1044
+    i32.load
+    local.tee $guild
+    i32.eqz
+    if $no_guild_ptr
+      return
+    end
+    local.get $row
+    i32.load offset=152
+    local.tee $slot
+    i32.const 200
+    i32.ge_u
+    if $bad_slot
+      return
+    end
+    call $f_world_guild_bridge_ptr
+    local.set $bridge
+    i32.const 5438104
+    i32.load
+    local.set $frame_id
+    local.get $bridge
+    local.get $guild
+    i32.store offset=32
+    local.get $bridge
+    local.get $frame_id
+    i32.store offset=36
+    ;; Determine member role: prefer authoritative guild-ui bridge once loaded, fallback to WS leader bit
+    local.get $bridge
+    i32.load8_u offset=8
+    if $use_bridge
+      local.get $bridge
+      i32.const 512
+      i32.add
+      local.get $slot
+      i32.add
+      i32.load8_u
+      local.set $role
+    else
+      local.get $guild
+      local.get $slot
+      i32.const 1
+      call $f_world_guild_slot_base
+      i32.const 2444
+      i32.add
+      i32.load8_u
+      i32.const 2
+      i32.and
+      i32.const 0
+      i32.ne
+      local.set $role
+    end
+    local.get $role
+    i32.eqz
+    if $role_empty
+      return
+    end
+    ;; Save canvas transform
+    local.get $ctx
+    i64.load offset=0
+    local.set $saved0
+    local.get $ctx
+    i64.load offset=8
+    local.set $saved8
+    local.get $ctx
+    i64.load offset=16
+    local.set $saved16
+    ;; role 1: actual Leader -> native (Leader) StyledText
+    local.get $role
+    i32.const 1
+    i32.eq
+    if $draw_leader
+      local.get $row
+      i32.const 160
+      i32.add
+      local.get $ctx
+      call $f0401_drawStyledText
+      local.get $ctx
+      local.get $saved0
+      i64.store offset=0
+      local.get $ctx
+      local.get $saved8
+      i64.store offset=8
+      local.get $ctx
+      local.get $saved16
+      i64.store offset=16
+      local.get $ctx
+      i32.const 1
+      i32.store8 offset=48
+      return
+    end
+    local.get $bridge
+    call $f_world_guild_sync_strings
+    local.get $col_entry
+    f32.load offset=40
+    local.set $col_w
+    local.get $col_entry
+    f32.load offset=44
+    local.set $col_h
+    ;; role 2: Officer badge for non-leader viewer (or sub-guild officer)
+    local.get $role
+    i32.const 2
+    i32.eq
+    if $draw_officer_badge
+      local.get $bridge
+      i32.const 768
+      i32.add
+      local.tee $st
+      call $f0389_measureTextWidthCached
+      f32.const 6.0
+      f32.add
+      local.set $text_w
+      local.get $ctx
+      local.get $col_w
+      local.get $text_w
+      f32.sub
+      f32.const 0.5
+      f32.mul
+      f32.const 0.0
+      call $f_world_ui_translate_ctx
+      local.get $st
+      local.get $ctx
+      call $f0401_drawStyledText
+      local.get $ctx
+      local.get $saved0
+      i64.store offset=0
+      local.get $ctx
+      local.get $saved8
+      i64.store offset=8
+      local.get $ctx
+      local.get $saved16
+      i64.store offset=16
+      local.get $ctx
+      i32.const 1
+      i32.store8 offset=48
+      return
+    end
+    ;; role 3 (Officer, gold) or role 4 (regular member, teal/gray) -> native Officer toggle button
+    local.get $role
+    i32.const 3
+    i32.eq
+    local.get $bridge
+    i32.load8_u offset=10
+    local.get $bridge
+    i32.load8_u offset=11
+    i32.lt_u
+    i32.or
+    local.set $can_toggle
+    local.get $bridge
+    i32.const 1024
+    i32.add
+    local.get $slot
+    i32.const 640
+    i32.mul
+    i32.add
+    local.set $ctrl
+    ;; Handle native left-click / tap event from previous frame
+    local.get $can_toggle
+    if $check_btn_click
+      local.get $ctrl
+      i32.load offset=448
+      local.get $frame_id
+      i32.eq
+      if $btn_cur_frame
+        local.get $ctrl
+        i32.load8_u offset=440
+        local.get $ctrl
+        i32.load offset=512
+        i32.or
+        if $btn_clicked
+          local.get $bridge
+          local.get $slot
+          i32.store offset=16
+          local.get $bridge
+          local.get $role
+          i32.const 4
+          i32.eq
+          i32.store8 offset=20
+          local.get $bridge
+          local.get $bridge
+          i32.load offset=12
+          i32.const 1
+          i32.add
+          i32.store offset=12
+        end
+      end
+    end
+    ;; Select StyledText & measure exact 12px text width (trunc(12*0.12*2)<<1 = 4.0)
+    local.get $bridge
+    i32.const 832
+    i32.add
+    local.get $bridge
+    i32.const 896
+    i32.add
+    local.get $can_toggle
+    select
+    local.tee $st
+    call $f0389_measureTextWidthCached
+    f32.const 4.0
+    f32.add
+    local.tee $text_w
+    f32.const 14.0
+    f32.add
+    f32.const 56.0
+    f32.max
+    local.set $btn_w
+    local.get $col_w
+    local.get $btn_w
+    f32.sub
+    f32.const 0.5
+    f32.mul
+    local.set $btn_x
+    local.get $col_h
+    f32.const 20.0
+    f32.sub
+    f32.const 0.5
+    f32.mul
+    local.set $btn_y
+    global.get $g0
+    i32.const 16
+    i32.sub
+    local.tee $frame
+    global.set $g0
+    ;; RGB: gold #e3b536 (3585507), teal #5d979c (10262365), gray #777777 (7829367)
+    local.get $role
+    i32.const 3
+    i32.eq
+    if $rgb_gold
+      local.get $frame
+      i32.const 3585507
+      i32.store offset=0
+    else
+      local.get $can_toggle
+      if $rgb_teal
+        local.get $frame
+        i32.const 10262365
+        i32.store offset=0
+      else
+        local.get $frame
+        i32.const 7829367
+        i32.store offset=0
+      end
+    end
+    ;; Draw native rounded button (same border=4, radius=4, height=20 as native Kick)
+    local.get $ctx
+    local.get $ctrl
+    i32.const 0
+    local.get $can_toggle
+    select
+    local.get $frame
+    f32.const 4.0
+    f32.const 4.0
+    local.get $btn_x
+    local.get $btn_y
+    local.get $btn_w
+    f32.const 20.0
+    local.get $can_toggle
+    i32.const 0
+    call $f0470_drawRoundedControl
+    ;; Record screen-space bounds in bridge + 129024 + slot * 20
+    local.get $ctx
+    f32.load offset=0
+    local.set $m_a
+    local.get $ctx
+    f32.load offset=12
+    local.set $m_d
+    local.get $ctx
+    f32.load offset=16
+    local.set $m_e
+    local.get $ctx
+    f32.load offset=20
+    local.set $m_f
+    local.get $bridge
+    i32.const 129024
+    i32.add
+    local.get $slot
+    i32.const 20
+    i32.mul
+    i32.add
+    local.tee $bptr
+    local.get $m_e
+    local.get $btn_x
+    local.get $m_a
+    f32.mul
+    f32.add
+    f32.store offset=0
+    local.get $bptr
+    local.get $m_f
+    local.get $btn_y
+    local.get $m_d
+    f32.mul
+    f32.add
+    f32.store offset=4
+    local.get $bptr
+    local.get $m_e
+    local.get $btn_x
+    local.get $btn_w
+    f32.add
+    local.get $m_a
+    f32.mul
+    f32.add
+    f32.store offset=8
+    local.get $bptr
+    local.get $m_f
+    local.get $btn_y
+    f32.const 20.0
+    f32.add
+    local.get $m_d
+    f32.mul
+    f32.add
+    f32.store offset=12
+    local.get $bptr
+    local.get $frame_id
+    i32.store offset=16
+    ;; Center 12px Officer label inside button
+    local.get $ctx
+    local.get $saved0
+    i64.store offset=0
+    local.get $ctx
+    local.get $saved8
+    i64.store offset=8
+    local.get $ctx
+    local.get $saved16
+    i64.store offset=16
+    local.get $ctx
+    local.get $btn_x
+    local.get $btn_w
+    local.get $text_w
+    f32.sub
+    f32.const 0.5
+    f32.mul
+    f32.add
+    local.get $btn_y
+    f32.const 1.6
+    f32.add
+    call $f_world_ui_translate_ctx
+    local.get $st
+    local.get $ctx
+    call $f0401_drawStyledText
+    ;; Restore transform & stack frame
+    local.get $ctx
+    local.get $saved0
+    i64.store offset=0
+    local.get $ctx
+    local.get $saved8
+    i64.store offset=8
+    local.get $ctx
+    local.get $saved16
+    i64.store offset=16
+    local.get $ctx
+    i32.const 1
+    i32.store8 offset=48
+    local.get $frame
+    i32.const 16
     i32.add
     global.set $g0)

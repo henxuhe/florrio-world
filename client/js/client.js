@@ -303,7 +303,7 @@ k || (k = typeof Module !== "undefined" ? Module : {});
             y29 = readFloatLE();
           canvasContexts[ctx29].bezierCurveTo(firstX29, firstY29, secondX29, secondY29, x29, y29);
           break;
-        // roundRect · 添加四角独立半径的圆角矩形
+        // roundRect · 添加四角独立半径的圆角矩形（Chrome < 99 / 旧版 WebView 自动降级为路径绘制）
         case 30:
           let ctx30 = readWordLE(),
             x30 = readFloatLE(),
@@ -313,12 +313,45 @@ k || (k = typeof Module !== "undefined" ? Module : {});
             topLeft30 = readFloatLE(),
             topRight30 = readFloatLE(),
             bottomRight30 = readFloatLE(),
-            bottomLeft30 = readFloatLE();
-          cornerRadii[0] = topLeft30;
-          cornerRadii[1] = topRight30;
-          cornerRadii[2] = bottomRight30;
-          cornerRadii[3] = bottomLeft30;
-          canvasContexts[ctx30].roundRect(x30, y30, width30, height30, cornerRadii);
+            bottomLeft30 = readFloatLE(),
+            targetCtx30 = canvasContexts[ctx30];
+          if ("function" == typeof targetCtx30.roundRect) {
+            cornerRadii[0] = topLeft30;
+            cornerRadii[1] = topRight30;
+            cornerRadii[2] = bottomRight30;
+            cornerRadii[3] = bottomLeft30;
+            targetCtx30.roundRect(x30, y30, width30, height30, cornerRadii);
+          } else {
+            let rx0 = width30 < 0 ? x30 + width30 : x30,
+              ry0 = height30 < 0 ? y30 + height30 : y30,
+              rw = Math.abs(width30),
+              rh = Math.abs(height30),
+              tl = Math.max(0, topLeft30),
+              tr = Math.max(0, topRight30),
+              br = Math.max(0, bottomRight30),
+              bl = Math.max(0, bottomLeft30),
+              scale30 = Math.min(
+                1,
+                tl + tr > 0 ? rw / (tl + tr) : 1,
+                bl + br > 0 ? rw / (bl + br) : 1,
+                tl + bl > 0 ? rh / (tl + bl) : 1,
+                tr + br > 0 ? rh / (tr + br) : 1
+              );
+            tl *= scale30;
+            tr *= scale30;
+            br *= scale30;
+            bl *= scale30;
+            targetCtx30.moveTo(rx0 + tl, ry0);
+            targetCtx30.lineTo(rx0 + rw - tr, ry0);
+            tr > 0 && targetCtx30.arcTo(rx0 + rw, ry0, rx0 + rw, ry0 + tr, tr);
+            targetCtx30.lineTo(rx0 + rw, ry0 + rh - br);
+            br > 0 && targetCtx30.arcTo(rx0 + rw, ry0 + rh, rx0 + rw - br, ry0 + rh, br);
+            targetCtx30.lineTo(rx0 + bl, ry0 + rh);
+            bl > 0 && targetCtx30.arcTo(rx0, ry0 + rh, rx0, ry0 + rh - bl, bl);
+            targetCtx30.lineTo(rx0, ry0 + tl);
+            tl > 0 && targetCtx30.arcTo(rx0, ry0, rx0 + tl, ry0, tl);
+            targetCtx30.closePath();
+          }
           break;
         // arc · 添加圆弧
         case 31:
@@ -683,14 +716,18 @@ k || (k = typeof Module !== "undefined" ? Module : {});
             endRadius57
           );
           break;
-        // createConicGradient · 创建圆锥渐变
+        // createConicGradient · 创建圆锥渐变（Chrome < 99 回退为径向渐变）
         case 58:
           let gradient58 = readWordLE(),
             ctx58 = readWordLE(),
             angle58 = readFloatLE(),
             x58 = readFloatLE(),
-            y58 = readFloatLE();
-          gradients[gradient58] = canvasContexts[ctx58].createConicGradient(angle58, x58, y58);
+            y58 = readFloatLE(),
+            targetCtx58 = canvasContexts[ctx58];
+          gradients[gradient58] =
+            "function" == typeof targetCtx58.createConicGradient
+              ? targetCtx58.createConicGradient(angle58, x58, y58)
+              : targetCtx58.createRadialGradient(x58, y58, 0, x58, y58, 64);
           break;
         // addColorStop · 追加带透明度的颜色停靠点
         case 59:
@@ -843,13 +880,17 @@ k || (k = typeof Module !== "undefined" ? Module : {});
           images[image72] = null;
           break;
         // beginLayer · 开始原生图层
-        case 73:
-          canvasContexts[readWordLE()].beginLayer();
+        case 73: {
+          let layerCtx73 = canvasContexts[readWordLE()];
+          "function" == typeof layerCtx73.beginLayer && layerCtx73.beginLayer();
           break;
+        }
         // endLayer · 结束原生图层
-        case 74:
-          canvasContexts[readWordLE()].endLayer();
+        case 74: {
+          let layerCtx74 = canvasContexts[readWordLE()];
+          "function" == typeof layerCtx74.endLayer && layerCtx74.endLayer();
           break;
+        }
         // beginTemporaryLayer · 创建临时画布并复制部分绘制属性
         case 75:
           let ctx75 = readWordLE(),
@@ -1055,18 +1096,27 @@ k || (k = typeof Module !== "undefined" ? Module : {});
     }
   }
   function getBinaryPromise() {
-    return wasmBinary || "function" != typeof fetch
-      ? Promise.resolve().then(function () {
-          return getBinarySync(wasmBinaryFile);
-        })
-      : fetch(wasmBinaryFile, { credentials: "same-origin" })
-          .then(function (response) {
-            if (!response.ok) throw "failed to load wasm binary file at '" + wasmBinaryFile + "'";
-            return response.arrayBuffer();
-          })
-          .catch(function () {
-            return getBinarySync(wasmBinaryFile);
-          });
+    if (wasmBinary || "function" != typeof fetch) {
+      return Promise.resolve().then(function () {
+        return getBinarySync(wasmBinaryFile);
+      });
+    }
+    function fetchOnce(cacheMode) {
+      var opts = { credentials: "same-origin" };
+      if (cacheMode) opts.cache = cacheMode;
+      return fetch(wasmBinaryFile, opts).then(function (response) {
+        if (!response.ok) throw "failed to load wasm binary file at '" + wasmBinaryFile + "' (" + response.status + ")";
+        return response.arrayBuffer();
+      });
+    }
+    return fetchOnce()
+      .catch(function () {
+        return fetchOnce("no-store");
+      })
+      .catch(function (fetchError) {
+        if (wasmBinary || readBinary) return getBinarySync(wasmBinaryFile);
+        throw fetchError;
+      });
   }
   // 回调、线性内存、退出处理和主循环
   function ExitStatus(status) {
@@ -2950,20 +3000,10 @@ k || (k = typeof Module !== "undefined" ? Module : {});
       4614591: () => !1,
       // [4614619] detectSafari · 检查浏览器标识
       4614619: () => /^((?!chrome|android|firefox|edge).)*safari/i.test(window.navigator.userAgent),
-      // [4614710] checkReferrerHost · 检查来源主机并按条件跳转
-      4614710: () => {
-        if (!document.referrer) return !1;
-        var referrerHost = new URL(document.referrer).host;
-        if ("florr.io" == referrerHost || -1 == referrerHost.indexOf("florr")) return !1;
-        window.top.location = "https://florr.io/";
-        return !0;
-      },
-      // [4614936] checkEmbedding · 检查页面嵌套层级
-      4614936: () => {
-        if (window == window.top || window.parent == window.top) return !1;
-        window.top.location = "https://florr.io/";
-        return !0;
-      },
+      // [4614710] checkReferrerHost · 检查来源主机并按条件跳转（复刻服允许任意来源）
+      4614710: () => !1,
+      // [4614936] checkEmbedding · 检查页面嵌套层级（允许移动端/内嵌环境）
+      4614936: () => !1,
       // [4615066] lockLandscape · 尝试锁定横屏
       4615066: () => {
         try {
@@ -3418,15 +3458,14 @@ k || (k = typeof Module !== "undefined" ? Module : {});
       4625006: (keyPtr) => allocateStringIfValid(window.localStorage[UTF8ToString(keyPtr)] || null),
       // [4625081] getHostname · 读取当前主机名
       4625081: () => allocateStringIfValid("localhost"),
-      // [4625128] hasAndroidBridge · 检查Android接口
-      4625128: () => "undefined" != typeof window.Android,
-      // [4625180] isAndroidWebView · 检测Android内嵌浏览器
-      4625180: () =>
-        -1 != window.navigator.userAgent.indexOf("Android") && /\bwv\b/.test(window.navigator.userAgent),
-      // [4625289] hasWebViewToken · 检测WebView标识
-      4625289: () => /webview/i.test(window.navigator.userAgent),
-      // [4625345] hasAndroidBuildToken · 检测Android版本标识
-      4625345: () => /\(Linux; Android [0-9.]+; [^\)]*Build/i.test(window.navigator.userAgent),
+      // [4625128] hasAndroidBridge · 允许安卓内置浏览器正常启动
+      4625128: () => !1,
+      // [4625180] isAndroidWebView · 允许微信/QQ/安卓 WebView 正常启动
+      4625180: () => !1,
+      // [4625289] hasWebViewToken · 允许 WebView 正常启动
+      4625289: () => !1,
+      // [4625345] hasAndroidBuildToken · 允许携带 Build 标识的安卓浏览器正常启动
+      4625345: () => !1,
       // [4625431] dispatchCanvasCommands · 执行线性内存中的绘制命令
       4625431: (bufferPtr, byteLength) => {
         executeCanvasCommands(bufferPtr, byteLength);
@@ -8505,9 +8544,31 @@ k || (k = typeof Module !== "undefined" ? Module : {});
           : -1
         : -4;
     },
-    // a.l → emscripten_resize_heap
-    l: function () {
-      abortRuntime("OOM");
+    // a.l → emscripten_resize_heap (动态扩容：初始 64 MiB，按需扩展至 256 MiB，避免移动端启动即 OOM)
+    l: function (requestedSize) {
+      requestedSize = requestedSize >>> 0;
+      var maxHeapSize = 268435456;
+      if (!wasmMemory || requestedSize > maxHeapSize) return !1;
+      var oldSize = HEAPU8.length;
+      if (requestedSize <= oldSize) return !0;
+      var pageSize = 65536;
+      var targetSize = Math.min(maxHeapSize, Math.max(requestedSize, Math.ceil(oldSize * 1.5)));
+      var pages = Math.ceil((targetSize - oldSize) / pageSize);
+      try {
+        wasmMemory.grow(pages);
+        updateMemoryViews();
+        return !0;
+      } catch (growError) {
+        var minPages = Math.ceil((requestedSize - oldSize) / pageSize);
+        if (minPages > 0 && minPages < pages) {
+          try {
+            wasmMemory.grow(minPages);
+            updateMemoryViews();
+            return !0;
+          } catch (minGrowError) {}
+        }
+        return !1;
+      }
     },
     // a.We → stub_noop_We
     We: function () {},
@@ -8996,19 +9057,23 @@ k || (k = typeof Module !== "undefined" ? Module : {});
     }
   };
   // 实例化 WebAssembly，建立内存视图和函数表
+  function updateMemoryViews() {
+    var buffer = wasmMemory.buffer;
+    memoryBuffer = buffer;
+    k.HEAP8 = HEAP8 = new Int8Array(buffer);
+    k.HEAP16 = HEAP16 = new Int16Array(buffer);
+    k.HEAP32 = HEAP32 = new Int32Array(buffer);
+    k.HEAPU8 = HEAPU8 = new Uint8Array(buffer);
+    k.HEAPU16 = HEAPU16 = new Uint16Array(buffer);
+    k.HEAPU32 = HEAPU32 = new Uint32Array(buffer);
+    k.HEAPF32 = HEAPF32 = new Float32Array(buffer);
+    k.HEAPF64 = HEAPF64 = new Float64Array(buffer);
+  }
   (function () {
     function receiveInstance(instanceOrBuffer) {
       k.asm = instanceOrBuffer.exports;
       wasmMemory = k.asm.Nf;
-      memoryBuffer = instanceOrBuffer = wasmMemory.buffer;
-      k.HEAP8 = HEAP8 = new Int8Array(instanceOrBuffer);
-      k.HEAP16 = HEAP16 = new Int16Array(instanceOrBuffer);
-      k.HEAP32 = HEAP32 = new Int32Array(instanceOrBuffer);
-      k.HEAPU8 = HEAPU8 = new Uint8Array(instanceOrBuffer);
-      k.HEAPU16 = HEAPU16 = new Uint16Array(instanceOrBuffer);
-      k.HEAPU32 = HEAPU32 = new Uint32Array(instanceOrBuffer);
-      k.HEAPF32 = HEAPF32 = new Float32Array(instanceOrBuffer);
-      k.HEAPF64 = HEAPF64 = new Float64Array(instanceOrBuffer);
+      updateMemoryViews();
       wasmTable = k.asm.yg;
       initCallbacks.unshift(k.asm.Of);
       removeRunDependency("wasm-instantiate");
