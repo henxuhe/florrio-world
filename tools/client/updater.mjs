@@ -786,6 +786,7 @@ export function createUpdater({
     ignoreMirrorLag = false,
     skipCdnWait = false,
     forceRebuild = false,
+    reason = '',
     branch,
     authHeader,
     actor = '',
@@ -900,7 +901,8 @@ export function createUpdater({
       }
 
       state.phase = 'restarting';
-      const restartReason = `版本更新 ${shortTarget}`;
+      const customReason = typeof reason === 'string' ? reason.trim().slice(0, 160) : '';
+      const restartReason = customReason || `版本更新 ${shortTarget}`;
       if (typeof triggerScheduledRestart === 'function') {
         appendLog(`正在向游戏服发起 ${delaySeconds} 秒优雅重启倒计时（${restartReason}）...`);
         await triggerScheduledRestart({ delaySeconds, reason: restartReason, authHeader });
