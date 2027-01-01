@@ -25964,7 +25964,7 @@
       f32.const 0x0p+0 (;=0;)
       f32.max
       local.tee $v36
-      f32.const -0x1.4p+4 (;=-20;)
+      f32.const 0x0p+0 (;=0;)
       f32.add
       f32.const 0x0p+0 (;=0;)
       f32.max
@@ -25985,7 +25985,7 @@
       f32.const 0x0p+0 (;=0;)
       f32.max
       local.tee $v39
-      f32.const -0x1.4p+4 (;=-20;)
+      f32.const 0x0p+0 (;=0;)
       f32.add
       f32.const 0x0p+0 (;=0;)
       f32.max
@@ -26000,55 +26000,16 @@
       i32.add
       f32.load
       local.set $v41
+      ;; Hide UI/Login/LinkInfo ("You can link your account to keep your progress across devices.")
       f32.const 0x0p+0 (;=0;)
       local.set $v4
-      local.get $inputAddress1
-      i32.load offset=2200
-      local.tee $v70
-      if $I4
-        local.get $inputAddress1
-        i32.const 2196
-        i32.add
-        local.set $v71
-        i32.const 0
-        local.set $inputAddress2
-        loop $L5
-          local.get $frame
-          i32.const 24
-          i32.add
-          local.get $v71
-          local.get $inputAddress2
-          call $f0562_applyUiHostHint
-          local.get $frame
-          f32.load offset=24
-          local.tee $v3
-          local.get $v9
-          local.get $v3
-          local.get $v9
-          f32.gt
-          select
-          local.set $v9
-          local.get $v4
-          local.get $frame
-          f32.load offset=28
-          f32.add
-          local.set $v4
-          local.get $inputAddress2
-          i32.const 1
-          i32.add
-          local.tee $inputAddress2
-          local.get $v70
-          i32.ne
-          br_if $L5
-        end
-      end
       local.get $v30
       local.get $v4
       f32.sub
       f32.const 0x0p+0 (;=0;)
       f32.max
       local.tee $v42
-      f32.const -0x1.4p+4 (;=-20;)
+      f32.const 0x0p+0 (;=0;)
       f32.add
       f32.const 0x0p+0 (;=0;)
       f32.max
@@ -26059,7 +26020,7 @@
       f32.const 0x0p+0 (;=0;)
       f32.max
       local.tee $v43
-      f32.const -0x1.4p+4 (;=-20;)
+      f32.const 0x0p+0 (;=0;)
       f32.add
       f32.const 0x0p+0 (;=0;)
       f32.max
@@ -26693,13 +26654,13 @@
       local.get $v5
       f32.store offset=4264
       local.get $inputAddress1
-      i64.const 4728779608739020800
+      i64.const 0
       i64.store offset=4256
       local.get $inputAddress1
-      i64.const 4728779608739020800
+      i64.const 0
       i64.store offset=4248
       local.get $inputAddress1
-      i64.const 4728779608739020800
+      i64.const 0
       i64.store offset=4240
       local.get $inputAddress1
       local.get $v42
@@ -26744,13 +26705,13 @@
       local.get $v5
       f32.store offset=4184
       local.get $inputAddress1
-      i64.const 4728779608739020800
+      i64.const 0
       i64.store offset=4176
       local.get $inputAddress1
-      i64.const 4728779608739020800
+      i64.const 0
       i64.store offset=4168
       local.get $inputAddress1
-      i64.const 4728779608739020800
+      i64.const 0
       i64.store offset=4160
       local.get $inputAddress1
       local.get $v36
@@ -26898,11 +26859,11 @@
       f32.add
       local.get $v22
       f32.add
-      f32.const 0x1.4p+4 (;=20;)
+      f32.const 0x0p+0 (;=0;)
       f32.add
       local.get $v4
       f32.add
-      f32.const 0x1.4p+4 (;=20;)
+      f32.const 0x0p+0 (;=0;)
       f32.add
       local.get $v26
       f32.add
@@ -26929,11 +26890,11 @@
       f32.add
       local.get $v22
       f32.add
-      f32.const 0x1.4p+4 (;=20;)
+      f32.const 0x0p+0 (;=0;)
       f32.add
       local.get $v4
       f32.add
-      f32.const 0x1.4p+4 (;=20;)
+      f32.const 0x0p+0 (;=0;)
       f32.add
       local.tee $v4
       local.get $v29
@@ -126908,11 +126869,8 @@
         f32.add
         f32.add
         f32.store offset=4
-        local.get $v22
-        local.get $address2
-        f32.const 0x0p+0 (;=0;)
-        f32.const 0x0p+0 (;=0;)
-        call $f0612_measureAndVisitInlineRows
+        ;; Hide UI/Login/LinkInfo ("You can link your account to keep your progress across devices.")
+        nop
         local.get $inputAddress0
         i32.load offset=20
         f32.load
