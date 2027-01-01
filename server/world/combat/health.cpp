@@ -156,8 +156,23 @@ void WorldInstance::HealthPass::resolve_hit(Hit hit) {
   if (change.amount <= 0 && change.kind == DamageKind::physical && !change.psionic_shared) {
     const auto* source = world.profile(change.attacker);
     if (source && source->kind == EntityKind::petal && source->petal == Petal::privet) {
-      // Resolve at contact time, after segment redirection and preceding poison hits.
-      const double dps = victim.status.poisoned(world.elapsed_) ? victim.status.poison_dps : 0;
+      // Resolve at contact time, using only the Privet owner's own active poison
+      // DPS on this victim so multi-player boss poison cannot multiply Privet burst.
+      double dps = 0.0;
+      if (victim.status.poisoned(world.elapsed_)) {
+        if (victim.status.poison_effects.empty()) {
+          dps = victim.status.poison_dps;
+        } else {
+          const auto root_owner =
+              change.owner.valid() ? world.owner_account(change.owner) : core::AccountId{};
+          for (const auto& effect : victim.status.poison_effects) {
+            if (effect.until <= world.elapsed_) continue;
+            if (root_owner.valid() && effect.owner == root_owner) {
+              dps = std::max(dps, effect.dps);
+            }
+          }
+        }
+      }
       change.amount = -dps * rarity_attribute(
           world.definition_for_rarity(Petal::privet, source->rarity), "extra_poison", 0.2);
       change.kind = DamageKind::poison;
@@ -203,7 +218,15 @@ void WorldInstance::HealthPass::resolve_hit(Hit hit) {
     if (const auto* owner = world.players_.find_life(change.attacker_life)) {
       source_talents = world.talent_stats(owner->account);
     }
-    if (scales_poison) amount *= source_talents.poison;
+    if (scales_poison) {
+      if (change.cause == DamageCause::radiation) {
+        // Concentrated Poison only accelerates duration-based poison; Uranium
+        // radiation has no duration penalty so it scales only with Poison Damage.
+        amount *= source_talents.poison_damage;
+      } else {
+        amount *= source_talents.poison;
+      }
+    }
   }
   if (victim.kind == EntityKind::player) {
     amount = mitigate_player_hit(hit, amount);

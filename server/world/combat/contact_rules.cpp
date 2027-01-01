@@ -55,7 +55,7 @@ bool linked(const InteractionRules::Collider& part, const InteractionRules::Coll
   }
   // Eggs and Flies cross their own living parent, but not their siblings.
   return brain->summoner == other.id &&
-         (value.mob == Mob::ant_egg ||
+         (value.mob == Mob::ant_egg || value.mob == Mob::fire_ant_egg ||
           (value.mob == Mob::fly && other.profile->mob == Mob::garbage));
 }
 

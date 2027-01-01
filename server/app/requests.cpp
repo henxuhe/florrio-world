@@ -80,7 +80,7 @@ std::optional<world::WorldEntityView> usable_npc(const LogicalSession& state,
       (kind == world::MapObjectKind::trader && map == "desert") ||
       (kind == world::MapObjectKind::oracle && map == "ocean") ||
       (kind == world::MapObjectKind::titan && map == "jungle") ||
-      (kind == world::MapObjectKind::assembler && map == "factory") ||
+      kind == world::MapObjectKind::assembler ||
       (kind == world::MapObjectKind::crystal && map == "crystal_room");
   return correct_map ? state.world->nearby_npc(active, kind) : std::nullopt;
 }
@@ -816,6 +816,7 @@ void Session::handle_passkey(const wire::ClientRequest& request, Feedback& feedb
 void Session::handle_settings(const wire::ClientRequest& request, Feedback& feedback) {
   const auto settings = wire::parse_player_settings(request.payload);
   const auto previous_social = state_->social_settings;
+  const bool previous_equip_drops = state_->equip_drops;
   const bool previous_hide_other_petals = state_->hide_other_petals;
   auto social = state_->social_settings;
   const auto merge = [](bool& value, const std::optional<bool>& update) {
@@ -865,7 +866,7 @@ void Session::handle_settings(const wire::ClientRequest& request, Feedback& feed
     loadouts.push_back(std::move(loadout));
   }
   if (!loadouts.empty() || settings.auto_save || settings.auto_activate_bonus ||
-      !settings.extra_fields.empty()) {
+      settings.equip_drops || !settings.extra_fields.empty()) {
     const auto previous_settings =
         !loadouts.empty() && state_->ui_preferences.auto_switch_talents
             ? std::optional<store::PlayerSettings>{sessions_.guests_.settings(state_->identity)}
@@ -884,6 +885,9 @@ void Session::handle_settings(const wire::ClientRequest& request, Feedback& feed
     if (!outcome.error.empty()) {
       feedback.reject(outcome.error);
     } else {
+      if (settings.equip_drops) {
+        state_->equip_drops = *settings.equip_drops;
+      }
       if (settings.hide_other_petals) {
         state_->hide_other_petals = *settings.hide_other_petals;
       }
@@ -892,6 +896,8 @@ void Session::handle_settings(const wire::ClientRequest& request, Feedback& feed
         constexpr std::uint32_t kMaxTalentPresetSlots = 20;
         const bool other_setting_changed =
             social_changed ||
+            (settings.equip_drops.has_value() &&
+             *settings.equip_drops != previous_equip_drops) ||
             (settings.hide_other_petals.has_value() &&
              *settings.hide_other_petals != previous_hide_other_petals) ||
             (previous_settings && settings.auto_save.has_value() &&
@@ -1657,9 +1663,27 @@ void Session::handle_npc(const wire::ClientRequest& request, Feedback& feedback)
     log_recipe = recipe;
     log_rarity = static_cast<int>(rarity);
     log_count = count;
+    const bool is_custom =
+        npc && recipe == wire::limits::custom_assembler_recipe && npc->custom_assembler_recipe;
     if (!npc || npc->assembler_recipe != recipe ||
-        world::client_rarity(npc->rarity) != rarity) {
+        (!is_custom && world::client_rarity(npc->rarity) != rarity)) {
       outcome.error = "assembler-offer-unavailable";
+    } else if (npc->assembler_uses_remaining &&
+               (count == 0 || count > *npc->assembler_uses_remaining)) {
+      outcome.error = "assembler-uses-exceeded";
+    } else if (is_custom) {
+      outcome = sessions_.guests_.assemble_custom(
+          state_->identity, key, *npc->custom_assembler_recipe, count, now);
+      if (outcome.committed && !outcome.replayed && outcome.success) {
+        for (const auto& output : npc->custom_assembler_recipe->outputs) {
+          if (!output.type) continue;
+          sessions_.announce_craft(*state_, output.type, static_cast<int>(output.rarity),
+                                   output.count * count);
+        }
+        if (state_->world && npc->assembler_uses_remaining) {
+          state_->world->consume_assembler_uses(npc->id, count);
+        }
+      }
     } else {
       outcome = sessions_.guests_.assemble(state_->identity, key, recipe,
                                            static_cast<int>(rarity), count, now);
@@ -1669,9 +1693,13 @@ void Session::handle_npc(const wire::ClientRequest& request, Feedback& feedback)
           sessions_.announce_craft(*state_, output.type, static_cast<int>(rarity),
                                    output.count * count);
         }
+        if (state_->world && npc->assembler_uses_remaining) {
+          state_->world->consume_assembler_uses(npc->id, count);
+        }
       }
     }
-    if (recipe < core::assembler_recipes.size() && rarity <= wire::limits::maximum_rarity) {
+    if (recipe <= wire::limits::maximum_assembler_recipe &&
+        rarity <= wire::limits::maximum_rarity) {
       feedback.send(wire::assemble_result_command(outcome.success, recipe,
                                                   static_cast<std::uint8_t>(rarity), count));
     }

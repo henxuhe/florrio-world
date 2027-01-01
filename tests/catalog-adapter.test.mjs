@@ -559,3 +559,24 @@ test('Wasm guild kick disable, alliance root-tag comparator, and split minimap d
   native.Pf(guildEntity);
   native.Pf(guildPtrHolder);
 });
+
+test('catalog adapter rewrites Pharaoh Crown spawn tooltip rarity from crownSummonRarity policy', async () => {
+  for (const [rarityIndex, label, expectedSid] of [
+    [6, 'Ultra', 'ultra'],
+    [7, 'Super', 'super'],
+    [5, 'Mythic', 'mythic'],
+  ]) {
+    const app = await client({
+      catalog: catalog('catalog'),
+      crownSummonRarity: rarityIndex,
+    });
+    const lines = app.panel(1, 104, 9);
+    assert.ok(
+      lines.some((line) => line.includes(`(${label})`)),
+      `expected Pharaoh's Crown Unique tooltip to mention (${label}), got ${JSON.stringify(lines)}`,
+    );
+    const exported = app.resolved(app.petals(), 'pharaoh_crown', 9);
+    const spawnRow = (exported.tooltip || []).find((row) => row[0] === 'Petal/Attribute/Spawn');
+    assert.deepEqual(spawnRow, ['Petal/Attribute/Spawn', 1, ['m', 'beetle_mummy', expectedSid]]);
+  }
+});

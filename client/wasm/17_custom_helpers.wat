@@ -494,11 +494,11 @@
       local.get $ptr
       return
     end
-    i32.const 16384
+    i32.const 32768
     call $f0369_malloc
     local.tee $ptr
     i32.const 0
-    i32.const 16384
+    i32.const 32768
     call $f0396_memset
     drop
     ;; Magic & version
@@ -533,6 +533,26 @@
       i32.const 7
       i32.lt_u
       br_if $init_ctrls
+    end
+    ;; Initialize 7 native UiControl instances (+18432..+22911) for Credits Server Guide link buttons
+    i32.const 0
+    local.set $i
+    loop $init_guide_ctrls
+      local.get $ptr
+      i32.const 18432
+      i32.add
+      local.get $i
+      i32.const 640
+      i32.mul
+      i32.add
+      call $f_world_ui_init_control
+      local.get $i
+      i32.const 1
+      i32.add
+      local.tee $i
+      i32.const 7
+      i32.lt_u
+      br_if $init_guide_ctrls
     end
     ;; Initialize native Super Craft chat pill control (+10496), enabled=1 (+10240),
     ;; and default label "Super Craft" (+10368 / StyledText +10432, Super green #2bffa3)
@@ -784,12 +804,12 @@
       local.get $tmp
       call $f0362_free
     end)
-  ;; Draws the 2 native Game Settings checkboxes ("Auto-switch talents with loadout" &
-  ;; "Hide drops below Legendary") inside $f3692_drawGameSettings right below Equip drops.
-  (func $f_world_draw_extra_game_settings (type $t18) (param $ctx i32) (param $start_y f32)
-    (local $bridge i32) (local $frame i32) (local $i i32) (local $ctrl i32) (local $st i32)
+  ;; Draws a single native Settings checkbox row (row_index=0 -> Auto-switch talents in Controls,
+  ;; row_index=1 -> Hide drops below Legendary in Game) and sets the matching bit in bridge+23.
+  (func $f_world_draw_settings_checkbox (type $t69) (param $ctx i32) (param $row_y f32) (param $i i32)
+    (local $bridge i32) (local $frame i32) (local $ctrl i32) (local $st i32)
     (local $now f64) (local $dt f64) (local $alpha f64) (local $cur f64) (local $target f64)
-    (local $anim f32) (local $inner f32) (local $half f32) (local $row_y f32) (local $text_w f32)
+    (local $anim f32) (local $inner f32) (local $half f32) (local $text_w f32)
     (local $saved0 i64) (local $saved8 i64) (local $saved16 i64)
     (local $m_a f32) (local $m_d f32) (local $m_e f32) (local $m_f f32) (local $bptr i32)
     call $f_world_ui_bridge_ptr
@@ -797,7 +817,12 @@
     local.get $bridge
     call $f_world_ui_sync_strings
     local.get $bridge
+    local.get $bridge
+    i32.load8_u offset=23
     i32.const 1
+    local.get $i
+    i32.shl
+    i32.or
     i32.store8 offset=23
     ;; Compute smooth exponential animation factor matching native checkboxes (-0.0306495 * dt_ms)
     call $f0375_readClock
@@ -853,148 +878,179 @@
     local.get $frame
     i32.const 14540253 ;; 0xdddddd
     i32.store offset=472
-    i32.const 0
-    local.set $i
-    loop $row_loop
-      ;; Row Y = start_y + i * 45.0 (row height 35 + spacer 10)
-      local.get $start_y
-      local.get $i
-      f32.convert_i32_u
-      f32.const 45.0
-      f32.mul
-      f32.add
-      local.set $row_y
-      ;; Control = bridge + 4096 + i * 640; StyledText = bridge + 8704 + i * 64
+    ;; Control = bridge + 4096 + i * 640; StyledText = bridge + 8704 + i * 64
+    local.get $bridge
+    i32.const 4096
+    i32.add
+    local.get $i
+    i32.const 640
+    i32.mul
+    i32.add
+    local.set $ctrl
+    local.get $bridge
+    i32.const 8704
+    i32.add
+    local.get $i
+    i32.const 64
+    i32.mul
+    i32.add
+    local.set $st
+    ;; Check native click on this row's control (frame == 5438104 && (mouseUp440 || touch512))
+    block $no_click
+      local.get $ctrl
+      i32.load offset=448
+      i32.const 5438104
+      i32.load
+      i32.ne
+      br_if $no_click
+      local.get $ctrl
+      i32.load8_u offset=440
+      local.get $ctrl
+      i32.load offset=512
+      i32.or
+      i32.eqz
+      br_if $no_click
+      ;; Toggle preference byte at bridge + 8 + i and bump settingsDirtySeq
       local.get $bridge
-      i32.const 4096
+      i32.const 8
       i32.add
       local.get $i
-      i32.const 640
-      i32.mul
       i32.add
-      local.set $ctrl
-      local.get $bridge
-      i32.const 8704
-      i32.add
-      local.get $i
-      i32.const 64
-      i32.mul
-      i32.add
-      local.set $st
-      ;; Check native click on this row's control (frame == 5438104 && (mouseUp440 || touch512))
-      block $no_click
-        local.get $ctrl
-        i32.load offset=448
-        i32.const 5438104
-        i32.load
-        i32.ne
-        br_if $no_click
-        local.get $ctrl
-        i32.load8_u offset=440
-        local.get $ctrl
-        i32.load offset=512
-        i32.or
-        i32.eqz
-        br_if $no_click
-        ;; Toggle preference byte at bridge + 8 + i and bump settingsDirtySeq
-        local.get $bridge
-        i32.const 8
-        i32.add
-        local.get $i
-        i32.add
-        local.get $bridge
-        i32.const 8
-        i32.add
-        local.get $i
-        i32.add
-        i32.load8_u
-        i32.const 1
-        i32.xor
-        i32.store8
-        local.get $bridge
-        local.get $bridge
-        i32.load offset=12
-        i32.const 1
-        i32.add
-        i32.store offset=12
-      end
-      ;; Smoothly update checkbox fill progress (0..1)
-      f64.const 1.0
-      f64.const 0.0
       local.get $bridge
       i32.const 8
       i32.add
       local.get $i
       i32.add
       i32.load8_u
-      select
-      local.set $target
+      i32.const 1
+      i32.xor
+      i32.store8
       local.get $bridge
-      i32.const 32
-      i32.add
-      local.get $i
-      i32.const 2
-      i32.shl
-      i32.add
-      f32.load
-      f64.promote_f32
-      local.set $cur
-      local.get $cur
-      local.get $target
-      local.get $cur
-      f64.sub
-      local.get $alpha
-      f64.mul
-      f64.add
-      f32.demote_f64
-      local.tee $anim
-      local.set $anim
       local.get $bridge
-      i32.const 32
+      i32.load offset=12
+      i32.const 1
       i32.add
-      local.get $i
-      i32.const 2
-      i32.shl
-      i32.add
-      local.get $anim
-      f32.store
-      ;; Restore base transform, then translate to checkbox center (17.5, row_y + 17.5)
+      i32.store offset=12
+    end
+    ;; Smoothly update checkbox fill progress (0..1)
+    f64.const 1.0
+    f64.const 0.0
+    local.get $bridge
+    i32.const 8
+    i32.add
+    local.get $i
+    i32.add
+    i32.load8_u
+    select
+    local.set $target
+    local.get $bridge
+    i32.const 32
+    i32.add
+    local.get $i
+    i32.const 2
+    i32.shl
+    i32.add
+    f32.load
+    f64.promote_f32
+    local.set $cur
+    local.get $cur
+    local.get $target
+    local.get $cur
+    f64.sub
+    local.get $alpha
+    f64.mul
+    f64.add
+    f32.demote_f64
+    local.tee $anim
+    local.set $anim
+    local.get $bridge
+    i32.const 32
+    i32.add
+    local.get $i
+    i32.const 2
+    i32.shl
+    i32.add
+    local.get $anim
+    f32.store
+    ;; Restore base transform, then translate to checkbox center (17.5, row_y + 17.5)
+    local.get $ctx
+    local.get $saved0
+    i64.store offset=0
+    local.get $ctx
+    local.get $saved8
+    i64.store offset=8
+    local.get $ctx
+    local.get $saved16
+    i64.store offset=16
+    local.get $ctx
+    f32.const 17.5
+    local.get $row_y
+    f32.const 17.5
+    f32.add
+    call $f_world_ui_translate_ctx
+    ;; Draw native 25x25 checkbox: lineWidth=4, lineJoin=round, #666666 fill, #333333 stroke
+    local.get $ctx
+    f32.const 4.0
+    f32.store offset=60
+    local.get $ctx
+    i32.load offset=228
+    f32.const 4.0
+    call $f0411_canvas_setLineWidth
+    local.get $ctx
+    i32.load8_u offset=56
+    i32.const 1
+    i32.ne
+    if $set_join
       local.get $ctx
-      local.get $saved0
-      i64.store offset=0
-      local.get $ctx
-      local.get $saved8
-      i64.store offset=8
-      local.get $ctx
-      local.get $saved16
-      i64.store offset=16
-      local.get $ctx
-      f32.const 17.5
-      local.get $row_y
-      f32.const 17.5
-      f32.add
-      call $f_world_ui_translate_ctx
-      ;; Draw native 25x25 checkbox: lineWidth=4, lineJoin=round, #666666 fill, #333333 stroke
-      local.get $ctx
-      f32.const 4.0
-      f32.store offset=60
+      i32.const 1
+      i32.store8 offset=56
       local.get $ctx
       i32.load offset=228
-      f32.const 4.0
-      call $f0411_canvas_setLineWidth
-      local.get $ctx
-      i32.load8_u offset=56
       i32.const 1
-      i32.ne
-      if $set_join
-        local.get $ctx
-        i32.const 1
-        i32.store8 offset=56
-        local.get $ctx
-        i32.load offset=228
-        i32.const 1
-        call $f0428_canvas_setLineJoin
-      end
+      call $f0428_canvas_setLineJoin
+    end
+    local.get $ctx
+    i32.load offset=228
+    call $f0376_canvas_beginPath
+    local.get $ctx
+    call $f0368_syncCanvasTransform
+    local.get $ctx
+    i32.load offset=228
+    f32.const -12.5
+    f32.const -12.5
+    f32.const 25.0
+    f32.const 25.0
+    call $f0449_canvas_rect
+    local.get $ctx
+    local.get $frame
+    i32.const 464
+    i32.add
+    call $f0374_applyFillColor
+    local.get $ctx
+    local.get $frame
+    i32.const 468
+    i32.add
+    call $f0407_applyStrokeColor
+    local.get $ctx
+    i32.load offset=228
+    call $f0391_canvas_fill
+    local.get $ctx
+    call $f0368_syncCanvasTransform
+    local.get $ctx
+    i32.load offset=228
+    call $f0414_canvas_stroke
+    ;; Draw inner animated #dddddd square (20 * anim)
+    local.get $anim
+    f32.const 0.005
+    f32.gt
+    if $draw_inner
+      local.get $anim
+      f32.const 20.0
+      f32.mul
+      local.tee $inner
+      f32.const -0.5
+      f32.mul
+      local.set $half
       local.get $ctx
       i32.load offset=228
       call $f0376_canvas_beginPath
@@ -1002,158 +1058,107 @@
       call $f0368_syncCanvasTransform
       local.get $ctx
       i32.load offset=228
-      f32.const -12.5
-      f32.const -12.5
-      f32.const 25.0
-      f32.const 25.0
+      local.get $half
+      local.get $half
+      local.get $inner
+      local.get $inner
       call $f0449_canvas_rect
       local.get $ctx
       local.get $frame
-      i32.const 464
+      i32.const 472
       i32.add
       call $f0374_applyFillColor
       local.get $ctx
-      local.get $frame
-      i32.const 468
-      i32.add
-      call $f0407_applyStrokeColor
-      local.get $ctx
       i32.load offset=228
       call $f0391_canvas_fill
-      local.get $ctx
-      call $f0368_syncCanvasTransform
-      local.get $ctx
-      i32.load offset=228
-      call $f0414_canvas_stroke
-      ;; Draw inner animated #dddddd square (20 * anim)
-      local.get $anim
-      f32.const 0.005
-      f32.gt
-      if $draw_inner
-        local.get $anim
-        f32.const 20.0
-        f32.mul
-        local.tee $inner
-        f32.const -0.5
-        f32.mul
-        local.set $half
-        local.get $ctx
-        i32.load offset=228
-        call $f0376_canvas_beginPath
-        local.get $ctx
-        call $f0368_syncCanvasTransform
-        local.get $ctx
-        i32.load offset=228
-        local.get $half
-        local.get $half
-        local.get $inner
-        local.get $inner
-        call $f0449_canvas_rect
-        local.get $ctx
-        local.get $frame
-        i32.const 472
-        i32.add
-        call $f0374_applyFillColor
-        local.get $ctx
-        i32.load offset=228
-        call $f0391_canvas_fill
-      end
-      ;; Measure label width so full checkbox + label row is clickable (native UX improvement)
-      local.get $st
-      call $f0389_measureTextWidthCached
-      local.set $text_w
-      ;; Register native hit-box covering checkbox (-12.5..12.5) and label (22.5..22.5+text_w+8)
-      local.get $ctx
-      local.get $ctrl
-      local.get $frame
-      f32.const -14.5
-      f32.const -14.5
-      f32.const 42.0
-      local.get $text_w
-      f32.add
-      f32.const 29.0
-      call $f_world_ui_register_rect_control
-      ;; Record screen-space bounds in bridge + 64 + i * 20 for E2E/inspection
-      local.get $ctx
-      f32.load offset=0
-      local.set $m_a
-      local.get $ctx
-      f32.load offset=12
-      local.set $m_d
-      local.get $ctx
-      f32.load offset=16
-      local.set $m_e
-      local.get $ctx
-      f32.load offset=20
-      local.set $m_f
-      local.get $bridge
-      i32.const 64
-      i32.add
-      local.get $i
-      i32.const 20
-      i32.mul
-      i32.add
-      local.tee $bptr
-      local.get $m_e
-      f32.const 14.5
-      local.get $m_a
-      f32.mul
-      f32.sub
-      f32.store offset=0
-      local.get $bptr
-      local.get $m_f
-      f32.const 14.5
-      local.get $m_d
-      f32.mul
-      f32.sub
-      f32.store offset=4
-      local.get $bptr
-      local.get $m_e
-      f32.const 27.5
-      local.get $text_w
-      f32.add
-      local.get $m_a
-      f32.mul
-      f32.add
-      f32.store offset=8
-      local.get $bptr
-      local.get $m_f
-      f32.const 14.5
-      local.get $m_d
-      f32.mul
-      f32.add
-      f32.store offset=12
-      local.get $bptr
-      f32.const 1.0
-      f32.store offset=16
-      ;; Translate to label origin: restore base transform, then (40.0, row_y + 6.3)
-      ;; (native: checkbox col = 35, spacer = 5 -> x=40; text height = 16*1.4 = 22.4 -> centered in 35 => y + (35-22.4)/2 = y + 6.3)
-      local.get $ctx
-      local.get $saved0
-      i64.store offset=0
-      local.get $ctx
-      local.get $saved8
-      i64.store offset=8
-      local.get $ctx
-      local.get $saved16
-      i64.store offset=16
-      local.get $ctx
-      f32.const 40.0
-      local.get $row_y
-      f32.const 6.3
-      f32.add
-      call $f_world_ui_translate_ctx
-      local.get $st
-      local.get $ctx
-      call $f0401_drawStyledText
-      local.get $i
-      i32.const 1
-      i32.add
-      local.tee $i
-      i32.const 2
-      i32.lt_u
-      br_if $row_loop
     end
+    ;; Measure label width so full checkbox + label row is clickable (native UX improvement)
+    local.get $st
+    call $f0389_measureTextWidthCached
+    local.set $text_w
+    ;; Register native hit-box covering checkbox (-12.5..12.5) and label (22.5..22.5+text_w+8)
+    local.get $ctx
+    local.get $ctrl
+    local.get $frame
+    f32.const -14.5
+    f32.const -14.5
+    f32.const 42.0
+    local.get $text_w
+    f32.add
+    f32.const 29.0
+    call $f_world_ui_register_rect_control
+    ;; Record screen-space bounds in bridge + 64 + i * 20 for E2E/inspection
+    local.get $ctx
+    f32.load offset=0
+    local.set $m_a
+    local.get $ctx
+    f32.load offset=12
+    local.set $m_d
+    local.get $ctx
+    f32.load offset=16
+    local.set $m_e
+    local.get $ctx
+    f32.load offset=20
+    local.set $m_f
+    local.get $bridge
+    i32.const 64
+    i32.add
+    local.get $i
+    i32.const 20
+    i32.mul
+    i32.add
+    local.tee $bptr
+    local.get $m_e
+    f32.const 14.5
+    local.get $m_a
+    f32.mul
+    f32.sub
+    f32.store offset=0
+    local.get $bptr
+    local.get $m_f
+    f32.const 14.5
+    local.get $m_d
+    f32.mul
+    f32.sub
+    f32.store offset=4
+    local.get $bptr
+    local.get $m_e
+    f32.const 27.5
+    local.get $text_w
+    f32.add
+    local.get $m_a
+    f32.mul
+    f32.add
+    f32.store offset=8
+    local.get $bptr
+    local.get $m_f
+    f32.const 14.5
+    local.get $m_d
+    f32.mul
+    f32.add
+    f32.store offset=12
+    local.get $bptr
+    f32.const 1.0
+    f32.store offset=16
+    ;; Translate to label origin: restore base transform, then (40.0, row_y + 6.3)
+    local.get $ctx
+    local.get $saved0
+    i64.store offset=0
+    local.get $ctx
+    local.get $saved8
+    i64.store offset=8
+    local.get $ctx
+    local.get $saved16
+    i64.store offset=16
+    local.get $ctx
+    f32.const 40.0
+    local.get $row_y
+    f32.const 6.3
+    f32.add
+    call $f_world_ui_translate_ctx
+    local.get $st
+    local.get $ctx
+    call $f0401_drawStyledText
     ;; Restore original canvas transform
     local.get $ctx
     local.get $saved0
@@ -1171,6 +1176,18 @@
     i32.const 512
     i32.add
     global.set $g0)
+  ;; Draws "Hide drops below Legendary" (row 1) inside Settings -> Game right below Equip drops.
+  (func $f_world_draw_extra_game_settings (type $t18) (param $ctx i32) (param $start_y f32)
+    local.get $ctx
+    local.get $start_y
+    i32.const 1
+    call $f_world_draw_settings_checkbox)
+  ;; Draws "Auto-switch talents" (row 0) inside Settings -> Controls right below the last control option.
+  (func $f_world_draw_extra_control_settings (type $t18) (param $ctx i32) (param $start_y f32)
+    local.get $ctx
+    local.get $start_y
+    i32.const 0
+    call $f_world_draw_settings_checkbox)
   ;; Draws the 5 native Talents preset buttons ("1".."5") directly beneath the red X close button
   ;; inside the Talents panel, using native $f0470_drawRoundedControl, $f0401_drawStyledText,
   ;; native hover/left/right/shift+left/alt+right input, and native dark rounded tooltip.
@@ -3902,7 +3919,11 @@
             i32.const 204
             i32.add
             local.get $i
+            i32.const 1
             i32.add
+            i32.const 1
+            i32.const 424
+            call $f_world_squad_slot_ptr
             i32.load8_u
             i32.const 1
             i32.and
@@ -3911,9 +3932,11 @@
               i32.const 12
               i32.add
               local.get $i
-              i32.const 2
-              i32.shl
+              i32.const 1
               i32.add
+              i32.const 4
+              i32.const 232
+              call $f_world_squad_slot_ptr
               i32.load
               call $f_world_split_mm_resolve_handle
               local.tee $ent
@@ -3922,7 +3945,7 @@
                 local.get $buf
                 i32.load offset=320
                 local.tee $j
-                i32.const 8
+                i32.const 15
                 i32.lt_u
                 if $room_sqn
                   local.get $buf
@@ -4007,7 +4030,7 @@
             i32.const 1
             i32.add
             local.tee $i
-            i32.const 4
+            i32.const 16
             i32.lt_u
             br_if $sq_loop
           end
@@ -4864,4 +4887,1178 @@
         br $draw_loop
       end
     end)
+  ;; Map 1-based Squad teammate slot index (1..16) inside 640-byte SquadComponent:
+  ;; slots 0..3 stay at original offsets (0..243); extra slots 4..15 live at 244..639.
+  (func $f_world_squad_slot_ptr (type $t9) (param $base i32) (param $idx1 i32) (param $stride i32) (param $bank1_delta i32) (result i32)
+    (local $idx i32)
+    local.get $idx1
+    i32.const 1
+    i32.le_u
+    if $cl_lo
+      i32.const 0
+      local.set $idx
+    else
+      local.get $idx1
+      i32.const 16
+      i32.gt_u
+      if $cl_hi
+        i32.const 15
+        local.set $idx
+      else
+        local.get $idx1
+        i32.const 1
+        i32.sub
+        local.set $idx
+      end
+    end
+    local.get $idx
+    i32.const 4
+    i32.lt_u
+    if $bank0 (result i32)
+      local.get $base
+      local.get $idx
+      local.get $stride
+      i32.mul
+      i32.add
+    else
+      local.get $base
+      local.get $bank1_delta
+      i32.add
+      local.get $idx
+      i32.const 4
+      i32.sub
+      local.get $stride
+      i32.mul
+      i32.add
+    end)
+  ;; Free long libc++ SSO strings stored in extra SquadComponent slots 4..15 (names +340..483, guild tags +484..627).
+  (func $f_world_squad_free_extra (type $t1) (param $comp i32)
+    (local $ptr i32) (local $end i32) (local $sptr i32)
+    local.get $comp
+    i32.eqz
+    if $null_comp
+      return
+    end
+    local.get $comp
+    i32.const 340
+    i32.add
+    local.set $ptr
+    local.get $comp
+    i32.const 628
+    i32.add
+    local.set $end
+    loop $free_loop
+      local.get $ptr
+      i32.load8_s offset=11
+      i32.const 0
+      i32.lt_s
+      if $is_long
+        local.get $ptr
+        i32.load
+        local.tee $sptr
+        if $nonnull
+          local.get $sptr
+          call $f0362_free
+        end
+      end
+      local.get $ptr
+      i32.const 12
+      i32.add
+      local.tee $ptr
+      local.get $end
+      i32.lt_u
+      br_if $free_loop
+    end)
+  ;; Return 1 if any occupied SquadComponent slot (0..15) resolves to a live entity whose player component == $target_pc.
+  (func $f_world_squad_has_flower (type $t4) (param $comp i32) (param $target_pc i32) (result i32)
+    (local $i i32) (local $h i32) (local $table i32) (local $chunk i32) (local $ent i32)
+    local.get $comp
+    i32.eqz
+    local.get $target_pc
+    i32.eqz
+    i32.or
+    if $bad_args
+      i32.const 0
+      return
+    end
+    local.get $comp
+    i32.load
+    local.tee $table
+    i32.eqz
+    if $no_scene
+      i32.const 0
+      return
+    end
+    local.get $table
+    i32.load
+    local.tee $table
+    i32.eqz
+    if $no_table
+      i32.const 0
+      return
+    end
+    i32.const 0
+    local.set $i
+    loop $slot_loop
+      local.get $comp
+      i32.const 204
+      i32.add
+      local.get $i
+      i32.const 1
+      i32.add
+      i32.const 1
+      i32.const 424
+      call $f_world_squad_slot_ptr
+      i32.load8_u
+      i32.const 1
+      i32.and
+      if $is_occ
+        local.get $comp
+        i32.const 12
+        i32.add
+        local.get $i
+        i32.const 1
+        i32.add
+        i32.const 4
+        i32.const 232
+        call $f_world_squad_slot_ptr
+        i32.load
+        local.tee $h
+        i32.const 32768
+        i32.ge_u
+        if $valid_h
+          local.get $table
+          local.get $h
+          i32.const 7
+          i32.shr_u
+          i32.const 252
+          i32.and
+          i32.add
+          i32.const 1504
+          i32.add
+          i32.load
+          local.tee $chunk
+          if $valid_chunk
+            local.get $chunk
+            local.get $h
+            i32.const 511
+            i32.and
+            i32.const 408
+            i32.mul
+            i32.add
+            local.tee $ent
+            i32.load offset=28
+            local.get $h
+            i32.xor
+            i32.const 32767
+            i32.le_u
+            if $valid_gen
+              local.get $ent
+              i32.load offset=68
+              local.get $target_pc
+              i32.eq
+              if $matched
+                i32.const 1
+                return
+              end
+            end
+          end
+        end
+      end
+      local.get $i
+      i32.const 1
+      i32.add
+      local.tee $i
+      i32.const 16
+      i32.lt_u
+      br_if $slot_loop
+    end
+    i32.const 0)
+  ;; Return 1 if any occupied SquadComponent slot (0..15) has player_id == $target_id.
+  (func $f_world_squad_has_player_id (type $t4) (param $comp i32) (param $target_id i32) (result i32)
+    (local $i i32)
+    local.get $comp
+    i32.eqz
+    if $null_comp
+      i32.const 0
+      return
+    end
+    i32.const 0
+    local.set $i
+    loop $id_loop
+      local.get $comp
+      i32.const 204
+      i32.add
+      local.get $i
+      i32.const 1
+      i32.add
+      i32.const 1
+      i32.const 424
+      call $f_world_squad_slot_ptr
+      i32.load8_u
+      i32.const 1
+      i32.and
+      if $occ
+        local.get $comp
+        i32.const 44
+        i32.add
+        local.get $i
+        i32.const 1
+        i32.add
+        i32.const 4
+        i32.const 248
+        call $f_world_squad_slot_ptr
+        i32.load
+        local.get $target_id
+        i32.eq
+        if $hit
+          i32.const 1
+          return
+        end
+      end
+      local.get $i
+      i32.const 1
+      i32.add
+      local.tee $i
+      i32.const 16
+      i32.lt_u
+      br_if $id_loop
+    end
+    i32.const 0)
+  ;; Draw pink minimap dots for all 16 SquadComponent slots, skipping self & self split flowers.
+  (func $f_world_draw_squad_minimap_dots (type $t3) (param $hud_ctx i32) (param $comp i32) (param $self_view i32)
+    (local $i i32) (local $h i32) (local $table i32) (local $chunk i32) (local $ent i32)
+    (local $pc i32) (local $flower_ent i32) (local $tx i32) (local $n i32) (local $p i32) (local $end i32)
+    local.get $comp
+    i32.eqz
+    if $null_comp
+      return
+    end
+    local.get $comp
+    i32.load
+    local.tee $table
+    i32.eqz
+    if $no_scene
+      return
+    end
+    local.get $table
+    i32.load
+    local.tee $table
+    i32.eqz
+    if $no_table
+      return
+    end
+    i32.const 0
+    local.set $i
+    loop $dot_loop
+      block $next_slot
+        local.get $comp
+        i32.const 204
+        i32.add
+        local.get $i
+        i32.const 1
+        i32.add
+        i32.const 1
+        i32.const 424
+        call $f_world_squad_slot_ptr
+        i32.load8_u
+        i32.const 1
+        i32.and
+        i32.eqz
+        br_if $next_slot
+        local.get $comp
+        i32.const 12
+        i32.add
+        local.get $i
+        i32.const 1
+        i32.add
+        i32.const 4
+        i32.const 232
+        call $f_world_squad_slot_ptr
+        i32.load
+        local.tee $h
+        i32.const 32768
+        i32.lt_u
+        br_if $next_slot
+        local.get $table
+        local.get $h
+        i32.const 7
+        i32.shr_u
+        i32.const 252
+        i32.and
+        i32.add
+        i32.const 1504
+        i32.add
+        i32.load
+        local.tee $chunk
+        i32.eqz
+        br_if $next_slot
+        local.get $chunk
+        local.get $h
+        i32.const 511
+        i32.and
+        i32.const 408
+        i32.mul
+        i32.add
+        local.tee $ent
+        i32.load offset=28
+        local.get $h
+        i32.xor
+        i32.const 32767
+        i32.gt_u
+        br_if $next_slot
+        local.get $ent
+        i32.load offset=68
+        local.tee $pc
+        i32.eqz
+        br_if $next_slot
+        local.get $pc
+        i32.load
+        local.tee $flower_ent
+        i32.eqz
+        br_if $next_slot
+        block $not_self
+          local.get $self_view
+          i32.eqz
+          br_if $not_self
+          local.get $self_view
+          i32.load offset=12
+          local.get $flower_ent
+          i32.eq
+          br_if $next_slot
+          local.get $self_view
+          i32.load offset=80
+          local.tee $n
+          i32.eqz
+          br_if $not_self
+          local.get $self_view
+          i32.load offset=88
+          local.tee $p
+          i32.eqz
+          br_if $not_self
+          local.get $p
+          local.get $n
+          i32.const 12
+          i32.mul
+          i32.add
+          local.set $end
+          loop $chk_splits
+            local.get $p
+            i32.load
+            local.get $flower_ent
+            i32.eq
+            br_if $next_slot
+            local.get $p
+            i32.const 12
+            i32.add
+            local.tee $p
+            local.get $end
+            i32.ne
+            br_if $chk_splits
+          end
+        end
+        local.get $flower_ent
+        i32.load offset=84
+        local.tee $tx
+        i32.eqz
+        br_if $next_slot
+        local.get $hud_ctx
+        local.get $tx
+        local.get $pc
+        i32.load8_u offset=16
+        i32.const 442971
+        call $f0870_drawHudArcOverlay
+      end
+      local.get $i
+      i32.const 1
+      i32.add
+      local.tee $i
+      i32.const 16
+      i32.lt_u
+      br_if $dot_loop
+    end)
+  ;; Return 21-entry Assembler recipe table (bridge+16384): 0..19 copied once from built-in 5336624, 20 = dynamic custom slot.
+  (func $f_world_assembler_table_ptr (type $t8) (result i32)
+    (local $bridge i32) (local $tbl i32)
+    call $f_world_ui_bridge_ptr
+    local.tee $bridge
+    i32.const 16384
+    i32.add
+    local.set $tbl
+    local.get $bridge
+    i32.load8_u offset=18240
+    i32.eqz
+    if $copy_once
+      local.get $tbl
+      i32.const 5336624
+      i32.const 1760
+      call $f0365_memcpy
+      drop
+      local.get $bridge
+      i32.const 1
+      i32.store8 offset=18240
+    end
+    local.get $tbl)
+  ;; Return per-ingredient rarity override (byte +1 == rarity+1) if nonzero, else default NPC rarity.
+  (func $f_world_asm_ing_rarity (type $t4) (param $ing i32) (param $def_rarity i32) (result i32)
+    (local $v i32)
+    local.get $ing
+    i32.load8_u offset=1
+    local.tee $v
+    if $has_override
+      local.get $v
+      i32.const 1
+      i32.sub
+      return
+    end
+    local.get $def_rarity)
+  ;; Decode custom Assembler recipe server command (id 101) into recipe slot 20 (bridge+16384+1760).
+  ;; Wire format: u8 in_n, in_n*(u8 type, u8 rarity, varuint count), u8 out_n, out_n*(u8 type, u8 rarity, varuint count).
+  (func $f_world_decode_custom_assembler (type $t1) (param $reader i32)
+    (local $slot i32) (local $buf i32) (local $len i32) (local $pos i32)
+    (local $cnt i32) (local $i i32) (local $t i32) (local $r i32) (local $c i32)
+    (local $shift i32) (local $b i32) (local $dst i32)
+    call $f_world_assembler_table_ptr
+    i32.const 1760
+    i32.add
+    local.tee $slot
+    i32.const 0
+    i32.const 88
+    call $f0396_memset
+    drop
+    local.get $reader
+    i32.load offset=0
+    local.set $buf
+    local.get $reader
+    i32.load offset=4
+    local.set $len
+    local.get $reader
+    i32.load offset=8
+    local.set $pos
+    local.get $reader
+    i32.load offset=12
+    if $align_byte
+      local.get $reader
+      i32.const 0
+      i32.store offset=12
+      local.get $pos
+      i32.const 1
+      i32.add
+      local.set $pos
+    end
+    ;; Read in_n
+    i32.const 0
+    local.set $cnt
+    local.get $pos
+    local.get $len
+    i32.lt_u
+    if $rd_in_n
+      local.get $buf
+      local.get $pos
+      i32.add
+      i32.load8_u
+      local.set $cnt
+      local.get $pos
+      i32.const 1
+      i32.add
+      local.set $pos
+    end
+    local.get $slot
+    local.get $cnt
+    i32.const 5
+    local.get $cnt
+    i32.const 5
+    i32.lt_u
+    select
+    i32.store8 offset=0
+    i32.const 0
+    local.set $i
+    block $in_done
+      loop $in_loop
+        local.get $i
+        local.get $cnt
+        i32.ge_u
+        br_if $in_done
+        i32.const 0
+        local.set $t
+        local.get $pos
+        local.get $len
+        i32.lt_u
+        if $rd_in_t
+          local.get $buf
+          local.get $pos
+          i32.add
+          i32.load8_u
+          local.set $t
+          local.get $pos
+          i32.const 1
+          i32.add
+          local.set $pos
+        end
+        i32.const 0
+        local.set $r
+        local.get $pos
+        local.get $len
+        i32.lt_u
+        if $rd_in_r
+          local.get $buf
+          local.get $pos
+          i32.add
+          i32.load8_u
+          local.set $r
+          local.get $pos
+          i32.const 1
+          i32.add
+          local.set $pos
+        end
+        i32.const 0
+        local.set $c
+        i32.const 0
+        local.set $shift
+        block $in_vu_done
+          loop $in_vu
+            local.get $pos
+            local.get $len
+            i32.ge_u
+            br_if $in_vu_done
+            local.get $buf
+            local.get $pos
+            i32.add
+            i32.load8_u
+            local.set $b
+            local.get $pos
+            i32.const 1
+            i32.add
+            local.set $pos
+            local.get $c
+            local.get $b
+            i32.const 127
+            i32.and
+            local.get $shift
+            i32.shl
+            i32.or
+            local.set $c
+            local.get $b
+            i32.const 128
+            i32.and
+            i32.eqz
+            local.get $shift
+            i32.const 28
+            i32.ge_u
+            i32.or
+            br_if $in_vu_done
+            local.get $shift
+            i32.const 7
+            i32.add
+            local.set $shift
+            br $in_vu
+          end
+        end
+        local.get $i
+        i32.const 5
+        i32.lt_u
+        if $st_in
+          local.get $slot
+          i32.const 4
+          i32.add
+          local.get $i
+          i32.const 3
+          i32.shl
+          i32.add
+          local.tee $dst
+          local.get $t
+          i32.store8 offset=0
+          local.get $dst
+          local.get $r
+          i32.const 0
+          local.get $r
+          i32.const 9
+          i32.le_u
+          select
+          i32.const 1
+          i32.add
+          i32.store8 offset=1
+          local.get $dst
+          local.get $c
+          i32.const 1
+          local.get $c
+          i32.const 0
+          i32.ne
+          select
+          i32.store offset=4
+        end
+        local.get $i
+        i32.const 1
+        i32.add
+        local.set $i
+        br $in_loop
+      end
+    end
+    ;; Read out_n
+    i32.const 0
+    local.set $cnt
+    local.get $pos
+    local.get $len
+    i32.lt_u
+    if $rd_out_n
+      local.get $buf
+      local.get $pos
+      i32.add
+      i32.load8_u
+      local.set $cnt
+      local.get $pos
+      i32.const 1
+      i32.add
+      local.set $pos
+    end
+    local.get $slot
+    local.get $cnt
+    i32.const 5
+    local.get $cnt
+    i32.const 5
+    i32.lt_u
+    select
+    i32.store8 offset=44
+    i32.const 0
+    local.set $i
+    block $out_done
+      loop $out_loop
+        local.get $i
+        local.get $cnt
+        i32.ge_u
+        br_if $out_done
+        i32.const 0
+        local.set $t
+        local.get $pos
+        local.get $len
+        i32.lt_u
+        if $rd_out_t
+          local.get $buf
+          local.get $pos
+          i32.add
+          i32.load8_u
+          local.set $t
+          local.get $pos
+          i32.const 1
+          i32.add
+          local.set $pos
+        end
+        i32.const 0
+        local.set $r
+        local.get $pos
+        local.get $len
+        i32.lt_u
+        if $rd_out_r
+          local.get $buf
+          local.get $pos
+          i32.add
+          i32.load8_u
+          local.set $r
+          local.get $pos
+          i32.const 1
+          i32.add
+          local.set $pos
+        end
+        i32.const 0
+        local.set $c
+        i32.const 0
+        local.set $shift
+        block $out_vu_done
+          loop $out_vu
+            local.get $pos
+            local.get $len
+            i32.ge_u
+            br_if $out_vu_done
+            local.get $buf
+            local.get $pos
+            i32.add
+            i32.load8_u
+            local.set $b
+            local.get $pos
+            i32.const 1
+            i32.add
+            local.set $pos
+            local.get $c
+            local.get $b
+            i32.const 127
+            i32.and
+            local.get $shift
+            i32.shl
+            i32.or
+            local.set $c
+            local.get $b
+            i32.const 128
+            i32.and
+            i32.eqz
+            local.get $shift
+            i32.const 28
+            i32.ge_u
+            i32.or
+            br_if $out_vu_done
+            local.get $shift
+            i32.const 7
+            i32.add
+            local.set $shift
+            br $out_vu
+          end
+        end
+        local.get $i
+        i32.const 5
+        i32.lt_u
+        if $st_out
+          local.get $slot
+          i32.const 48
+          i32.add
+          local.get $i
+          i32.const 3
+          i32.shl
+          i32.add
+          local.tee $dst
+          local.get $t
+          i32.store8 offset=0
+          local.get $dst
+          local.get $r
+          i32.const 0
+          local.get $r
+          i32.const 9
+          i32.le_u
+          select
+          i32.const 1
+          i32.add
+          i32.store8 offset=1
+          local.get $dst
+          local.get $c
+          i32.const 1
+          local.get $c
+          i32.const 0
+          i32.ne
+          select
+          i32.store offset=4
+        end
+        local.get $i
+        i32.const 1
+        i32.add
+        local.set $i
+        br $out_loop
+      end
+    end
+    local.get $reader
+    local.get $pos
+    i32.store offset=8)
+  ;; Draw native scrollable "服务器指引" section inside Settings -> Credits right below the GitHub button.
+  ;; Uses 7 native UiControls (+18432..+22911) and 16 native StyledTexts (+22912..+23935) in $g_world_ui_bridge_ptr.
+  (func $f_world_draw_credits_server_guide (type $t32) (param $ctx i32) (param $start_y f32) (param $col_w f32) (param $clip_min_y f32) (param $clip_max_y f32)
+    (local $bridge i32) (local $frame i32) (local $i i32) (local $ctrl i32) (local $st i32)
+    (local $url_ptr i32) (local $ctx_alpha f64)
+    (local $saved0 i64) (local $saved8 i64) (local $saved16 i64)
+    (local $btn_w f32) (local $btn_x f32) (local $btn_y f32) (local $hit_top f32) (local $hit_bot f32)
+    (local $tw f32)
+    local.get $ctx
+    f64.load offset=168
+    local.tee $ctx_alpha
+    f64.const 0.01
+    f64.le
+    if $invisible
+      return
+    end
+    call $f_world_ui_bridge_ptr
+    local.set $bridge
+    ;; One-time lazy init of the 16 StyledTexts for title, open-source note, and 7 link label+url pairs
+    local.get $bridge
+    i32.load8_u offset=18244
+    i32.eqz
+    if $init_texts
+      local.get $bridge
+      i32.const 22912
+      i32.add
+      i32.const 11827404 ;; "服务器指引"
+      i32.const 16777215 ;; #ffffff
+      f32.const 18.0
+      call $f_world_ui_set_styled_text
+      local.get $bridge
+      i32.const 22976
+      i32.add
+      i32.const 11827420 ;; "本游戏为 florr.io 复刻，完全开源于 GitHub"
+      i32.const 15395562 ;; #eaeaea
+      f32.const 12.5
+      call $f_world_ui_set_styled_text
+      i32.const 0
+      local.set $i
+      loop $init_link_st
+        local.get $bridge
+        i32.const 23040
+        i32.add
+        local.get $i
+        i32.const 64
+        i32.mul
+        i32.add
+        i32.const 11827808
+        local.get $i
+        i32.const 3
+        i32.shl
+        i32.add
+        i32.load
+        i32.const 16777215 ;; #ffffff
+        f32.const 14.0
+        call $f_world_ui_set_styled_text
+        local.get $bridge
+        i32.const 23488
+        i32.add
+        local.get $i
+        i32.const 64
+        i32.mul
+        i32.add
+        i32.const 11827812
+        local.get $i
+        i32.const 3
+        i32.shl
+        i32.add
+        i32.load
+        i32.const 16772828 ;; #dceeff (little-endian RGB: dc ee ff -> 0xffeecd? wait: R=220,G=238,B=255 -> 220 + 238*256 + 255*65536 = 16772828)
+        f32.const 11.0
+        call $f_world_ui_set_styled_text
+        local.get $i
+        i32.const 1
+        i32.add
+        local.tee $i
+        i32.const 7
+        i32.lt_u
+        br_if $init_link_st
+      end
+      local.get $bridge
+      i32.const 1
+      i32.store8 offset=18244
+    end
+    ;; Save transform and allocate scratch stack frame (512B)
+    local.get $ctx
+    i64.load offset=0
+    local.set $saved0
+    local.get $ctx
+    i64.load offset=8
+    local.set $saved8
+    local.get $ctx
+    i64.load offset=16
+    local.set $saved16
+    global.get $g0
+    i32.const 512
+    i32.sub
+    local.tee $frame
+    global.set $g0
+    ;; Button fill color #aaaaaa at frame+464
+    local.get $frame
+    i32.const 11184810
+    i32.store offset=464
+    ;; Draw section title "服务器指引" at start_y + 10.0
+    local.get $start_y
+    f32.const 36.0
+    f32.add
+    local.get $clip_min_y
+    f32.gt
+    local.get $start_y
+    f32.const 10.0
+    f32.add
+    local.get $clip_max_y
+    f32.lt
+    i32.and
+    if $draw_title
+      local.get $bridge
+      i32.const 22912
+      i32.add
+      local.tee $st
+      call $f0389_measureTextWidthCached
+      f32.const 8.0
+      f32.add
+      local.set $tw
+      local.get $ctx
+      local.get $col_w
+      local.get $tw
+      f32.sub
+      f32.const 0.5
+      f32.mul
+      local.get $start_y
+      f32.const 10.0
+      f32.add
+      call $f_world_ui_translate_ctx
+      local.get $st
+      local.get $ctx
+      call $f0401_drawStyledText
+    end
+    ;; Compute centered button width & x
+    local.get $col_w
+    f32.const 20.0
+    f32.sub
+    f32.const 310.0
+    f32.min
+    f32.const 120.0
+    f32.max
+    local.tee $btn_w
+    local.get $col_w
+    local.get $btn_w
+    f32.sub
+    f32.const 0.5
+    f32.mul
+    local.set $btn_x
+    drop
+    ;; Draw 7 clickable native link buttons
+    i32.const 0
+    local.set $i
+    loop $link_loop
+      local.get $bridge
+      i32.const 18432
+      i32.add
+      local.get $i
+      i32.const 640
+      i32.mul
+      i32.add
+      local.set $ctrl
+      ;; Check native click on previous frame's hit-box
+      block $no_click
+        local.get $ctx_alpha
+        f64.const 0.1
+        f64.le
+        br_if $no_click
+        local.get $ctrl
+        i32.load offset=448
+        i32.const 5438104
+        i32.load
+        i32.ne
+        br_if $no_click
+        local.get $ctrl
+        i32.load8_u offset=440
+        local.get $ctrl
+        i32.load offset=512
+        i32.or
+        i32.eqz
+        br_if $no_click
+        i32.const 11827812
+        local.get $i
+        i32.const 3
+        i32.shl
+        i32.add
+        i32.load
+        local.set $url_ptr
+        local.get $frame
+        local.get $url_ptr
+        i32.store offset=480
+        i32.const 4615539
+        i32.const 4609864
+        local.get $frame
+        i32.const 480
+        i32.add
+        call $f0000_emscripten_asm_const_int
+        drop
+      end
+      local.get $start_y
+      f32.const 40.0
+      f32.add
+      local.get $i
+      f32.convert_i32_u
+      f32.const 52.0
+      f32.mul
+      f32.add
+      local.tee $btn_y
+      local.get $clip_min_y
+      f32.max
+      local.set $hit_top
+      local.get $btn_y
+      f32.const 44.0
+      f32.add
+      local.get $clip_max_y
+      f32.min
+      local.set $hit_bot
+      local.get $hit_bot
+      local.get $hit_top
+      f32.gt
+      if $draw_btn
+        ;; Restore base transform & translate to (btn_x, btn_y)
+        local.get $ctx
+        local.get $saved0
+        i64.store offset=0
+        local.get $ctx
+        local.get $saved8
+        i64.store offset=8
+        local.get $ctx
+        local.get $saved16
+        i64.store offset=16
+        local.get $ctx
+        local.get $btn_x
+        local.get $btn_y
+        call $f_world_ui_translate_ctx
+        ;; Draw native rounded button (without unclipped hit registration)
+        local.get $ctx
+        local.get $ctrl
+        local.get $frame
+        i32.const 464
+        i32.add
+        f32.const 4.0
+        f32.const 4.0
+        f32.const 0.0
+        f32.const 0.0
+        local.get $btn_w
+        f32.const 44.0
+        i32.const 0
+        i32.const 0
+        call $f0470_drawRoundedControl
+        ;; Register clipped hit-box inside visible scroll viewport
+        local.get $ctx_alpha
+        f64.const 0.1
+        f64.gt
+        if $reg_hit
+          local.get $ctx
+          local.get $ctrl
+          local.get $frame
+          f32.const 0.0
+          local.get $hit_top
+          local.get $btn_y
+          f32.sub
+          local.get $btn_w
+          local.get $hit_bot
+          local.get $hit_top
+          f32.sub
+          call $f_world_ui_register_rect_control
+        end
+        ;; Draw centered link label (14px #ffffff)
+        local.get $bridge
+        i32.const 23040
+        i32.add
+        local.get $i
+        i32.const 64
+        i32.mul
+        i32.add
+        local.tee $st
+        call $f0389_measureTextWidthCached
+        f32.const 6.0
+        f32.add
+        local.set $tw
+        local.get $ctx
+        local.get $saved0
+        i64.store offset=0
+        local.get $ctx
+        local.get $saved8
+        i64.store offset=8
+        local.get $ctx
+        local.get $saved16
+        i64.store offset=16
+        local.get $ctx
+        local.get $btn_x
+        local.get $btn_w
+        local.get $tw
+        f32.sub
+        f32.const 0.5
+        f32.mul
+        f32.add
+        local.get $btn_y
+        f32.const 5.0
+        f32.add
+        call $f_world_ui_translate_ctx
+        local.get $st
+        local.get $ctx
+        call $f0401_drawStyledText
+        ;; Draw centered URL subtitle (11px #dceeff)
+        local.get $bridge
+        i32.const 23488
+        i32.add
+        local.get $i
+        i32.const 64
+        i32.mul
+        i32.add
+        local.tee $st
+        call $f0389_measureTextWidthCached
+        f32.const 4.0
+        f32.add
+        local.set $tw
+        local.get $ctx
+        local.get $saved0
+        i64.store offset=0
+        local.get $ctx
+        local.get $saved8
+        i64.store offset=8
+        local.get $ctx
+        local.get $saved16
+        i64.store offset=16
+        local.get $ctx
+        local.get $btn_x
+        local.get $btn_w
+        local.get $tw
+        f32.sub
+        f32.const 0.5
+        f32.mul
+        f32.add
+        local.get $btn_y
+        f32.const 24.0
+        f32.add
+        call $f_world_ui_translate_ctx
+        local.get $st
+        local.get $ctx
+        call $f0401_drawStyledText
+      end
+      local.get $i
+      i32.const 1
+      i32.add
+      local.tee $i
+      i32.const 7
+      i32.lt_u
+      br_if $link_loop
+    end
+    ;; Draw open-source footer note at start_y + 408.0
+    local.get $start_y
+    f32.const 430.0
+    f32.add
+    local.get $clip_min_y
+    f32.gt
+    local.get $start_y
+    f32.const 408.0
+    f32.add
+    local.get $clip_max_y
+    f32.lt
+    i32.and
+    if $draw_note
+      local.get $bridge
+      i32.const 22976
+      i32.add
+      local.tee $st
+      call $f0389_measureTextWidthCached
+      f32.const 6.0
+      f32.add
+      local.set $tw
+      local.get $ctx
+      local.get $saved0
+      i64.store offset=0
+      local.get $ctx
+      local.get $saved8
+      i64.store offset=8
+      local.get $ctx
+      local.get $saved16
+      i64.store offset=16
+      local.get $ctx
+      local.get $col_w
+      local.get $tw
+      f32.sub
+      f32.const 0.5
+      f32.mul
+      local.get $start_y
+      f32.const 408.0
+      f32.add
+      call $f_world_ui_translate_ctx
+      local.get $st
+      local.get $ctx
+      call $f0401_drawStyledText
+    end
+    ;; Restore original transform cleanly
+    local.get $ctx
+    local.get $saved0
+    i64.store offset=0
+    local.get $ctx
+    local.get $saved8
+    i64.store offset=8
+    local.get $ctx
+    local.get $saved16
+    i64.store offset=16
+    local.get $ctx
+    i32.const 1
+    i32.store8 offset=48
+    local.get $frame
+    i32.const 512
+    i32.add
+    global.set $g0)
 

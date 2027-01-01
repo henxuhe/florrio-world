@@ -125,9 +125,9 @@ struct Client {
     wire::SlotPetals slot_petals{};
     wire::TalentBits talents{};
     std::map<std::uint32_t, TalentStatus> status_labels;
-    std::array<std::uint32_t, 4> squad_flowers{}, squad_ids{};
-    std::array<std::uint8_t, 4> squad_flags{};
-    std::array<std::string, 4> squad_names{}, squad_guild_tags{};
+    std::array<std::uint32_t, wire::limits::squad_flower_capacity> squad_flowers{}, squad_ids{};
+    std::array<std::uint8_t, wire::limits::squad_flower_capacity> squad_flags{};
+    std::array<std::string, wire::limits::squad_flower_capacity> squad_names{}, squad_guild_tags{};
   };
   app::Sessions& owner;
   app::Session session;
@@ -261,7 +261,8 @@ struct Client {
             const auto encoded = reader.varuint();
             if (encoded == tags::end) break;
             slot += encoded ^ tags::xor_mask;
-            require(slot >= 1 && slot <= 4, "Squad roster index outside native capacity");
+            require(slot >= 1 && slot <= wire::limits::squad_flower_capacity,
+                    "Squad roster index outside expanded capacity");
             if (field == entity_field::squad_member_flowers) entity.squad_flowers[slot - 1] = reader.u32();
             else if (field == entity_field::squad_member_ids) entity.squad_ids[slot - 1] = reader.u32();
             else if (field == entity_field::squad_member_flags) entity.squad_flags[slot - 1] = reader.u8();
@@ -6288,25 +6289,73 @@ void soul_splitter_mechanics(const std::filesystem::path& database) {
     require(count_squad_skins_for_b(player_b) == std::vector<std::uint8_t>({11, 12, 13}),
             "In a 3-player squad with 1 split player, teammate must see all 3 Unique split parts + 1 teammate (4/4)");
 
-    // 4-player squad (A + B + C + D): 4 native slots hold 2 of A + C + D.
+    // 4-player squad (A + B + C + D): expanded SQUAD[16] holds ALL 3 parts of A + C + D (5 flowers)!
     player_a.send(requests({{seq_a++, client_command::squad_invite,
                              wire::Writer{}.cstring("QDelta").bytes}}));
     player_d.send(requests({{seq_d++, client_command::squad_accept, {}}}));
     step_q4();
     step_q4();
     require(sessions.reward_squad(acc_a).size() == 4, "Q squad must now have 4 players");
-    require(count_squad_skins_for_b(player_b).size() == 2,
-            "In a 4-player squad, native SQUAD[4] allocates 2 slots to the 3-part Q splitter plus 2 teammates");
+    require(count_squad_skins_for_b(player_b) == std::vector<std::uint8_t>({11, 12, 13}),
+            "In a 4-player squad, expanded SQUAD[16] must deliver all 3 Q split parts plus all teammates");
 
-    // Kill Part 0 (skin 11) -> truncated 2-slot HUD must prioritize living Parts 1 and 2 (skins 12, 13)!
+    // Kill Part 0 (skin 11) -> all 3 split parts stay tracked in SQUAD[16], with Part 0 marked dead and primary slot promoting living Part 1.
     const auto* part0_rec = world.players().find_account(parts_q[0]);
     require(part0_rec != nullptr, "Part 0 must exist");
     world.enqueue_kill(part0_rec->life);
     step_q4();
     step_q4();
-    require(count_squad_skins_for_b(player_b) == std::vector<std::uint8_t>({12, 13}),
-            "When 3-part Q splitter is truncated to 2 SQUAD[4] slots and Part 0 dies, living Parts 1 & 2 must be prioritized");
+    require(count_squad_skins_for_b(player_b) == std::vector<std::uint8_t>({11, 12, 13}),
+            "When Part 0 dies in expanded SQUAD[16], all 3 split parts remain recognized as squadmates");
   }
+}
+
+void equip_drops_setting_toggle(const std::filesystem::path& path) {
+  florr::store::Guests guests(path);
+  auto world = florr::test::empty_world();
+  app::Sessions sessions(guests, &world);
+  sessions.configure_rewards(world);
+  Client client(sessions);
+  const auto identity = guests.identify("").token;
+  client.identify(identity);
+  // Unequip all 5 starter Basic petals so slots 0..4 are empty.
+  std::uint32_t seq = 1;
+  for (std::uint8_t slot = 0; slot < 5; ++slot) {
+    client.send(requests({{seq++, client_command::unequip_to_inventory,
+                           wire::Writer{}.u8(slot).varuint(1).u8(0).bytes}}));
+  }
+  require(guests.equipment(identity).empty(),
+          "Unequipping all 5 starter Basic petals must leave equipment empty before equipDrops check");
+  client.send(requests({{seq++, client_command::ready, {1}}}));
+  advance(world, client);
+  const auto body = world.players().find_account(client.session.account())->body;
+  const auto pos = world.bodies().find(body)->position;
+
+  // 1. Default equipDrops=true: picking up an Epic Rose auto-equips it into slot 0.
+  world.spawn_drop(w::Petal::rose, w::Rarity::epic, pos, client.session.account(), 1);
+  for (int i = 0; i < 10; ++i) advance(world, client);
+  require(world.drops().empty(), "Epic Rose drop must be picked up before checking auto-equip");
+  const auto eq1 = guests.equipment(identity);
+  require(eq1.size() == 1 && eq1[0].slot == 0 && eq1[0].type == 5 && eq1[0].rarity == 3,
+          "Default equipDrops=true must auto-equip a picked-up drop into an empty active slot");
+
+  // 2. Send settings update setting tag 3 (equip_drops) = false.
+  wire::PlayerSettings off;
+  off.equip_drops = false;
+  const auto encoded_settings = wire::player_settings_command(off);
+  const app::Bytes settings_payload(encoded_settings.begin() + 1, encoded_settings.end());
+  client.send(requests({{seq++, client_command::settings, settings_payload}}));
+  advance(world, client);
+  require(!guests.settings(identity).equip_drops,
+          "Player settings tag 3 must persist equip_drops=false");
+
+  // 3. Picking up a Rare Stinger with equipDrops=false must NOT auto-equip into slot 1.
+  world.spawn_drop(w::Petal::stinger, w::Rarity::rare, pos, client.session.account(), 1);
+  for (int i = 0; i < 10; ++i) advance(world, client);
+  require(world.drops().empty(), "Rare Stinger drop must be picked up with equipDrops=false");
+  const auto eq2 = guests.equipment(identity);
+  require(eq2.size() == 1 && eq2[0].slot == 0 && eq2[0].type == 5,
+          "With equipDrops=false, picked-up drops must remain in inventory without auto-equipping");
 }
 }  // namespace
 
@@ -6386,6 +6435,7 @@ int main(int argc, char** argv) {
     mob_gallery_and_progression(temporary.path / "gallery.sqlite");
     pharaoh_gallery_and_progression(temporary.path / "pharaoh-gallery.sqlite");
     auto_switch_talents_and_hide_low_rarity_drops(temporary.path / "talent-presets-and-drops.sqlite");
+    equip_drops_setting_toggle(temporary.path / "equip-drops.sqlite");
     std::cout
         << "Real Garden sessions: Ready, input, Continue, replacement, pickup ACK and restart passed\n";
   } catch (const std::exception& error) {

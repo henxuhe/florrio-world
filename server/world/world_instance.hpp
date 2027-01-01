@@ -572,6 +572,12 @@ class WorldInstance {
     std::vector<core::Vec2> positions;
     std::vector<core::EntityId> entities;
   };
+  struct AdminAssemblerOptions {
+    std::optional<std::uint32_t> recipe;
+    std::optional<double> ttl_seconds;
+    std::optional<std::uint32_t> max_uses;
+    std::shared_ptr<const core::CustomAssemblerRecipe> custom_recipe;
+  };
   struct AdminEntityCounts {
     std::size_t players{};
     std::size_t mobs{};
@@ -604,6 +610,10 @@ class WorldInstance {
                                                     core::Vec2 position, std::size_t count);
   [[nodiscard]] AdminSpawnBatch spawn_mobs_at_tracked(Mob kind, Rarity rarity,
                                                       core::Vec2 position, std::size_t count);
+  [[nodiscard]] AdminSpawnBatch spawn_admin_assembler(Rarity rarity, core::Vec2 position,
+                                                      std::size_t count,
+                                                      const AdminAssemblerOptions& options);
+  bool consume_assembler_uses(core::EntityId entity, std::uint32_t uses);
   std::size_t despawn_mobs(std::span<const core::EntityId> heads);
   std::size_t clear_wild_mobs(bool include_rare = false);
   std::size_t trim_excess_spawn_mobs(std::optional<std::string_view> area_id = std::nullopt,
@@ -705,6 +715,8 @@ class WorldInstance {
     double reload_seconds{};
     double reload_remaining{};
     double reload_duration{};
+    double activation_carry{};
+    bool just_materialized{};
     bool pending_swap_reload{};
     // Swaps/forced suppression pause healing; breakage and Shovel preserve it.
     bool healing_ready{};

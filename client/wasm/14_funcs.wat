@@ -112632,7 +112632,11 @@
               i32.load8_u offset=8
               i32.const 10
               i32.mul
+              local.get $inputAddress1
+              i32.const 8
+              i32.add
               local.get $address5
+              call $f_world_asm_ing_rarity
               i32.add
               i32.const 2
               i32.shl
@@ -112647,7 +112651,9 @@
               i32.load8_u
               i32.const 10
               i32.mul
+              local.get $inputAddress1
               local.get $address5
+              call $f_world_asm_ing_rarity
               i32.add
               i32.const 2
               i32.shl
@@ -112689,7 +112695,9 @@
           i32.load8_u
           i32.const 10
           i32.mul
+          local.get $inputAddress1
           local.get $address5
+          call $f_world_asm_ing_rarity
           i32.add
           i32.const 2
           i32.shl
@@ -112726,7 +112734,9 @@
           i32.load8_u
           i32.const 10
           i32.mul
+          local.get $inputAddress1
           local.get $address5
+          call $f_world_asm_ing_rarity
           i32.add
           i32.const 2
           i32.shl
@@ -114394,7 +114404,13 @@
           f32.store offset=16
           local.get $address2
           i32.const 0
+          local.get $address25
+          local.get $inputAddress1
+          i32.const 3
+          i32.shl
+          i32.add
           local.get $address10
+          call $f_world_asm_ing_rarity
           i32.const 5338648
           i32.load8_u
           local.tee $address5
@@ -116131,7 +116147,13 @@
               i32.load8_u
               i32.eqz
               br_if $B121
+              local.get $v22
+              local.get $address11
+              i32.const 3
+              i32.shl
+              i32.add
               local.get $address10
+              call $f_world_asm_ing_rarity
               local.set $address4
               local.get $v22
               local.get $address11
@@ -121671,15 +121693,27 @@
       i32.load8_u offset=80
       i32.eqz
       br_if $B0
-      local.get $inputAddress1
-      i32.load8_u offset=1
+      local.get $frame
       local.get $inputAddress0
       i32.load8_u offset=65
-      i32.ne
-      br_if $B0
+      i32.store offset=0
+      local.get $frame
+      local.get $inputAddress1
+      i32.load8_u offset=1
+      i32.store offset=4
       local.get $inputAddress0
       i32.load8_u offset=64
-      local.set $address2
+      local.tee $address2
+      i32.const 20
+      i32.ne
+      if $I_world_asm5268_rcheck
+        local.get $frame
+        i32.load offset=4
+        local.get $frame
+        i32.load offset=0
+        i32.ne
+        br_if $B0
+      end
       local.get $frame
       i32.const 8
       i32.add
@@ -121725,6 +121759,14 @@
         local.get $address2
         i32.load8_u
         i32.eq
+        local.get $address2
+        local.get $frame
+        i32.load offset=0
+        call $f_world_asm_ing_rarity
+        local.get $frame
+        i32.load offset=4
+        i32.eq
+        i32.and
         if $I2
           local.get $inputAddress0
           i32.load offset=68

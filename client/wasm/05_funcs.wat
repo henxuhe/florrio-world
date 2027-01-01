@@ -45823,16 +45823,14 @@
                                                                                                                                       i32.eqz
                                                                                                                                       br_if $L1440
                                                                                                                                     end
+                                                                                                                                                                   local.get $address9
                                                                                                                                     local.get $address7
                                                                                                                                     local.get $address8
                                                                                                                                     i32.add
                                                                                                                                     local.tee $address7
-                                                                                                                                    i32.const 2
-                                                                                                                                    i32.shl
-                                                                                                                                    local.get $address9
-                                                                                                                                    i32.add
                                                                                                                                     i32.const 4
-                                                                                                                                    i32.sub
+                                                                                                                                    i32.const 232
+                                                                                                                                    call $f_world_squad_slot_ptr
                                                                                                                                     local.get $address12
                                                                                                                                     local.get $address2
                                                                                                                                     i32.const 4
@@ -46357,16 +46355,14 @@
                                                                                                                                     i32.eqz
                                                                                                                                     br_if $L1440
                                                                                                                                   end
+                                                                                                                                  local.get $address9
                                                                                                                                   local.get $address7
                                                                                                                                   local.get $address8
                                                                                                                                   i32.add
                                                                                                                                   local.tee $address7
-                                                                                                                                  i32.const 2
-                                                                                                                                  i32.shl
-                                                                                                                                  local.get $address9
-                                                                                                                                  i32.add
                                                                                                                                   i32.const 4
-                                                                                                                                  i32.sub
+                                                                                                                                  i32.const 248
+                                                                                                                                  call $f_world_squad_slot_ptr
                                                                                                                                   local.get $address12
                                                                                                                                   local.get $address2
                                                                                                                                   i32.const 4
@@ -46942,13 +46938,15 @@
                                                                                                                                 i32.const -16
                                                                                                                                 i32.ge_u
                                                                                                                                 br_if $B1461
+                                                                                                                                local.get $address11
                                                                                                                                 local.get $address9
                                                                                                                                 local.get $address17
                                                                                                                                 i32.add
                                                                                                                                 local.tee $address17
                                                                                                                                 i32.const 12
-                                                                                                                                i32.mul
-                                                                                                                                local.get $address11
+                                                                                                                                i32.const 264
+                                                                                                                                call $f_world_squad_slot_ptr
+                                                                                                                                i32.const 12
                                                                                                                                 i32.add
                                                                                                                                 local.set $address7
                                                                                                                                 block $B2543
@@ -47613,13 +47611,15 @@
                                                                                                                               i32.const -16
                                                                                                                               i32.ge_u
                                                                                                                               br_if $B1461
+                                                                                                                              local.get $address11
                                                                                                                               local.get $address9
                                                                                                                               local.get $address17
                                                                                                                               i32.add
                                                                                                                               local.tee $address17
                                                                                                                               i32.const 12
-                                                                                                                              i32.mul
-                                                                                                                              local.get $address11
+                                                                                                                              i32.const 344
+                                                                                                                              call $f_world_squad_slot_ptr
+                                                                                                                              i32.const 12
                                                                                                                               i32.add
                                                                                                                               local.set $address7
                                                                                                                               block $B2582
@@ -48233,14 +48233,14 @@
                                                                                                                               i32.eqz
                                                                                                                               br_if $L1440
                                                                                                                             end
+                                                                                                                            local.get $address8
                                                                                                                             local.get $address6
                                                                                                                             local.get $address7
                                                                                                                             i32.add
                                                                                                                             local.tee $address7
-                                                                                                                            local.get $address8
-                                                                                                                            i32.add
                                                                                                                             i32.const 1
-                                                                                                                            i32.sub
+                                                                                                                            i32.const 424
+                                                                                                                            call $f_world_squad_slot_ptr
                                                                                                                             local.get $address11
                                                                                                                             local.get $address2
                                                                                                                             i32.const 1

@@ -116,6 +116,7 @@ class GardenMap {
   [[nodiscard]] static GardenMap generate_pyramid(std::uint32_t seed, bool rift = false);
 
   [[nodiscard]] const std::string& map_id() const { return map_id_; }
+  [[nodiscard]] bool ghosts_enabled() const { return ghosts_enabled_; }
   [[nodiscard]] const std::string& source_sha256() const { return source_sha256_; }
   [[nodiscard]] std::uint32_t pyramid_seed() const { return pyramid_seed_; }
   [[nodiscard]] const auto& pyramid_layers() const { return pyramid_layers_; }
@@ -159,8 +160,9 @@ class GardenMap {
     bool bounced{};
   };
   // Advances `from` by `delta`, reflecting cleanly off solid map bounds and
-  // collision shapes (used by bouncing projectiles such as Carrot).
-  [[nodiscard]] BounceResult resolve_bounce(core::Vec2 from, core::Vec2 delta, double radius) const;
+  // collision shapes (used by bouncing projectiles such as Carrot and Bubble recoil).
+  [[nodiscard]] BounceResult resolve_bounce(core::Vec2 from, core::Vec2 delta, double radius,
+                                            bool mob_walls = false) const;
 
  private:
   GardenMap() = default;
@@ -186,6 +188,7 @@ class GardenMap {
 
   std::string map_id_;
   std::string source_sha256_;
+  bool ghosts_enabled_{};
   std::uint32_t pyramid_seed_{};
   std::vector<std::vector<std::uint32_t>> pyramid_layers_;
   int width_{};

@@ -867,13 +867,25 @@ void WorldInstance::update_knockback(double dt, const TickTasks& tasks) {
       }
     } else {
       const auto travel = value.knockback * ((drag_scale - retention * drag_scale) / 1000);
-      body->position = ground_uranium
-                           ? before + travel
-                       : value.kind == EntityKind::mob || value.petal == Petal::moon ||
-                                 value.petal == Petal::wax
-                           ? map_->resolve_mob_move(before, travel, value.radius)
-                           : map_->resolve_move(before, travel, value.radius);
-      value.knockback = value.knockback * retention;
+      if (value.bubble_bounce && !ground_uranium && travel.squared_length() > 1e-12) {
+        const bool mob_walls = value.kind == EntityKind::mob || value.petal == Petal::moon ||
+                               value.petal == Petal::wax;
+        const auto bounce = map_->resolve_bounce(before, travel, value.radius, mob_walls);
+        body->position = bounce.position;
+        if (bounce.bounced) {
+          value.knockback = bounce.direction * (value.knockback.length() * retention * 0.85);
+        } else {
+          value.knockback = value.knockback * retention;
+        }
+      } else {
+        body->position = ground_uranium
+                             ? before + travel
+                         : value.kind == EntityKind::mob || value.petal == Petal::moon ||
+                                   value.petal == Petal::wax
+                             ? map_->resolve_mob_move(before, travel, value.radius)
+                             : map_->resolve_move(before, travel, value.radius);
+        value.knockback = value.knockback * retention;
+      }
     }
     value.knockback_displacement = body->position - before;
     if (std::abs(value.knockback.x) < velocity_epsilon_seconds) {
@@ -881,6 +893,9 @@ void WorldInstance::update_knockback(double dt, const TickTasks& tasks) {
     }
     if (std::abs(value.knockback.y) < velocity_epsilon_seconds) {
       value.knockback.y = 0;
+    }
+    if (value.bubble_bounce && value.knockback.squared_length() < 1.0) {
+      value.bubble_bounce = false;
     }
     if (body->position != before) changes.push_back(entity);
   });

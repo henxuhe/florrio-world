@@ -118,7 +118,9 @@ struct LogicalSession {
   std::vector<core::AccountId> squad_accounts, guild_accounts;
   store::SocialSettings social_settings;
   store::PlayerUiPreferences ui_preferences;
+  bool equip_drops{true};
   bool hide_other_petals{};
+  std::shared_ptr<const core::CustomAssemblerRecipe> last_custom_assembler_recipe;
   double chat_credit{8};
   std::chrono::steady_clock::time_point chat_refilled{std::chrono::steady_clock::now()};
   std::string client_ip;

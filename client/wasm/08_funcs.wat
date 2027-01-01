@@ -15659,448 +15659,12 @@
                 local.tee $address1
                 i32.eqz
                 br_if $B515
-                block $B516
-                  local.get $address1
-                  i32.load8_u offset=204
-                  i32.const 1
-                  i32.and
-                  i32.eqz
-                  br_if $B516
-                  local.get $address1
-                  i32.load offset=12
-                  local.tee $address2
-                  i32.const 32768
-                  i32.lt_u
-                  br_if $B516
-                  local.get $address1
-                  i32.load
-                  i32.load
-                  local.get $address2
-                  i32.const 7
-                  i32.shr_u
-                  i32.const 252
-                  i32.and
-                  i32.add
-                  i32.const 1504
-                  i32.add
-                  i32.load
-                  local.tee $address6
-                  i32.eqz
-                  br_if $B516
-                  local.get $address2
-                  local.get $address6
-                  local.get $address2
-                  i32.const 511
-                  i32.and
-                  i32.const 408
-                  i32.mul
-                  i32.add
-                  local.tee $address6
-                  i32.load offset=28
-                  i32.xor
-                  i32.const 32767
-                  i32.gt_u
-                  br_if $B516
-                  local.get $address6
-                  i32.load offset=68
-                  local.tee $address12
-                  i32.eqz
-                  br_if $B516
-                  local.get $address12
-                  i32.load
-                  local.set $address6
-                  block $B517
-                    local.get $address3
-                    i32.eqz
-                    br_if $B517
-                    local.get $address3
-                    i32.load offset=12
-                    local.get $address6
-                    i32.eq
-                    br_if $B516
-                    local.get $address3
-                    i32.load offset=80
-                    local.tee $address8
-                    i32.eqz
-                    br_if $B517
-                    local.get $address3
-                    i32.load offset=88
-                    local.tee $address2
-                    local.get $address8
-                    i32.const 12
-                    i32.mul
-                    i32.add
-                    local.set $address8
-                    loop $L518
-                      local.get $address2
-                      i32.load
-                      local.get $address6
-                      i32.eq
-                      br_if $B516
-                      local.get $address2
-                      i32.const 12
-                      i32.add
-                      local.tee $address2
-                      local.get $address8
-                      i32.ne
-                      br_if $L518
-                    end
-                  end
-                  local.get $address6
-                  i32.load offset=84
-                  local.set $address2
-                  local.get $address12
-                  i32.load8_u offset=16
-                  local.set $address6
-                  local.get $address5
-                  i32.const 442973
-                  i32.load8_u
-                  i32.store8 offset=62
-                  local.get $address5
-                  i32.const 442971
-                  i32.load16_u align=1
-                  i32.store16 offset=60
-                  local.get $address5
-                  i32.const 984
-                  i32.add
-                  local.get $address2
-                  local.get $address6
-                  local.get $address5
-                  i32.const 60
-                  i32.add
-                  call $f0870_drawHudArcOverlay
-                end
-                block $B519
-                  local.get $address1
-                  i32.load8_u offset=205
-                  i32.const 1
-                  i32.and
-                  i32.eqz
-                  br_if $B519
-                  local.get $address1
-                  i32.load offset=16
-                  local.tee $address2
-                  i32.const 32768
-                  i32.lt_u
-                  br_if $B519
-                  local.get $address1
-                  i32.load
-                  i32.load
-                  local.get $address2
-                  i32.const 7
-                  i32.shr_u
-                  i32.const 252
-                  i32.and
-                  i32.add
-                  i32.const 1504
-                  i32.add
-                  i32.load
-                  local.tee $address6
-                  i32.eqz
-                  br_if $B519
-                  local.get $address2
-                  local.get $address6
-                  local.get $address2
-                  i32.const 511
-                  i32.and
-                  i32.const 408
-                  i32.mul
-                  i32.add
-                  local.tee $address6
-                  i32.load offset=28
-                  i32.xor
-                  i32.const 32767
-                  i32.gt_u
-                  br_if $B519
-                  local.get $address6
-                  i32.load offset=68
-                  local.tee $address12
-                  i32.eqz
-                  br_if $B519
-                  local.get $address12
-                  i32.load
-                  local.set $address6
-                  block $B520
-                    local.get $address3
-                    i32.eqz
-                    br_if $B520
-                    local.get $address3
-                    i32.load offset=12
-                    local.get $address6
-                    i32.eq
-                    br_if $B519
-                    local.get $address3
-                    i32.load offset=80
-                    local.tee $address8
-                    i32.eqz
-                    br_if $B520
-                    local.get $address3
-                    i32.load offset=88
-                    local.tee $address2
-                    local.get $address8
-                    i32.const 12
-                    i32.mul
-                    i32.add
-                    local.set $address8
-                    loop $L521
-                      local.get $address2
-                      i32.load
-                      local.get $address6
-                      i32.eq
-                      br_if $B519
-                      local.get $address2
-                      i32.const 12
-                      i32.add
-                      local.tee $address2
-                      local.get $address8
-                      i32.ne
-                      br_if $L521
-                    end
-                  end
-                  local.get $address6
-                  i32.load offset=84
-                  local.set $address2
-                  local.get $address12
-                  i32.load8_u offset=16
-                  local.set $address6
-                  local.get $address5
-                  i32.const 442973
-                  i32.load8_u
-                  i32.store8 offset=58
-                  local.get $address5
-                  i32.const 442971
-                  i32.load16_u align=1
-                  i32.store16 offset=56
-                  local.get $address5
-                  i32.const 984
-                  i32.add
-                  local.get $address2
-                  local.get $address6
-                  local.get $address5
-                  i32.const 56
-                  i32.add
-                  call $f0870_drawHudArcOverlay
-                end
-                block $B522
-                  local.get $address1
-                  i32.load8_u offset=206
-                  i32.const 1
-                  i32.and
-                  i32.eqz
-                  br_if $B522
-                  local.get $address1
-                  i32.load offset=20
-                  local.tee $address2
-                  i32.const 32768
-                  i32.lt_u
-                  br_if $B522
-                  local.get $address1
-                  i32.load
-                  i32.load
-                  local.get $address2
-                  i32.const 7
-                  i32.shr_u
-                  i32.const 252
-                  i32.and
-                  i32.add
-                  i32.const 1504
-                  i32.add
-                  i32.load
-                  local.tee $address6
-                  i32.eqz
-                  br_if $B522
-                  local.get $address2
-                  local.get $address6
-                  local.get $address2
-                  i32.const 511
-                  i32.and
-                  i32.const 408
-                  i32.mul
-                  i32.add
-                  local.tee $address6
-                  i32.load offset=28
-                  i32.xor
-                  i32.const 32767
-                  i32.gt_u
-                  br_if $B522
-                  local.get $address6
-                  i32.load offset=68
-                  local.tee $address12
-                  i32.eqz
-                  br_if $B522
-                  local.get $address12
-                  i32.load
-                  local.set $address6
-                  block $B523
-                    local.get $address3
-                    i32.eqz
-                    br_if $B523
-                    local.get $address3
-                    i32.load offset=12
-                    local.get $address6
-                    i32.eq
-                    br_if $B522
-                    local.get $address3
-                    i32.load offset=80
-                    local.tee $address8
-                    i32.eqz
-                    br_if $B523
-                    local.get $address3
-                    i32.load offset=88
-                    local.tee $address2
-                    local.get $address8
-                    i32.const 12
-                    i32.mul
-                    i32.add
-                    local.set $address8
-                    loop $L524
-                      local.get $address2
-                      i32.load
-                      local.get $address6
-                      i32.eq
-                      br_if $B522
-                      local.get $address2
-                      i32.const 12
-                      i32.add
-                      local.tee $address2
-                      local.get $address8
-                      i32.ne
-                      br_if $L524
-                    end
-                  end
-                  local.get $address6
-                  i32.load offset=84
-                  local.set $address2
-                  local.get $address12
-                  i32.load8_u offset=16
-                  local.set $address6
-                  local.get $address5
-                  i32.const 442973
-                  i32.load8_u
-                  i32.store8 offset=54
-                  local.get $address5
-                  i32.const 442971
-                  i32.load16_u align=1
-                  i32.store16 offset=52
-                  local.get $address5
-                  i32.const 984
-                  i32.add
-                  local.get $address2
-                  local.get $address6
-                  local.get $address5
-                  i32.const 52
-                  i32.add
-                  call $f0870_drawHudArcOverlay
-                end
-                local.get $address1
-                i32.load8_u offset=207
-                i32.const 1
-                i32.and
-                i32.eqz
-                br_if $B515
-                local.get $address1
-                i32.load offset=24
-                local.tee $address2
-                i32.const 32768
-                i32.lt_u
-                br_if $B515
-                local.get $address1
-                i32.load
-                i32.load
-                local.get $address2
-                i32.const 7
-                i32.shr_u
-                i32.const 252
-                i32.and
-                i32.add
-                i32.const 1504
-                i32.add
-                i32.load
-                local.tee $address1
-                i32.eqz
-                br_if $B515
-                local.get $address1
-                local.get $address2
-                i32.const 511
-                i32.and
-                i32.const 408
-                i32.mul
-                i32.add
-                local.tee $address1
-                i32.load offset=28
-                local.get $address2
-                i32.xor
-                i32.const 32767
-                i32.gt_u
-                br_if $B515
-                local.get $address1
-                i32.load offset=68
-                local.tee $address6
-                i32.eqz
-                br_if $B515
-                local.get $address6
-                i32.load
-                local.set $address2
-                block $B525
-                  local.get $address3
-                  i32.eqz
-                  br_if $B525
-                  local.get $address3
-                  i32.load offset=12
-                  local.get $address2
-                  i32.eq
-                  br_if $B515
-                  local.get $address3
-                  i32.load offset=80
-                  local.tee $address12
-                  i32.eqz
-                  br_if $B525
-                  local.get $address3
-                  i32.load offset=88
-                  local.tee $address1
-                  local.get $address12
-                  i32.const 12
-                  i32.mul
-                  i32.add
-                  local.set $address12
-                  loop $L526
-                    local.get $address1
-                    i32.load
-                    local.get $address2
-                    i32.eq
-                    br_if $B515
-                    local.get $address1
-                    i32.const 12
-                    i32.add
-                    local.tee $address1
-                    local.get $address12
-                    i32.ne
-                    br_if $L526
-                  end
-                end
-                local.get $address2
-                i32.load offset=84
-                local.set $address1
-                local.get $address6
-                i32.load8_u offset=16
-                local.set $address2
-                local.get $address5
-                i32.const 442973
-                i32.load8_u
-                i32.store8 offset=50
-                local.get $address5
-                i32.const 442971
-                i32.load16_u align=1
-                i32.store16 offset=48
                 local.get $address5
                 i32.const 984
                 i32.add
                 local.get $address1
-                local.get $address2
-                local.get $address5
-                i32.const 48
-                i32.add
-                call $f0870_drawHudArcOverlay
+                local.get $address3
+                call $f_world_draw_squad_minimap_dots
               end
               local.get $address5
               i32.const 984
@@ -68461,7 +68025,9 @@
           local.get $v5
           i32.const 10
           i32.mul
+          local.get $address2
           local.get $v6
+          call $f_world_asm_ing_rarity
           i32.add
           i32.const 2
           i32.shl
@@ -68991,15 +68557,27 @@
       i32.load8_u offset=16
       i32.eqz
       br_if $B0
-      local.get $inputAddress1
-      i32.load8_u offset=1
+      local.get $frame
       local.get $address2
       i32.load8_u offset=15
-      i32.ne
-      br_if $B0
+      i32.store offset=0
+      local.get $frame
+      local.get $inputAddress1
+      i32.load8_u offset=1
+      i32.store offset=4
       local.get $address2
       i32.load8_u offset=14
-      local.set $address2
+      local.tee $address2
+      i32.const 20
+      i32.ne
+      if $I_world_asm2323_rcheck
+        local.get $frame
+        i32.load offset=4
+        local.get $frame
+        i32.load offset=0
+        i32.ne
+        br_if $B0
+      end
       local.get $frame
       i32.const 8
       i32.add
@@ -69045,6 +68623,14 @@
         local.get $address2
         i32.load8_u
         i32.ne
+        local.get $address2
+        local.get $frame
+        i32.load offset=0
+        call $f_world_asm_ing_rarity
+        local.get $frame
+        i32.load offset=4
+        i32.ne
+        i32.or
         if $I2
           local.get $address2
           i32.const 8
@@ -113700,218 +113286,9 @@
     i32.store
     local.get $v8)
   (func $f2403_matchesAnySceneOwner (type $t4) (param $inputAddress0 i32) (param $p1 i32) (result i32)  ;; #2403  三版·结构推断 · 检查多组带代次的场景引用，比较所引用记录中的所有者标识
-    (local $address2 i32) (local $v3 i32) (local $v4 i32) (local $v5 i32)
-    i32.const 1
-    local.set $v4
-    block $B0
-      local.get $inputAddress0
-      i32.load8_u offset=204
-      i32.const 1
-      i32.and
-      i32.eqz
-      br_if $B0
-      local.get $inputAddress0
-      i32.load offset=12
-      local.tee $address2
-      i32.const 32768
-      i32.lt_u
-      br_if $B0
-      local.get $inputAddress0
-      i32.load
-      i32.load
-      local.get $address2
-      i32.const 7
-      i32.shr_u
-      i32.const 252
-      i32.and
-      i32.add
-      i32.const 1504
-      i32.add
-      i32.load
-      local.tee $v5
-      i32.eqz
-      br_if $B0
-      local.get $address2
-      local.get $v5
-      local.get $address2
-      i32.const 511
-      i32.and
-      i32.const 408
-      i32.mul
-      i32.add
-      local.tee $address2
-      i32.load offset=28
-      i32.xor
-      i32.const 32767
-      i32.gt_u
-      br_if $B0
-      local.get $address2
-      i32.load offset=68
-      local.set $v3
-    end
-    block $B1
-      local.get $p1
-      local.get $v3
-      i32.eq
-      br_if $B1
-      i32.const 0
-      local.set $v3
-      block $B2
-        local.get $inputAddress0
-        i32.load8_u offset=205
-        i32.const 1
-        i32.and
-        i32.eqz
-        br_if $B2
-        local.get $inputAddress0
-        i32.load offset=16
-        local.tee $address2
-        i32.const 32768
-        i32.lt_u
-        br_if $B2
-        local.get $inputAddress0
-        i32.load
-        i32.load
-        local.get $address2
-        i32.const 7
-        i32.shr_u
-        i32.const 252
-        i32.and
-        i32.add
-        i32.const 1504
-        i32.add
-        i32.load
-        local.tee $v5
-        i32.eqz
-        br_if $B2
-        local.get $address2
-        local.get $v5
-        local.get $address2
-        i32.const 511
-        i32.and
-        i32.const 408
-        i32.mul
-        i32.add
-        local.tee $address2
-        i32.load offset=28
-        i32.xor
-        i32.const 32767
-        i32.gt_u
-        br_if $B2
-        local.get $address2
-        i32.load offset=68
-        local.set $v3
-      end
-      local.get $p1
-      local.get $v3
-      i32.eq
-      br_if $B1
-      i32.const 0
-      local.set $v3
-      block $B3
-        local.get $inputAddress0
-        i32.load8_u offset=206
-        i32.const 1
-        i32.and
-        i32.eqz
-        br_if $B3
-        local.get $inputAddress0
-        i32.load offset=20
-        local.tee $address2
-        i32.const 32768
-        i32.lt_u
-        br_if $B3
-        local.get $inputAddress0
-        i32.load
-        i32.load
-        local.get $address2
-        i32.const 7
-        i32.shr_u
-        i32.const 252
-        i32.and
-        i32.add
-        i32.const 1504
-        i32.add
-        i32.load
-        local.tee $v5
-        i32.eqz
-        br_if $B3
-        local.get $address2
-        local.get $v5
-        local.get $address2
-        i32.const 511
-        i32.and
-        i32.const 408
-        i32.mul
-        i32.add
-        local.tee $address2
-        i32.load offset=28
-        i32.xor
-        i32.const 32767
-        i32.gt_u
-        br_if $B3
-        local.get $address2
-        i32.load offset=68
-        local.set $v3
-      end
-      local.get $p1
-      local.get $v3
-      i32.eq
-      br_if $B1
-      i32.const 0
-      local.set $v4
-      block $B4
-        local.get $inputAddress0
-        i32.load8_u offset=207
-        i32.const 1
-        i32.and
-        i32.eqz
-        br_if $B4
-        local.get $inputAddress0
-        i32.load offset=24
-        local.tee $v3
-        i32.const 32768
-        i32.lt_u
-        br_if $B4
-        local.get $inputAddress0
-        i32.load
-        i32.load
-        local.get $v3
-        i32.const 7
-        i32.shr_u
-        i32.const 252
-        i32.and
-        i32.add
-        i32.const 1504
-        i32.add
-        i32.load
-        local.tee $inputAddress0
-        i32.eqz
-        br_if $B4
-        local.get $inputAddress0
-        local.get $v3
-        i32.const 511
-        i32.and
-        i32.const 408
-        i32.mul
-        i32.add
-        local.tee $inputAddress0
-        i32.load offset=28
-        local.get $v3
-        i32.xor
-        i32.const 32767
-        i32.gt_u
-        br_if $B4
-        local.get $inputAddress0
-        i32.load offset=68
-        local.set $v4
-      end
-      local.get $p1
-      local.get $v4
-      i32.eq
-      local.set $v4
-    end
-    local.get $v4)
+    local.get $inputAddress0
+    local.get $p1
+    call $f_world_squad_has_flower)
   (func $f2404_tryInsertionSortSceneNodes (type $t5) (param $inputAddress0 i32) (param $inputAddress1 i32) (param $inputAddress2 i32) (result i32)  ;; #2404  三版·语义推断 · 对小区间执行场景节点排序，较长区间限制插入次数
     (local $address3 i32) (local $address4 i32) (local $address5 i32) (local $v6 i32) (local $v7 i32)
     block $B0

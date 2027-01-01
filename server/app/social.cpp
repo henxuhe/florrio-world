@@ -3276,9 +3276,42 @@ LogicalSession::PendingProjection Sessions::project_social(
       if (identity != state.identity) others.push_back(identity);
     }
     const std::size_t teammate_count = std::min(others.size(), wire::limits::squad_capacity);
-    std::size_t extra_slots = wire::limits::squad_capacity - teammate_count;
     std::size_t index{};
-    for (std::size_t m = 0; m < teammate_count && index < wire::limits::squad_capacity; ++m) {
+    struct TeammateExtraPart {
+      std::string name, guild_tag, base_public_id;
+      std::size_t part_idx{};
+      const sim::PlayerRecord* flower{};
+      bool alive_flag{};
+      bool same_world{};
+      const world::WorldInstance* world{};
+    };
+    std::vector<TeammateExtraPart> extra_parts;
+    auto emit_slot = [&](const std::string& name, const std::string& guild_tag,
+                         const std::string& base_public_id, std::size_t part_idx,
+                         const sim::PlayerRecord* flower, bool alive_flag, bool same_world,
+                         const world::WorldInstance* world) {
+      if (index >= wire::limits::squad_flower_capacity) return;
+      value.member_names[index] = name;
+      value.member_guild_tags[index] = guild_tag;
+      value.member_ids[index] =
+          part_idx == 0 ? social_id(base_public_id)
+                        : social_id(base_public_id + "#" + std::to_string(part_idx));
+      // With no flower, f869 renders '?' for flags 5 and a death portrait for 1.
+      // A different instance hides both the flower and its life state.
+      value.member_flags[index] = world && world != state.world ? 5 : 1;
+      if (same_world && flower) {
+        if (alive_flag) value.member_flags[index] = 5;
+        if (const auto handle = state.wire_handles.find(flower->body);
+            handle != state.wire_handles.end()) {
+          value.member_flowers[index] = handle->second;
+        }
+      }
+      ++index;
+    };
+    // Emit each teammate's primary (or living) flower first so the 4 native top-left
+    // HUD cards show every teammate cleanly, then emit all remaining split sibling flowers
+    // into slots 0..15 so every split flower of every teammate renders as a squadmate.
+    for (std::size_t m = 0; m < teammate_count && index < wire::limits::squad_flower_capacity; ++m) {
       const auto& identity = others[m];
       auto player = present(identity);
       std::string name;
@@ -3296,25 +3329,6 @@ LogicalSession::PendingProjection Sessions::project_social(
       const auto base_public_id = player ? player->public_id : store::public_account_id(identity);
       const auto* world = player ? social_world(*player) : nullptr;
       const bool same_world = player && player->playing && world && world == state.world;
-      auto emit_slot = [&](std::size_t part_idx, const sim::PlayerRecord* flower, bool alive_flag) {
-        if (index >= wire::limits::squad_capacity) return;
-        value.member_names[index] = name;
-        value.member_guild_tags[index] = guild_tag;
-        value.member_ids[index] =
-            part_idx == 0 ? social_id(base_public_id)
-                          : social_id(base_public_id + "#" + std::to_string(part_idx));
-        // With no flower, f869 renders '?' for flags 5 and a death portrait for 1.
-        // A different instance hides both the flower and its life state.
-        value.member_flags[index] = world && world != state.world ? 5 : 1;
-        if (same_world && flower) {
-          if (alive_flag) value.member_flags[index] = 5;
-          if (const auto handle = state.wire_handles.find(flower->body);
-              handle != state.wire_handles.end()) {
-            value.member_flowers[index] = handle->second;
-          }
-        }
-        ++index;
-      };
       if (same_world && player->is_split() && player->split_parts.size() > 1) {
         const auto view = read_world(world);
         std::vector<std::pair<std::size_t, const sim::PlayerRecord*>> parts;
@@ -3325,50 +3339,46 @@ LogicalSession::PendingProjection Sessions::project_social(
           }
         }
         if (parts.empty()) {
-          emit_slot(0, nullptr, false);
-        } else if (extra_slots > 0 && parts.size() > 1) {
-          const std::size_t emit_count = std::min(parts.size(), 1 + extra_slots);
-          extra_slots -= (emit_count - 1);
-          if (emit_count < parts.size()) {
-            const auto active_part = player->active_split_part;
-            std::stable_sort(parts.begin(), parts.end(), [&](const auto& a, const auto& b) {
-              const bool a_alive = a.second->phase == sim::PlayerPhase::alive;
-              const bool b_alive = b.second->phase == sim::PlayerPhase::alive;
-              if (a_alive != b_alive) return a_alive;
-              const bool a_active = a.first == active_part;
-              const bool b_active = b.first == active_part;
-              if (a_active != b_active) return a_active;
-              return a.first < b.first;
-            });
-            parts.resize(emit_count);
-            std::sort(parts.begin(), parts.end(),
-                      [](const auto& a, const auto& b) { return a.first < b.first; });
-          }
-          for (std::size_t k = 0; k < emit_count; ++k) {
-            const auto [part_idx, rec] = parts[k];
-            emit_slot(part_idx, rec, rec->phase == sim::PlayerPhase::alive);
-          }
+          emit_slot(name, guild_tag, base_public_id, 0, nullptr, false, same_world, world);
         } else {
-          const auto* flower = view->players().find_account(player->active_account());
-          bool any_alive = flower && flower->phase == sim::PlayerPhase::alive;
-          if (!any_alive) {
-            for (const auto& [part_idx, rec] : parts) {
-              (void)part_idx;
-              if (rec->phase == sim::PlayerPhase::alive) {
-                flower = rec;
-                any_alive = true;
+          // Pick the primary HUD slot (preferring alive active part, then any alive part).
+          std::size_t primary_pos = 0;
+          const auto active_part = player->active_split_part;
+          for (std::size_t k = 0; k < parts.size(); ++k) {
+            if (parts[k].first == active_part && parts[k].second->phase == sim::PlayerPhase::alive) {
+              primary_pos = k;
+              break;
+            }
+          }
+          if (parts[primary_pos].second->phase != sim::PlayerPhase::alive) {
+            for (std::size_t k = 0; k < parts.size(); ++k) {
+              if (parts[k].second->phase == sim::PlayerPhase::alive) {
+                primary_pos = k;
                 break;
               }
             }
           }
-          if (!flower) flower = parts.front().second;
-          emit_slot(0, flower, any_alive);
+          const auto [p_idx, p_rec] = parts[primary_pos];
+          emit_slot(name, guild_tag, base_public_id, p_idx, p_rec,
+                    p_rec->phase == sim::PlayerPhase::alive, same_world, world);
+          for (std::size_t k = 0; k < parts.size(); ++k) {
+            if (k == primary_pos) continue;
+            const auto [e_idx, e_rec] = parts[k];
+            extra_parts.push_back({name, guild_tag, base_public_id, e_idx, e_rec,
+                                   e_rec->phase == sim::PlayerPhase::alive, same_world, world});
+          }
         }
       } else {
         const sim::PlayerRecord* flower =
             same_world ? read_world(world)->players().find_account(player->account) : nullptr;
-        emit_slot(0, flower, flower && flower->phase == sim::PlayerPhase::alive);
+        emit_slot(name, guild_tag, base_public_id, 0, flower,
+                  flower && flower->phase == sim::PlayerPhase::alive, same_world, world);
       }
+    }
+    for (const auto& extra : extra_parts) {
+      if (index >= wire::limits::squad_flower_capacity) break;
+      emit_slot(extra.name, extra.guild_tag, extra.base_public_id, extra.part_idx, extra.flower,
+                extra.alive_flag, extra.same_world, extra.world);
     }
     if (!state.social_projection.contains(23) || !state.projected_squad_value ||
         *state.projected_squad_value != value) {

@@ -67513,10 +67513,10 @@
       i32.store8
     end
     local.get $inputAddress0
-    i32.const 20
+    i32.const 21
     i32.store offset=4
     local.get $inputAddress0
-    i32.const 5336624
+    call $f_world_assembler_table_ptr
     i32.store)
   (func $f0762_doubleToBinary128 (type $t49) (param $inputAddress0 i32) (param $p1 f64)  ;; #762  三版·语义推断 · 由双精度位模式转换为扩展浮点，拆分指数和尾数
     (local $v2 i64) (local $v3 i64) (local $v4 i64) (local $frame i32) (local $v6 i32)
@@ -121723,13 +121723,13 @@
           i32.store offset=1040
           local.get $address3
           local.get $address1
-          i32.const 244
+          i32.const 640
           i32.mul
           i32.add
           local.set $address2
           br $B6
         end
-        i32.const 31232
+        i32.const 81920
         call $f0369_malloc
         local.set $address2
         block $B16
@@ -121913,6 +121913,13 @@
       local.get $address2
       i64.const 0
       i64.store offset=212 align=4
+      local.get $address2
+      i32.const 244
+      i32.add
+      i32.const 0
+      i32.const 396
+      call $f0396_memset
+      drop
       local.get $inputAddress0
       local.get $inputAddress0
       i32.load8_u offset=59

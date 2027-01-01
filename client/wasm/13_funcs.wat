@@ -70560,8 +70560,7 @@
               i32.const 5824
               i32.add
               local.tee $address63
-              local.get $address20
-              i64.load offset=360
+              i64.const 25781631132
               call $f2191_buildCreditsTextControl
               local.get $address20
               i32.const 352

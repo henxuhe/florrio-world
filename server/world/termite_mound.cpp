@@ -159,7 +159,8 @@ bool WorldInstance::evacuate_termite_mound(
     }
     status.heal_reduction_until = remap_time(status.heal_reduction_until);
     for (auto& effect : status.healing_debuffs) {
-      effect.second = remap_time(effect.second);
+      effect.until = remap_time(effect.until);
+      effect.source = {};
     }
     status.undead_until = remap_time(status.undead_until);
     status.invulnerable_until = remap_time(status.invulnerable_until);

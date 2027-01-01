@@ -28046,6 +28046,10 @@
     call $f1448_accumulateTransform_field7852
     local.get $address10
     local.get $frame
+    f32.load offset=1736
+    call $f_world_draw_extra_control_settings
+    local.get $address10
+    local.get $frame
     i32.const 1760
     i32.add
     i64.load
@@ -33895,7 +33899,7 @@
             br_if $B89
           end
           local.get $frame
-          i32.const 368819
+          i32.const 11827363
           i32.store offset=32
           i32.const 4615539
           i32.const 4609864
@@ -34243,6 +34247,7 @@
       f32.add
       local.set $v39
       block $B96
+        br $B96
         local.get $v28
         block $B97 (result f32)
           block $B98
@@ -35101,7 +35106,23 @@
     local.get $v27
     local.get $v25
     f32.add
+    local.tee $v25
     f32.store
+    local.get $address13
+    local.get $v25
+    local.get $frame
+    f32.load offset=1764
+    local.get $frame
+    f32.load offset=1672
+    local.get $frame
+    f32.load offset=1688
+    f32.sub
+    local.tee $v26
+    local.get $v26
+    local.get $frame
+    f32.load offset=1680
+    f32.add
+    call $f_world_draw_credits_server_guide
     local.get $address13
     local.get $frame
     i32.const 1752
@@ -92088,69 +92109,26 @@
                                         i32.load
                                         local.set $address2
                                         local.get $address6
-                                        i32.load8_u offset=204
-                                        i32.const 1
-                                        i32.and
-                                        local.tee $v22
-                                        if $I202
-                                          local.get $address6
-                                          i32.load offset=44
-                                          local.get $address2
-                                          i32.eq
-                                          br_if $B196
-                                        end
-                                        local.get $address6
-                                        i32.load8_u offset=205
-                                        i32.const 1
-                                        i32.and
-                                        local.tee $v31
-                                        if $I203
-                                          local.get $address6
-                                          i32.load offset=48
-                                          local.get $address2
-                                          i32.eq
-                                          br_if $B196
-                                        end
-                                        local.get $address6
-                                        i32.load8_u offset=206
-                                        i32.const 1
-                                        i32.and
-                                        local.tee $v35
-                                        if $I204
-                                          local.get $address6
-                                          i32.load offset=52
-                                          local.get $address2
-                                          i32.eq
-                                          br_if $B196
-                                        end
+                                        local.get $address2
+                                        call $f_world_squad_has_player_id
+                                        br_if $B196
                                         i32.const 0
                                         local.set $address18
                                         local.get $address6
+                                        local.set $address2
+                                        local.get $address6
+                                        i32.load8_u offset=204
+                                        local.get $address6
+                                        i32.load8_u offset=205
+                                        i32.and
+                                        local.get $address6
+                                        i32.load8_u offset=206
+                                        i32.and
+                                        local.get $address6
                                         i32.load8_u offset=207
+                                        i32.and
                                         i32.const 1
                                         i32.and
-                                        i32.eqz
-                                        if $I205
-                                          local.get $address6
-                                          local.set $address2
-                                          br $B201
-                                        end
-                                        local.get $address6
-                                        i32.load offset=56
-                                        local.get $address2
-                                        i32.eq
-                                        br_if $B196
-                                        local.get $address6
-                                        local.set $address2
-                                        local.get $v35
-                                        i32.eqz
-                                        local.get $v22
-                                        i32.eqz
-                                        local.get $v31
-                                        i32.eqz
-                                        i32.or
-                                        i32.or
-                                        i32.eqz
                                         br_if $B196
                                       end
                                       block $B206

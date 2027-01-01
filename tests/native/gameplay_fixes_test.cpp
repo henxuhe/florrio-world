@@ -2741,6 +2741,236 @@ void configurable_summon_size_and_corruption_pvp() {
   }
 }
 
+void recent_gameplay_fixes_coverage() {
+  // 1. Dead Leaf applies petal_health_bonus on spawn and rescales live petals dynamically.
+  {
+    w::Loadout base{};
+    base[0] = {w::Petal::rock, w::Rarity::epic};
+    auto instance = world(base);
+    const auto rock_before = instance->petal_slot_status(player(*instance).life)[0].petals[0];
+    check(rock_before.valid() && instance->profile(rock_before) != nullptr,
+          "Initial Rock petal must exist before Dead Leaf check");
+    const double base_max = instance->profile(rock_before)->max_health;
+    w::Loadout with_dead_leaf = base;
+    with_dead_leaf[1] = {w::Petal::dead_leaf, w::Rarity::super};
+    instance->enqueue_loadout(core::AccountId(1), with_dead_leaf);
+    // Allow swap reload (2.5s) to finish so Dead Leaf becomes active.
+    steps(*instance, 60);
+    const double bonus = instance->player_stats(player(*instance).life).petal_health_bonus;
+    check(bonus > 0.4, "Super Dead Leaf must contribute petal_health_bonus to player stats");
+    check(instance->profile(rock_before) != nullptr,
+          "Live Rock petal must survive equipping Dead Leaf");
+    const double boosted_max = instance->profile(rock_before)->max_health;
+    check(std::abs(boosted_max - base_max * (1.0 + bonus)) < 1e-4,
+          "Equipping Dead Leaf must rescale already-live petals' max health");
+    instance->enqueue_loadout(core::AccountId(1), base);
+    steps(*instance, 2);
+    check(instance->profile(rock_before) != nullptr &&
+              std::abs(instance->profile(rock_before)->max_health - base_max) < 1e-4,
+          "Unequipping Dead Leaf must restore live petals' base max health");
+  }
+
+  // 2. Bubble bounces off walls with restitution and Eternal Bubble pops faster than Super at 55ms tick.
+  {
+    auto wall_map = w::GardenMap::load_from_text(R"({
+      "schema":"world.compiled-map/1","mapId":"bubble_wall","source":{"sha256":"test"},
+      "grid":{"width":64,"height":64,"tileWidth":64},
+      "bounds":{"minX":0,"minY":0,"maxX":4096,"maxY":4096},
+      "playableRegion":{"minX":0,"minY":0,"maxX":4096,"maxY":4096},
+      "spawn":[3980,2048],"collision":[],"spawnAreas":[],"checkpoints":[],"warps":[],"respawnAreas":[]
+    })");
+    w::WorldInstance wall_world(core::WorldInstanceId(94), std::move(wall_map), 7, catalog());
+    w::Loadout loadout{};
+    loadout[0] = {w::Petal::bubble, w::Rarity::super};
+    wall_world.enqueue_loadout(core::AccountId(1), loadout);
+    wall_world.enqueue_join(core::AccountId(1), core::ConnectionId(1));
+    wall_world.enqueue_fixture("empty");
+    wall_world.step(.05);
+    const auto* wall_player = wall_world.players().find_account(core::AccountId(1));
+    check(wall_player != nullptr, "Bubble wall fixture player must join");
+    const auto flower = wall_player->body;
+    // Place bubble on the left of the flower so defending propels the flower right into x=4096 wall.
+    const auto slot_petal = wall_world.petal_slot_status(wall_player->life)[0].petals[0];
+    check(slot_petal.valid() && wall_world.bodies().find(slot_petal) != nullptr &&
+              wall_world.profile(slot_petal) != nullptr,
+          "Bubble petal must materialize before wall bounce check");
+    wall_world.bodies().find(slot_petal)->position = {3915, 2048};
+    wall_world.profile(slot_petal)->previous_position = {3915, 2048};
+    wall_world.profile(flower)->previous_position = {3980, 2048};
+    std::uint32_t seq = 1;
+    bool bounced_left = false;
+    for (int i = 0; i < 12; ++i) {
+      wall_world.enqueue_input(
+          core::ConnectionId(1), wall_player->life,
+          {seq++, static_cast<std::uint8_t>(sim::input_baseline_bit | sim::input_defend_bit),
+           0, 0, 255, 1});
+      wall_world.step(.05);
+      if (wall_world.profile(flower)->knockback.x < -100.0) {
+        bounced_left = true;
+        break;
+      }
+    }
+    check(bounced_left, "Bubble propulsion hitting a map wall must bounce with reversed velocity");
+
+    const auto count_pops = [](w::Rarity rarity) {
+      w::Loadout eq{};
+      eq[0] = {w::Petal::bubble, rarity};
+      w::TalentSet talents{32, 33, 34, 35, 36, 37, 38, 72};  // reload1..reload8
+      auto inst = world(eq, talents);
+      std::uint32_t s = 1;
+      int pops = 0;
+      for (int i = 0; i < 180; ++i) {
+        inst->enqueue_input(
+            core::ConnectionId(1), player(*inst).life,
+            {s++, static_cast<std::uint8_t>(sim::input_baseline_bit | sim::input_defend_bit),
+             0, 0, 255, 1});
+        const auto cur = inst->events().size();
+        inst->step(.055);
+        for (std::size_t e = cur; e < inst->events().size(); ++e) {
+          if (std::holds_alternative<w::event::PetalPropel>(inst->events()[e].payload)) ++pops;
+        }
+      }
+      return pops;
+    };
+    const int super_pops = count_pops(w::Rarity::super);
+    const int eternal_pops = count_pops(w::Rarity::eternal);
+    check(eternal_pops > super_pops + 20,
+          "Eternal Bubble must propel significantly faster than Super Bubble at 55ms ticks");
+  }
+
+  // 3. Queen Fire Ant eggs hatch into Fire Ant Soldiers without super broadcasts or egg drops;
+  //    naturally spawned Fire Ant Eggs still drop normally.
+  {
+    auto instance = world();
+    instance->bodies().find(player(*instance).body)->position = {3000, 3000};
+    const auto queen = instance->spawn_mob_from_catalog(
+        w::Mob::fire_ant_queen, w::Rarity::super, {3200, 3000});
+    check(queen.valid() && instance->profile(queen) != nullptr,
+          "Super Queen Fire Ant must spawn cleanly");
+    instance->profile(queen)->damage = 0;
+    (void)instance->take_chat_events();
+    core::EntityId laid_egg;
+    core::EntityId hatched_soldier;
+    for (int i = 0; i < 120; ++i) {
+      instance->step(.05);
+      for (const auto& entry : instance->visible_entities()) {
+        if (entry.kind != w::EntityKind::mob) continue;
+        if (entry.mob == w::Mob::fire_ant_egg && !laid_egg.valid()) laid_egg = entry.id;
+        if (entry.mob == w::Mob::fire_ant_soldier && !hatched_soldier.valid()) {
+          hatched_soldier = entry.id;
+        }
+      }
+      if (hatched_soldier.valid()) break;
+    }
+    check(laid_egg.valid() && hatched_soldier.valid(),
+          "Queen Fire Ant must lay Fire Ant Eggs that hatch into Fire Ant Soldiers");
+    bool saw_egg_or_soldier_broadcast = false;
+    for (const auto& chat : instance->take_chat_events()) {
+      if (const auto* spawn = std::get_if<w::MobSpawnAnnouncement>(&chat)) {
+        if (spawn->mob.mob == w::Mob::fire_ant_egg ||
+            spawn->mob.mob == w::Mob::fire_ant_soldier) {
+          saw_egg_or_soldier_broadcast = true;
+        }
+      }
+    }
+    check(!saw_egg_or_soldier_broadcast,
+          "Queen-laid eggs and hatched soldiers must not trigger global Super spawn broadcasts");
+    // Natural Fire Ant Egg (no queen summoner) retains catalog drop table entries.
+    const auto& fire_egg_def = catalog()->mob(w::Mob::fire_ant_egg);
+    check(std::ranges::any_of(fire_egg_def.drops, [](const auto& drop) {
+            return drop.petal == w::Petal::ant_egg || drop.petal == w::Petal::beetle_egg ||
+                   drop.petal == w::Petal::yucca;
+          }) || !fire_egg_def.drops.empty(),
+          "Natural Fire Ant Egg must retain its catalog drops");
+  }
+
+  // 4. Poison balance: Privet owner-scoped burst, Uranium non-stacking + no Concentrated 1.2x,
+  //    Iris -50% vs flower, and Dandelion PvP 0.5x + per-source dedup + multiplicative stacking.
+  {
+    auto instance = world();
+    instance->enqueue_loadout(core::AccountId(2), {});
+    instance->enqueue_join(core::AccountId(2), core::ConnectionId(2));
+    instance->step(.05);
+    const auto* p2 = instance->players().find_account(core::AccountId(2));
+    check(p2 != nullptr, "Second player joins for Privet owner-scoping test");
+    const auto target = instance->spawn_mob(w::Mob::rock, {3160, 3000}, 40, 10000);
+    instance->profile(target)->damage = 0;
+    instance->profile(target)->status.poison_effects.push_back(
+        {500.0, instance->elapsed() + 10.0, core::EntityId{}, p2->life, core::AccountId(2), w::Mob::none});
+    instance->profile(target)->status.poison_effects.push_back(
+        {100.0, instance->elapsed() + 10.0, core::EntityId{}, player(*instance).life,
+         core::AccountId(1), w::Mob::none});
+    instance->profile(target)->status.refresh_poison(instance->elapsed());
+    (void)petal(*instance, w::Petal::privet, {3160, 3000});
+    const auto cur = instance->events().size();
+    instance->step(.001);
+    double burst = 0.0;
+    for (std::size_t e = cur; e < instance->events().size(); ++e) {
+      if (const auto* hc = instance->events()[e].get<w::event::HealthChange>();
+          hc && instance->events()[e].entity == target && hc->hit.cause == w::DamageCause::privet) {
+        burst -= hc->delta;
+      }
+    }
+    check(std::abs(burst - 20.0) < 1e-4,
+          "Privet must burst only its owner's poison DPS (100*0.2=20), not another player's 500 DPS");
+
+    // Uranium radiation must not stack with owner's own poison debuff and must ignore Concentrated 1.2x.
+    w::Loadout ur_eq{};
+    ur_eq[0] = {w::Petal::uranium, w::Rarity::common};
+    w::TalentSet conc{83};  // concentrated_poison
+    auto ur_plain = world(ur_eq);
+    auto ur_conc = world(ur_eq, conc);
+    // Let Uranium finish its activation delay and keep flower alive during warmup.
+    ur_plain->profile(player(*ur_plain).body)->status.invulnerable_until = 100;
+    ur_conc->profile(player(*ur_conc).body)->status.invulnerable_until = 100;
+    steps(*ur_plain, 40);
+    steps(*ur_conc, 40);
+    const auto mob_plain = ur_plain->spawn_mob(w::Mob::rock, {3200, 3000}, 20, 10000);
+    const auto mob_conc = ur_conc->spawn_mob(w::Mob::rock, {3200, 3000}, 20, 10000);
+    ur_plain->profile(mob_plain)->damage = 0;
+    ur_conc->profile(mob_conc)->damage = 0;
+    ur_plain->step(.05);
+    ur_conc->step(.05);
+    const double dmg_plain = 10000.0 - ur_plain->profile(mob_plain)->health;
+    const double dmg_conc = 10000.0 - ur_conc->profile(mob_conc)->health;
+    check(dmg_plain > 0.0 && std::abs(dmg_plain - dmg_conc) < 1e-6,
+          "Uranium radiation must not gain Concentrated Poison's 1.2x DPS multiplier");
+    // Now add stronger own poison debuff -> radiation adds zero extra damage.
+    const auto before_hp = ur_plain->profile(mob_plain)->health;
+    ur_plain->profile(mob_plain)->status.poison_effects.push_back(
+        {5000.0, ur_plain->elapsed() + 10.0, core::EntityId{}, player(*ur_plain).life,
+         core::AccountId(1), w::Mob::none});
+    ur_plain->profile(mob_plain)->status.refresh_poison(ur_plain->elapsed());
+    const auto rad_cur = ur_plain->events().size();
+    ur_plain->step(.05);
+    bool saw_rad = false;
+    for (std::size_t e = rad_cur; e < ur_plain->events().size(); ++e) {
+      if (const auto* hc = ur_plain->events()[e].get<w::event::HealthChange>();
+          hc && ur_plain->events()[e].entity == mob_plain &&
+          hc->hit.cause == w::DamageCause::radiation) {
+        saw_rad = true;
+      }
+    }
+    check(!saw_rad && ur_plain->profile(mob_plain)->health < before_hp,
+          "Uranium radiation must not stack on top of a stronger own poison debuff");
+
+    // Dandelion anti-heal: multiplicative stacking on players, additive on mobs.
+    w::StatusEffects player_status;
+    player_status.healing_debuffs.push_back({0.2, 10.0, core::EntityId{core::WorldInstanceId(1), 1, 1}});
+    player_status.healing_debuffs.push_back({0.2, 10.0, core::EntityId{core::WorldInstanceId(1), 2, 1}});
+    player_status.healing_debuffs.push_back({0.2, 10.0, core::EntityId{core::WorldInstanceId(1), 3, 1}});
+    player_status.refresh_healing_debuffs(1.0, true);
+    check(std::abs(player_status.heal_reduction - (1.0 - 0.8 * 0.8 * 0.8)) < 1e-9,
+          "Player Dandelion anti-heal must stack multiplicatively instead of locking at 100%");
+    w::StatusEffects mob_status;
+    mob_status.healing_debuffs.push_back({0.4, 10.0, core::EntityId{core::WorldInstanceId(1), 1, 1}});
+    mob_status.healing_debuffs.push_back({0.4, 10.0, core::EntityId{core::WorldInstanceId(1), 2, 1}});
+    mob_status.refresh_healing_debuffs(1.0, false);
+    check(std::abs(mob_status.heal_reduction - 0.8) < 1e-9,
+          "Mob Dandelion anti-heal must remain additive");
+  }
+}
+
 int main() {
   florr::world::WorldInstance::enable_event_diagnostics();
   try {
@@ -2791,6 +3021,7 @@ int main() {
     physics_orbit_moon_mass_and_moon_ygg_distant_revive();
     silverfish_carried_garbage_respects_walls();
     configurable_summon_size_and_corruption_pvp();
+    recent_gameplay_fixes_coverage();
   } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';
     return 1;

@@ -67,7 +67,7 @@ test(
         return response.json();
       };
       const progression = { levelCap: 320, tpMultiplier: 1 };
-      assert.deepEqual(await policy(), { ...progression, allowGuests: true, cancelMarkConfinement: false, catalog: defaultCatalog });
+      assert.deepEqual(await policy(), { ...progression, allowGuests: true, cancelMarkConfinement: false, crownSummonRarity: 6, catalog: defaultCatalog });
       for (const route of [
         'admin', 'admin/', 'admin.html', 'admin.js', 'admin.css',
         'unique', 'unique/', 'unique.html', 'unique.js', 'unique.css',
@@ -191,7 +191,7 @@ test(
         squadLevelLimit: 20,
         initialLevel: 0,
         dailyLoginStars: 0,
-        shopRarityCounts: [2, 3, 3, 2],
+        shopRarityCounts: [0, 0, 0, 0, 2, 3, 3, 2, 0, 0],
         shopRefreshSeconds: 72000,
         forgeMinSeconds: 3600,
         forgeMaxSeconds: 1209600,
@@ -270,7 +270,7 @@ test(
         ...initialSettings,
         version: '1', allowGuests: false, baseDropMultiplier: 5, squadLevelLimit: 7, initialLevel: 2,
         dailyLoginStars: 777,
-        shopRarityCounts: [0, 0, 2, 8],
+        shopRarityCounts: [0, 0, 0, 0, 0, 0, 2, 8, 0, 0],
         shopRefreshSeconds: 600,
         cancelMarkConfinement: true,
         superSpawnCooldownSeconds: 600,
@@ -280,7 +280,7 @@ test(
         forgeMinSeconds: 0, forgeMaxSeconds: 120,
         uniqueFixedCooldowns: [{ type: 5, seconds: 0 }, { type: 94, seconds: 10800 }],
       });
-      assert.deepEqual(await policy(), { ...progression, allowGuests: false, cancelMarkConfinement: true, catalog: defaultCatalog });
+      assert.deepEqual(await policy(), { ...progression, allowGuests: false, cancelMarkConfinement: true, crownSummonRarity: 6, catalog: defaultCatalog });
       assert.equal(
         (await request('settings', { method: 'PUT', body: initialSettings })).status,
         409,
@@ -822,7 +822,7 @@ test(
       await host.close();
       host = await startWorldHost({ database, levelCap: 320 });
       assert.deepEqual(await (await request('settings')).json(), settings);
-      assert.deepEqual(await policy(), { ...progression, allowGuests: false, cancelMarkConfinement: true, catalog: defaultCatalog });
+      assert.deepEqual(await policy(), { ...progression, allowGuests: false, cancelMarkConfinement: true, crownSummonRarity: 6, catalog: defaultCatalog });
       assert.equal((await profile(id)).stars, 12345, 'Stars survive host restart');
       grant = await (await request('starter-grant')).json();
       assert.deepEqual(grant.inventory, updatedGrant);
@@ -1293,7 +1293,7 @@ test(
       assert.equal((await request('maps/garden/players')).status, 403);
       assert.equal((await request('notices', { method: 'POST', body: notice })).status, 403);
       assert.equal((await request('settings', { method: 'PUT', body: settings })).status, 403);
-      assert.deepEqual(await policy(), { ...progression, allowGuests: false, cancelMarkConfinement: true, catalog: defaultCatalog });
+      assert.deepEqual(await policy(), { ...progression, allowGuests: false, cancelMarkConfinement: true, crownSummonRarity: 6, catalog: defaultCatalog });
       assert.equal(
         (await request('users/' + id, { method: 'PATCH', body: { version: '0', level: 2 } }))
           .status,

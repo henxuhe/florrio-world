@@ -478,12 +478,18 @@ void WorldInstance::update_petals(double dt, const TickTasks& tasks) {
     // the new impulse here, in the pop tick, then retain its damped velocity.
     const auto travel = impulse * (.125 * (1 - bubble_retention));
     const auto before = body->position;
-    body->position = value->petal == Petal::moon
-                         ? map_->resolve_mob_move(before, travel, value->radius)
-                         : map_->resolve_move(before, travel, value->radius);
+    const auto bounce =
+        map_->resolve_bounce(before, travel, value->radius, value->petal == Petal::moon);
+    body->position = bounce.position;
     refresh_entity_query(target);
     value->knockback_displacement += body->position - before;
-    value->knockback += impulse * bubble_retention;
+    value->bubble_bounce = true;
+    if (bounce.bounced) {
+      const double speed = (value->knockback + impulse).length();
+      value->knockback = bounce.direction * (speed * bubble_retention * 0.85);
+    } else {
+      value->knockback += impulse * bubble_retention;
+    }
   }
 
   for (const auto& [life, until] : pass.pending_burrows) {

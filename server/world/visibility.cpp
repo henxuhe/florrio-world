@@ -190,6 +190,8 @@ std::optional<WorldEntityView> WorldInstance::view(core::EntityId id) const {
       unrevivable_duration != unrevivable_duration_.end() ? unrevivable_duration->second : 0,
       value->map_pickup,
       value->assembler_recipe,
+      value->assembler_uses_remaining,
+      value->custom_assembler_recipe,
       value->npc_equipment,
       pstats ? static_cast<float>(pstats->reload_multiplier / talent.reload) : 1,
       value->card_suit,

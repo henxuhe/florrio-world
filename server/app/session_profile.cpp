@@ -384,6 +384,7 @@ wire::PlayerSettings stored_settings(store::Guests& guests, const LogicalSession
   wire::PlayerSettings result;
   result.auto_save = saved.auto_save;
   result.auto_activate_bonus = saved.auto_activate_bonus;
+  result.equip_drops = saved.equip_drops;
   result.hide_other_petals = saved.hide_other_petals;
   result.extra_fields = saved.extra_fields;
   const auto social = guests.social_settings(state.identity);
@@ -431,6 +432,7 @@ void Sessions::bind_identity(LogicalSession& state, const std::string& identity)
   state.social_settings = guests_.social_settings(identity);
   state.ui_preferences = guests_.ui_preferences(identity);
   const auto settings = guests_.settings(identity);
+  state.equip_drops = settings.equip_drops;
   state.hide_other_petals = settings.hide_other_petals;
   state.selected_loadout = static_cast<std::uint8_t>(settings.selected_loadout.value_or(0));
   state.name = guests_.name(identity);
