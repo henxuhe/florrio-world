@@ -101,6 +101,25 @@ struct ShopOffer {
   bool operator==(const ShopOffer&) const = default;
 };
 
+struct LockedShopGroup {
+  std::string signature;
+  std::int64_t rotation{};
+  std::vector<ShopOffer> offers;
+  std::size_t account_count{};
+  std::size_t half_off_count{};
+  std::vector<std::string> sample_names;
+  std::vector<std::string> sample_ids;
+};
+
+struct ShopUnlockResult {
+  bool committed{};
+  std::string error;
+  std::int64_t audit_id{};
+  std::size_t unlocked_accounts{};
+  std::size_t matched_groups{};
+  std::vector<std::string> affected_tokens;
+};
+
 struct ShopSettings {
   std::array<std::int64_t, 4> rarity_counts{2, 3, 3, 2};
   std::int64_t refresh_seconds{20 * 3600};
@@ -635,7 +654,7 @@ class Guests {
   Guest identify(const std::string& token, bool allow_create = true);
   [[nodiscard]] std::uint32_t stars(const std::string& token) const;
   // The date is computed with a fixed UTC+8 offset, independently of host TZ.
-  bool claim_daily_stars(const std::string& token, double now);
+  bool claim_daily_stars(const std::string& token, double now, std::uint32_t min_level = 0);
   [[nodiscard]] ShopState shop(const std::string& token, const core::ShopRules& rules, double now);
   AdminResult admin_refresh_shop(const std::string& actor, const core::ShopRules& rules,
                                  double now);
@@ -643,6 +662,10 @@ class Guests {
                                     const std::vector<ShopOffer>& offers,
                                     const core::ShopRules& rules, double now,
                                     bool reset_timer = false);
+  [[nodiscard]] std::vector<LockedShopGroup> admin_locked_shop_groups() const;
+  ShopUnlockResult admin_unlock_locked_shops(const std::string& actor,
+                                             const std::vector<std::string>& signatures,
+                                             const std::string& note = {});
   EconomyResult lock_shop(const std::string& token, const std::string& key, bool locked,
                           const core::ShopRules& rules, double now);
   EconomyResult buy_shop_petal(const std::string& token, const std::string& key,

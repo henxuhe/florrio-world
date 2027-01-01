@@ -72,6 +72,7 @@ void WorldInstance::mob_summon(core::EntityId entity, EntityProfile& mob, MobBra
     auto& child = profiles_.at(spawned);
     child.owner = mob.owner;
     child.owner_life = mob.owner_life;
+    child.spawn_root = mob.spawn_root.valid() ? mob.spawn_root : entity;
     if (!child.owner.valid()) announce_spawn(kind, rarity);
     auto& child_brain = mob_brains_[spawned];
     child_brain.behavior = &catalog_->mob_behavior(kind);
@@ -527,6 +528,7 @@ bool WorldInstance::hatch_ant_egg(core::EntityId egg) {
     return false;
   }
   const auto parent = found->summoner;
+  const auto spawn_root = egg_profile->spawn_root.valid() ? egg_profile->spawn_root : parent;
   const auto home = found->home;
   const auto position = egg_body->position;
   const auto rarity = egg_profile->rarity;
@@ -545,6 +547,7 @@ bool WorldInstance::hatch_ant_egg(core::EntityId egg) {
   }
   profiles_.at(soldier).owner = owner;
   profiles_.at(soldier).owner_life = life;
+  profiles_.at(soldier).spawn_root = spawn_root;
   if (!owner.valid()) announce_spawn(Mob::ant_soldier, rarity);
   auto& brain = mob_brains_[soldier];
   brain.behavior = &catalog_->mob_behavior(Mob::ant_soldier);

@@ -369,6 +369,15 @@ void Sessions::refresh_levels(std::span<const world::MobDefeat> defeats) {
       continue;
     }
     const auto level = rewards_.level(identity);
+    if (!state->login_stars_claimed) {
+      const auto cached = guests_.cached_world_settings().value;
+      const auto min_level =
+          cached && cached->daily_login_stars > 0 ? cached->gameplay_tuning.daily_stars_min_level
+                                                  : 0u;
+      if (min_level > 0 && level >= min_level) {
+        state->login_stars_day = -1;
+      }
+    }
     if (router_) {
       router_->enqueue_level(account, level);
     } else {

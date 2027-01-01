@@ -45,7 +45,9 @@ WorldInstance::WorldInstance(core::WorldInstanceId id, std::shared_ptr<const Gar
       drop_epoch_("replay-" + std::to_string(id.value()) + "-" + std::to_string(seed)),
       entity_query_index_(map_ ? map_->bounds() : core::Aabb{}, 16, 8),
       snapshot_grid_(entity_query_index_.bounds()),
-      friendly_effect_grid_(entity_query_index_.bounds()) {
+      friendly_effect_grid_(entity_query_index_.bounds()),
+      wild_mob_grid_(entity_query_index_.bounds()),
+      summon_grid_(entity_query_index_.bounds()) {
   if (!id_.valid() || !map_ || !catalog_) {
     throw std::invalid_argument("WorldInstance requires an identity, map and content catalog");
   }
@@ -404,9 +406,9 @@ void WorldInstance::rebuild_snapshot() {
   snapshot_grid_.clear();
   friendly_effect_grid_.clear();
   friendly_psionic_mobs_.clear();
-  for (const auto& [id, value] : profiles_) {
+  for_each_non_drop_profile([&](core::EntityId id, const EntityProfile& value) {
     if (!InteractionRules::in_contact_index(value, false)) {
-      continue;
+      return;
     }
     if (const auto* body = store_.find(id); body && body->alive) {
       if (value.kind == EntityKind::mob && value.owner.valid() && is_psionic_mob(value.mob)) {
@@ -415,7 +417,7 @@ void WorldInstance::rebuild_snapshot() {
       auto& grid = InteractionRules::friendly_effect(value) ? friendly_effect_grid_ : snapshot_grid_;
       grid.insert(id.slot, core::aabb_around(body->position, value.radius));
     }
-  }
+  });
 }
 
 void WorldInstance::step(double dt, const TickTasks& tasks) {

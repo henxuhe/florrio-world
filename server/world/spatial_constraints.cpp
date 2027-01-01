@@ -55,13 +55,13 @@ void WorldInstance::rebuild_entity_query_index() {
   entity_query_maximum_radius_ = 0;
   entity_query_radii_.assign(profiles_.slot_count(), 0);
   entity_query_maximum_radius_dirty_ = false;
-  for (const auto& [entity, value] : profiles_) {
+  for_each_non_drop_profile([&](core::EntityId entity, const EntityProfile& value) {
     const auto* body = store_.find(entity);
-    if (!body || !body->alive || !in_live_index(value)) continue;
+    if (!body || !body->alive || !in_live_index(value)) return;
     entity_query_index_.insert(entity.slot, core::aabb_around(body->position, value.radius));
     entity_query_radii_[entity.slot] = value.radius;
     entity_query_maximum_radius_ = std::max(entity_query_maximum_radius_, value.radius);
-  }
+  });
   entity_query_index_ready_ = true;
 }
 
@@ -236,6 +236,7 @@ void WorldInstance::resolve_body_collisions(double dt, const TickTasks& tasks) {
   if (tasks.dispatch && profiles_.slot_count() >= 1024) map_->prepare_navigation();
   auto blocks = tasks.collect<Preparation>(profiles_.slot_count(), 512,
                                            [&](std::size_t slot, Preparation& block) {
+    if (!profile_slot_is_non_drop(slot)) return;
     auto* entry = profiles_.find_slot(slot);
     if (!entry) return;
     auto& [id, value] = *entry;

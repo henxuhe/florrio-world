@@ -232,6 +232,7 @@ struct LogicalSession {
   std::shared_ptr<const Bytes> unique_cooldowns, last_unique_cooldowns;
   std::shared_ptr<const Bytes> shop_projection, last_shop_projection;
   std::int64_t login_stars_day{-1};
+  bool login_stars_claimed{};
   std::map<core::EntityId, std::uint32_t> wire_handles;
   wire::Equipment equipment{};
   std::uint8_t selected_loadout{};
@@ -480,6 +481,26 @@ class Sessions {
   [[nodiscard]] std::uint32_t drop_multiplier(core::AccountId account) const;
   [[nodiscard]] std::optional<std::string> online_map(const std::string& identity) const;
   [[nodiscard]] bool online_playing(const std::string& identity) const;
+  [[nodiscard]] std::string online_ip(const std::string& identity) const;
+  struct OnlineIpEntry {
+    std::string account;
+    std::string public_id;
+    std::string name;
+    std::string ip;
+    std::string ua;
+    std::string map;
+    bool playing{};
+  };
+  [[nodiscard]] std::vector<OnlineIpEntry> online_ip_snapshot() const;
+  [[nodiscard]] std::size_t count_other_playing_on_ip(
+      std::string_view ip, const std::string& exclude_identity) const;
+  bool try_claim_daily_stars(LogicalSession& state, double now);
+  struct SkinResetOutcome {
+    std::size_t cleared{};
+    std::size_t worlds{};
+  };
+  SkinResetOutcome reset_all_custom_flower_skins();
+  SkinResetOutcome reset_custom_flower_skin(const std::string& identity);
   [[nodiscard]] std::vector<std::string> online_identities() const;
   struct ChatSpamSummary {
     std::uint64_t chat_messages{};
@@ -727,6 +748,8 @@ class Sessions {
   std::map<std::string, HttpSocialBucket> http_social_credits_;
   std::map<std::string, HttpSocialBucket> ip_chat_credits_;
   std::map<std::string, HttpSocialBucket> ip_low_level_chat_credits_;
+  std::int64_t daily_stars_ip_day_{-1};
+  std::map<std::string, std::set<std::string>> daily_stars_ip_claims_;
   struct SpamRecord {
     std::uint64_t chat_messages{};
     std::uint64_t chat_spam_hits{};
@@ -786,7 +809,8 @@ class Sessions {
   void schedule_expiry(LogicalSession& state);
   void finalize_expired_session(const std::shared_ptr<LogicalSession>& state);
   void erase_session(const std::string& connection_token);
-  std::shared_ptr<LogicalSession> create(const std::string& account_token);
+  std::shared_ptr<LogicalSession> create(const std::string& account_token,
+                                         const std::string& client_ip = {});
   void bind_identity(LogicalSession& state, const std::string& identity);
   std::shared_ptr<LogicalSession> resume(const std::string& connection_token);
   bool current(const std::shared_ptr<LogicalSession>& state) const;

@@ -4,6 +4,7 @@
 #include "store/account_queries.hpp"
 #include "store/operations.hpp"
 #include "store/sqlite.hpp"
+#include "core/json.hpp"
 #include "core/level_stats.hpp"
 #include "core/npc_rules.hpp"
 #include "core/plinko.hpp"
@@ -990,6 +991,170 @@ AdminResult Guests::admin_set_shop_offers(const std::string& actor,
   return {true, {}, audit_id};
 }
 
+namespace {
+std::string locked_shop_signature(std::int64_t rotation, const std::vector<ShopOffer>& offers) {
+  std::string out = std::to_string(rotation) + "|";
+  for (std::size_t i = 0; i < offers.size(); ++i) {
+    if (i) out += ',';
+    out += std::to_string(offers[i].type) + ':' + std::to_string(offers[i].rarity) + ':' +
+           std::to_string(static_cast<unsigned>(offers[i].discount));
+  }
+  return out;
+}
+
+struct AccountLockedShopRow {
+  std::string account;
+  std::string name;
+  std::int64_t rotation{};
+  std::vector<ShopOffer> offers;
+};
+
+std::vector<AccountLockedShopRow> load_all_locked_shops(sqlite3* db) {
+  std::vector<AccountLockedShopRow> rows;
+  Statement query(
+      db,
+      "SELECT l.account,l.rotation,COALESCE(p.name,''),o.slot,o.type,o.rarity,o.discount "
+      "FROM locked_shops l "
+      "LEFT JOIN profiles p ON p.account=l.account "
+      "JOIN locked_shop_offers o ON o.account=l.account "
+      "ORDER BY l.account,o.slot");
+  while (query.step() == SQLITE_ROW) {
+    const auto account = column_text(query.value, 0);
+    const auto rotation = sqlite3_column_int64(query.value, 1);
+    const auto name = column_text(query.value, 2);
+    const auto type = static_cast<std::uint32_t>(sqlite3_column_int(query.value, 4));
+    const auto rarity = sqlite3_column_int(query.value, 5);
+    const auto discount = static_cast<std::uint8_t>(sqlite3_column_int(query.value, 6));
+    if (rows.empty() || rows.back().account != account) {
+      AccountLockedShopRow entry;
+      entry.account = account;
+      entry.name = name;
+      entry.rotation = rotation;
+      entry.offers.reserve(10);
+      rows.push_back(std::move(entry));
+    }
+    rows.back().offers.push_back({type, rarity, discount});
+  }
+  return rows;
+}
+}  // namespace
+
+std::vector<LockedShopGroup> Guests::admin_locked_shop_groups() const {
+  if (memory_) return {};
+  std::lock_guard lock(mutex_);
+  const auto rows = load_all_locked_shops(db_);
+  std::map<std::string, LockedShopGroup> by_sig;
+  for (const auto& row : rows) {
+    if (row.offers.empty()) continue;
+    const auto sig = locked_shop_signature(row.rotation, row.offers);
+    auto [it, inserted] = by_sig.try_emplace(sig);
+    auto& group = it->second;
+    if (inserted) {
+      group.signature = sig;
+      group.rotation = row.rotation;
+      group.offers = row.offers;
+      for (const auto& offer : row.offers) {
+        if (offer.discount == 3) ++group.half_off_count;
+      }
+    }
+    ++group.account_count;
+    if (group.sample_names.size() < 30) {
+      group.sample_names.push_back(row.name.empty() ? public_account_id(row.account) : row.name);
+      group.sample_ids.push_back(public_account_id(row.account));
+    }
+  }
+  std::vector<LockedShopGroup> out;
+  out.reserve(by_sig.size());
+  for (auto& [sig, group] : by_sig) {
+    (void)sig;
+    out.push_back(std::move(group));
+  }
+  std::sort(out.begin(), out.end(), [](const LockedShopGroup& a, const LockedShopGroup& b) {
+    if (a.account_count != b.account_count) return a.account_count > b.account_count;
+    if (a.rotation != b.rotation) return a.rotation > b.rotation;
+    return a.signature < b.signature;
+  });
+  return out;
+}
+
+ShopUnlockResult Guests::admin_unlock_locked_shops(const std::string& actor,
+                                                   const std::vector<std::string>& signatures,
+                                                   const std::string& note) {
+  if (memory_) return {false, "unavailable-in-rift"};
+  if (signatures.empty() || signatures.size() > 500) {
+    return {false, "invalid-request"};
+  }
+  std::set<std::string> wanted(signatures.begin(), signatures.end());
+  std::lock_guard lock(mutex_);
+  Transaction write(db_);
+  if (!administrator(db_, actor)) {
+    return {false, "admin-required"};
+  }
+  const auto rows = load_all_locked_shops(db_);
+  struct MatchedGroup {
+    std::int64_t rotation{};
+    std::vector<ShopOffer> offers;
+    std::vector<std::string> accounts;
+  };
+  std::map<std::string, MatchedGroup> matched;
+  for (const auto& row : rows) {
+    if (row.offers.empty()) continue;
+    const auto sig = locked_shop_signature(row.rotation, row.offers);
+    if (!wanted.contains(sig)) continue;
+    auto& group = matched[sig];
+    if (group.offers.empty()) {
+      group.rotation = row.rotation;
+      group.offers = row.offers;
+    }
+    group.accounts.push_back(row.account);
+  }
+  if (matched.empty()) {
+    return {false, "empty-update"};
+  }
+  ShopUnlockResult result;
+  result.matched_groups = matched.size();
+  std::string undo_payload = "{\"kind\":\"locked_shop_restore\",\"groups\":[";
+  bool first_group = true;
+  for (const auto& [sig, group] : matched) {
+    (void)sig;
+    if (!first_group) undo_payload += ',';
+    first_group = false;
+    undo_payload += "{\"r\":" + std::to_string(group.rotation) + ",\"o\":[";
+    for (std::size_t i = 0; i < group.offers.size(); ++i) {
+      if (i) undo_payload += ',';
+      undo_payload += '[' + std::to_string(group.offers[i].type) + ',' +
+                      std::to_string(group.offers[i].rarity) + ',' +
+                      std::to_string(static_cast<unsigned>(group.offers[i].discount)) + ']';
+    }
+    undo_payload += "],\"a\":[";
+    for (std::size_t i = 0; i < group.accounts.size(); ++i) {
+      if (i) undo_payload += ',';
+      undo_payload += core::quote_json(group.accounts[i]);
+      run(db_, "DELETE FROM locked_shops WHERE account=?1", group.accounts[i]);
+      run(db_,
+          "UPDATE profiles SET version=CASE WHEN version<9223372036854775807 THEN version+1 "
+          "ELSE version END WHERE account=?1",
+          group.accounts[i]);
+      result.affected_tokens.push_back(group.accounts[i]);
+      ++result.unlocked_accounts;
+    }
+    undo_payload += "]}";
+  }
+  undo_payload += "]}";
+  std::string summary = "精准解锁锁定商店（" + std::to_string(result.matched_groups) + " 个排版，" +
+                        std::to_string(result.unlocked_accounts) + " 人）";
+  if (!note.empty()) summary += " · " + note;
+  run(db_,
+      "INSERT INTO admin_audit_logs(actor,actor_name,action,summary,target_name,undoable,"
+      "undo_payload) SELECT ?1,COALESCE(name,''),'shop_unlock',?2,'商店',1,?3 "
+      "FROM profiles WHERE account=?1",
+      actor, summary, undo_payload);
+  result.audit_id = sqlite3_last_insert_rowid(db_);
+  write.commit();
+  result.committed = true;
+  return result;
+}
+
 EconomyResult Guests::lock_shop(const std::string& token, const std::string& key, bool locked,
                                 const core::ShopRules& rules, double now) {
   if (memory_) return TransientStore::rejected("unavailable-in-rift");
@@ -1052,10 +1217,16 @@ EconomyResult Guests::buy_shop_petal(const std::string& token, const std::string
   return write.commit(result);
 }
 
-bool Guests::claim_daily_stars(const std::string& token, double now) {
+bool Guests::claim_daily_stars(const std::string& token, double now, std::uint32_t min_level) {
   if (memory_) return false;
   if (!std::isfinite(now) || now < 0 || now >= limits::maximum_npc_time) return false;
   const auto day = static_cast<std::int64_t>(std::floor((now + 8 * 3600) / 86400));
+  std::int64_t min_exp = 0;
+  if (min_level > 1) {
+    const auto idx =
+        std::min<std::size_t>(min_level, core::level_experience_thresholds.size()) - 1;
+    min_exp = core::level_experience_thresholds[idx];
+  }
   std::lock_guard lock(mutex_);
   Transaction transaction(db_);
   // The conditional write also arbitrates independent SQLite connections. Never
@@ -1064,7 +1235,8 @@ bool Guests::claim_daily_stars(const std::string& token, double now) {
            "(SELECT daily_login_stars FROM world_settings WHERE id=1)),"
            "last_stars_day=?2,version=version+(stars<4294967295 AND "
            "(SELECT daily_login_stars FROM world_settings WHERE id=1)>0) WHERE account=?1 "
-           "AND last_stars_day<?2 AND version<9223372036854775807", token, day);
+           "AND last_stars_day<?2 AND experience>=?3 AND version<9223372036854775807",
+      token, day, min_exp);
   const bool claimed = sqlite3_changes(db_) == 1;
   transaction.commit();
   return claimed;

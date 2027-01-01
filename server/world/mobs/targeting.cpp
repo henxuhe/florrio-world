@@ -91,6 +91,9 @@ void WorldInstance::collect_mob_targets(MobTargets& candidates) {
     if (const auto* flower = profile(player.body);
         player.phase == sim::PlayerPhase::alive && body->alive && flower) {
       candidates.player_targets.push_back({body, flower, stats.aggro_multiplier});
+      if (!candidates.has_corrupted_player && candidates.interactions.corrupted(body->life)) {
+        candidates.has_corrupted_player = true;
+      }
     }
   }
   // Small groups fit in a short contiguous scan. Index larger groups once
@@ -111,33 +114,86 @@ void WorldInstance::collect_mob_targets(MobTargets& candidates) {
       candidates.indexed_visibility = std::max(candidates.indexed_visibility, player.visibility);
     }
   }
+  constexpr double kAiGridMovePad = 160.0;
+  wild_mob_grid_.clear();
+  summon_grid_.clear();
   bool has_mecha_flower = false;
-  for (const auto& [entity, candidate] : profiles_) {
-    has_mecha_flower |= candidate.mob == Mob::mecha_flower;
-    if (candidate.kind == EntityKind::mob && is_friendly_body(candidate)) {
-      candidates.summoned_targets.push_back(entity);
-    }
-    if (candidate.kind == EntityKind::petal && candidate.petal == Petal::honey &&
-        !candidate.orbit) {
+  for_each_non_drop_profile([&](core::EntityId entity, const EntityProfile& candidate) {
+    if (candidate.kind == EntityKind::mob) {
+      has_mecha_flower |= candidate.mob == Mob::mecha_flower;
+      if (is_friendly_body(candidate)) {
+        candidates.summoned_targets.push_back(entity);
+      } else if (candidate.health > 0 && candidate.mob != Mob::termite_mound &&
+                 candidate.mob != Mob::assembler) {
+        bool summonable_wild = candidate.corrupted_digger || candidate.mob == Mob::none;
+        if (!summonable_wild) {
+          const auto aggro = behavior(candidate.mob).aggro;
+          summonable_wild = aggro != MobAggro::ally && aggro != MobAggro::npc;
+        }
+        if (summonable_wild) {
+          if (const auto* body = store_.find(entity); body && body->alive) {
+            if (candidates.wild_mob_generations.empty()) {
+              candidates.wild_mob_generations.resize(profiles_.slot_count());
+            }
+            candidates.wild_mob_generations[entity.slot] = entity.generation;
+            wild_mob_grid_.insert(entity.slot,
+                                  core::aabb_around(body->position, candidate.radius + kAiGridMovePad));
+            candidates.wild_mob_grid_ready = true;
+          }
+        }
+      }
+    } else if (candidate.kind == EntityKind::petal && candidate.petal == Petal::honey &&
+               !candidate.orbit) {
       candidates.honey_targets.push_back(entity);
     }
-  }
+  });
   // Membership is frozen, positions are live. A recycled slot must not inherit
   // the eligibility of a retired target during this same AI pass.
-  if (candidates.summoned_targets.size() > 16) {
-    candidates.summon_generations.resize(profiles_.slot_count());
+  if (!candidates.summoned_targets.empty()) {
+    const bool build_teams =
+        candidates.interactions.allows_revival() && !candidates.has_corrupted_player;
+    const bool build_gen = candidates.summoned_targets.size() > 16;
+    if (build_gen) {
+      candidates.summon_generations.resize(profiles_.slot_count());
+    }
+    if (build_teams) {
+      candidates.summon_team_ids.resize(profiles_.slot_count());
+    }
+    std::uint32_t next_team_id = 1;
     for (const auto id : candidates.summoned_targets) {
-      candidates.summon_generations[id.slot] = id.generation;
+      if (build_gen) candidates.summon_generations[id.slot] = id.generation;
+      const auto* body = store_.find(id);
+      const auto* prof = profile(id);
+      if (!body || !body->alive || !prof) continue;
+      summon_grid_.insert(id.slot, core::aabb_around(body->position, prof->radius + kAiGridMovePad));
+      candidates.summon_grid_ready = true;
+      if (build_teams && prof->owner.valid()) {
+        const auto root = owner_account(prof->owner);
+        auto it = candidates.account_team_ids.find(root);
+        std::uint32_t team_id = 0;
+        if (it != candidates.account_team_ids.end()) {
+          team_id = it->second;
+        } else {
+          team_id = next_team_id++;
+          candidates.account_team_ids[root] = team_id;
+          if (squad_handler_) {
+            for (const auto member : squad_for(root)) {
+              candidates.account_team_ids[owner_account(member)] = team_id;
+            }
+          }
+        }
+        candidates.summon_team_ids[id.slot] = team_id;
+      }
     }
   }
   if (has_mecha_flower) {
-    for (const auto& [id, candidate] : profiles_) {
-      if (is_mecha_mob(candidate.mob) || !candidates.interactions.combat_mob(candidate)) continue;
+    for_each_profile_of_kind(EntityKind::mob, [&](core::EntityId id, const EntityProfile& candidate) {
+      if (is_mecha_mob(candidate.mob) || !candidates.interactions.combat_mob(candidate)) return;
       if (candidates.non_mecha_generations.empty()) {
         candidates.non_mecha_generations.resize(profiles_.slot_count());
       }
       candidates.non_mecha_generations[id.slot] = id.generation;
-    }
+    });
   }
 }
 
@@ -420,8 +476,18 @@ const sim::Body* WorldInstance::select_mob_target(MobTargets& candidates, core::
       const double extra = target_radius_factor > 1
                                ? (target_radius_factor - 1) * targets.maximum_radius() : 0;
       const auto area = core::aabb_around(body->position, radius + extra);
+      if (&generations == &candidates.summon_generations && candidates.summon_grid_ready) {
+        summon_grid_.for_each(area, [&](std::uint32_t slot) {
+          if (slot >= generations.size() || generations[slot] == 0) return;
+          const auto* other = store_.find_slot(slot);
+          if (!other || other->id.generation != generations[slot]) return;
+          if (const auto* candidate = profile(other->id)) consider(*other, *candidate);
+        });
+        return;
+      }
       targets.index().query_if(area, candidates.nearby_targets, [&](std::size_t slot) {
         if (generations.empty()) {
+          if (!profile_slot_is_kind(slot, EntityKind::mob)) return false;
           const auto* entry = profiles_.find_slot(slot);
           return entry && interactions.combat_mob(entry->second);
         }
@@ -454,45 +520,94 @@ const sim::Body* WorldInstance::select_mob_target(MobTargets& candidates, core::
     const auto anchor = owner_body && owner_body->alive ? owner_body->position : body->position;
     double best = std::numeric_limits<double>::max();
     int best_priority = std::numeric_limits<int>::max();
+    std::uint32_t best_slot = std::numeric_limits<std::uint32_t>::max();
     const bool prioritizes_mobs =
         mob.owner.valid() &&
         (mob.mob == Mob::ant_soldier || mob.mob == Mob::termite_soldier || mob.mob == Mob::beetle);
+    std::uint32_t my_team_id = 0;
+    if (!candidates.summon_team_ids.empty() && mob.owner.valid()) {
+      if (entity.slot < candidates.summon_team_ids.size()) {
+        my_team_id = candidates.summon_team_ids[entity.slot];
+      }
+      if (my_team_id == 0) {
+        if (const auto it = candidates.account_team_ids.find(owner_account(mob.owner));
+            it != candidates.account_team_ids.end()) {
+          my_team_id = it->second;
+        }
+      }
+    }
+    const bool check_pvp_players =
+        !interactions.allows_revival() || candidates.has_corrupted_player;
+    const auto evaluate_candidate = [&](core::Vec2 query_center, const sim::Body& other,
+                                        const EntityProfile& candidate_profile) {
+      if (!other.alive || candidate_profile.health <= 0 ||
+          !interactions.summon_target(mob, candidate_profile)) {
+        return;
+      }
+      const double query_distance = (other.position - query_center).length();
+      if (query_distance >= radius) {
+        return;
+      }
+      const double owner_distance = (other.position - anchor).length();
+      const auto aggression = prioritizes_mobs && candidate_profile.mob != Mob::none
+                                  ? behavior(candidate_profile.mob).aggro
+                                  : MobAggro::passive;
+      const int priority = !prioritizes_mobs                    ? 0
+                           : aggression == MobAggro::aggressive ? 0
+                           : aggression == MobAggro::neutral    ? 1
+                                                                : 2;
+      const bool better =
+          priority < best_priority ||
+          (priority == best_priority &&
+           (owner_distance < best ||
+            (owner_distance == best && other.id.slot < best_slot)));
+      if (better && visible_target(other, candidate_profile)) {
+        best = owner_distance;
+        best_priority = priority;
+        best_slot = other.id.slot;
+        brain.target = other.id;
+        brain.aggro = true;
+        brain.memory_until = elapsed_ + aggro_memory;
+      }
+    };
     const auto consider_summon_candidates = [&](core::Vec2 query_center) {
-      targets.index().query_if(core::aabb_around(query_center, radius), candidates.nearby_targets,
-                               [&](std::size_t slot) {
-        const auto* entry = profiles_.find_slot(slot);
-        return entry && (entry->second.kind == EntityKind::player ||
-                         entry->second.kind == EntityKind::mob);
-      });
-      for (const auto slot : candidates.nearby_targets) {
-        const auto* other = store_.find_slot(slot);
-        if (!other || !other->alive) {
-          continue;
-        }
-        const auto* candidate_profile = profile(other->id);
-        if (!candidate_profile || candidate_profile->health <= 0 ||
-            !interactions.summon_target(mob, *candidate_profile)) {
-          continue;
-        }
-        const double query_distance = (other->position - query_center).length();
-        if (query_distance >= radius) {
-          continue;
-        }
-        const double owner_distance = (other->position - anchor).length();
-        const auto aggression = prioritizes_mobs && candidate_profile->mob != Mob::none
-                                    ? behavior(candidate_profile->mob).aggro
-                                    : MobAggro::passive;
-        const int priority = !prioritizes_mobs                    ? 0
-                             : aggression == MobAggro::aggressive ? 0
-                             : aggression == MobAggro::neutral    ? 1
-                                                                  : 2;
-        if ((priority < best_priority || (priority == best_priority && owner_distance < best)) &&
-            visible_target(*other, *candidate_profile)) {
-          best = owner_distance;
-          best_priority = priority;
-          brain.target = other->id;
-          brain.aggro = true;
-          brain.memory_until = elapsed_ + aggro_memory;
+      const auto area = core::aabb_around(query_center, radius);
+      if (candidates.wild_mob_grid_ready) {
+        wild_mob_grid_.for_each(area, [&](std::uint32_t slot) {
+          if (slot >= candidates.wild_mob_generations.size()) return;
+          const auto gen = candidates.wild_mob_generations[slot];
+          if (gen == 0) return;
+          const auto* other = store_.find_slot(slot);
+          if (!other || other->id.generation != gen) return;
+          if (const auto* candidate_profile = profile(other->id)) {
+            evaluate_candidate(query_center, *other, *candidate_profile);
+          }
+        });
+      }
+      if (candidates.summon_grid_ready) {
+        const bool has_teams = my_team_id != 0 && !candidates.summon_team_ids.empty();
+        summon_grid_.for_each(area, [&](std::uint32_t slot) {
+          if (has_teams && slot < candidates.summon_team_ids.size() &&
+              candidates.summon_team_ids[slot] == my_team_id) {
+            return;
+          }
+          const auto* other = store_.find_slot(slot);
+          if (!other) return;
+          if (const auto* candidate_profile = profile(other->id)) {
+            evaluate_candidate(query_center, *other, *candidate_profile);
+          }
+        });
+      }
+      if (check_pvp_players) {
+        if (candidates.player_targets.size() >= 32) {
+          snapshot_grid_.for_each(area, [&](std::uint32_t idx) {
+            const auto& pt = candidates.player_targets[idx];
+            evaluate_candidate(query_center, *pt.body, *pt.profile);
+          });
+        } else {
+          for (const auto& pt : candidates.player_targets) {
+            evaluate_candidate(query_center, *pt.body, *pt.profile);
+          }
         }
       }
     };

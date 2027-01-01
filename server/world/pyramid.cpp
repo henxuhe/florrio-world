@@ -249,6 +249,8 @@ void WorldInstance::reset_pyramid() {
   entity_query_maximum_radius_dirty_ = false;
   snapshot_grid_ = core::SnapshotGrid(map_->bounds());
   friendly_effect_grid_ = core::SnapshotGrid(map_->bounds());
+  wild_mob_grid_ = core::SnapshotGrid(map_->bounds());
+  summon_grid_ = core::SnapshotGrid(map_->bounds());
   interest_grid_.reset();
   pyramid_light_index_.reset();
   pyramid_light_dirty_ = true;

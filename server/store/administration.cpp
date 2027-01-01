@@ -2079,6 +2079,36 @@ UndoResult Guests::admin_undo_audit(const std::string& actor, std::int64_t id, d
       run(db_, "UPDATE guests SET is_admin=?2 WHERE token=?1", account, prev_is_admin ? 1 : 0);
       result.affected_tokens.push_back(account);
       result.restored_accounts = 1;
+    } else if (kind == "locked_shop_restore") {
+      for (const auto& group : payload.at("groups").items()) {
+        const auto rotation = group.at("r").as_integer();
+        std::vector<ShopOffer> offers;
+        for (const auto& entry : group.at("o").items()) {
+          offers.push_back({static_cast<std::uint32_t>(entry.at(0).as_integer()),
+                            static_cast<int>(entry.at(1).as_integer()),
+                            static_cast<std::uint8_t>(entry.at(2).as_integer())});
+        }
+        if (offers.empty()) continue;
+        for (const auto& acc_val : group.at("a").items()) {
+          const auto& account = acc_val.as_string();
+          if (!has_profile(db_, account)) continue;
+          run(db_, "DELETE FROM locked_shops WHERE account=?1", account);
+          run(db_, "INSERT INTO locked_shops(account,rotation) VALUES(?1,?2)", account, rotation);
+          for (std::size_t slot = 0; slot < offers.size(); ++slot) {
+            const auto& offer = offers[slot];
+            run(db_,
+                "INSERT INTO locked_shop_offers(account,slot,type,rarity,discount) "
+                "VALUES(?1,?2,?3,?4,?5)",
+                account, slot, offer.type, offer.rarity, offer.discount);
+          }
+          run(db_,
+              "UPDATE profiles SET version=CASE WHEN version<9223372036854775807 THEN version+1 "
+              "ELSE version END WHERE account=?1",
+              account);
+          result.affected_tokens.push_back(account);
+          ++result.restored_accounts;
+        }
+      }
     } else if (kind == "starter_restore") {
       run(db_,
           "UPDATE starter_grant_config SET version=CASE WHEN version<9223372036854775807 "

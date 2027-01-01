@@ -931,6 +931,56 @@ void queue_dedup_prevents_single_account_dos_and_logs_saturation() {
   check(saturated.flower_skin(attacker) == 0 && saturated.flower_skin(innocent) == 0,
         "clear_all_custom_flower_skins must reset every account on the map");
 }
+
+void despawn_mobs_removes_queen_eggs_and_hatched_soldiers() {
+  namespace w = florr::world;
+  w::WorldInstance world(core::WorldInstanceId(23), garden(), 93, content_catalog());
+  const core::AccountId bait(8801);
+  const core::ConnectionId bait_conn(8801);
+  world.enqueue_level(bait, 100);
+  world.enqueue_join(bait, bait_conn);
+  world.step(.05);
+  const auto* player = world.players().find_account(bait);
+  check(player != nullptr, "bait player must exist");
+  const auto* pbody = player ? world.bodies().find(player->body) : nullptr;
+  check(pbody != nullptr, "bait body must exist");
+  if (!pbody) return;
+  const auto queen_pos = pbody->position + core::Vec2{220, 0};
+  const auto batch = world.spawn_mobs_at_tracked(w::Mob::ant_queen, w::Rarity::common, queen_pos, 1);
+  check(batch.entities.size() == 1, "tracked queen spawn must return 1 entity");
+  if (batch.entities.empty()) return;
+  const auto queen_id = batch.entities.front();
+
+  // Step until the Queen Ant lays eggs and at least one hatches into an Ant Soldier.
+  bool saw_egg = false;
+  bool saw_soldier = false;
+  for (int i = 0; i < 160; ++i) {
+    world.step(.05);
+    world.bodies().for_each([&](const sim::Body& body) {
+      const auto* prof = world.profile(body.id);
+      if (!prof || prof->kind != w::EntityKind::mob) return;
+      if (prof->mob == w::Mob::ant_egg && prof->spawn_root == queen_id) saw_egg = true;
+      if (prof->mob == w::Mob::ant_soldier && prof->spawn_root == queen_id) saw_soldier = true;
+    });
+    if (saw_egg && saw_soldier) break;
+  }
+  check(saw_egg && saw_soldier,
+        "Queen Ant must lay Ant Eggs and hatch Ant Soldiers carrying spawn_root == queen_id");
+
+  // Even after erasing the Queen Ant head itself, despawn_mobs({queen_id}) must
+  // still clean up all remaining eggs and hatched Ant Soldiers!
+  world.erase_entity(queen_id);
+  const auto cleared = world.despawn_mobs(batch.entities);
+  check(cleared >= 1, "despawn_mobs must remove hatched descendants even if Queen already died");
+  std::size_t leftovers = 0;
+  world.bodies().for_each([&](const sim::Body& body) {
+    const auto* prof = world.profile(body.id);
+    if (prof && prof->kind == w::EntityKind::mob && prof->spawn_root == queen_id) {
+      ++leftovers;
+    }
+  });
+  check(leftovers == 0, "no eggs or hatched soldiers from undone Queen Ant may remain alive");
+}
 }  // namespace
 
 int main() {
@@ -953,6 +1003,7 @@ int main() {
     rotation_control_lifecycle();
     split_sync_preserves_interest_visibility();
     queue_dedup_prevents_single_account_dos_and_logs_saturation();
+    despawn_mobs_removes_queen_eggs_and_hatched_soldiers();
   } catch (const std::exception& error) {
     std::cerr << "world test threw: " << error.what() << '\n';
     return 1;

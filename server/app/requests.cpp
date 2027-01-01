@@ -423,6 +423,23 @@ void Session::handle_request(const wire::ClientRequest& request, Feedback& feedb
           feedback.reject("too-many-transitions");
           return;
         }
+        if (!state_->administrator && !state_->client_ip.empty()) {
+          const auto cached = sessions_.guests_.cached_world_settings().value;
+          const auto max_per_ip = cached ? cached->gameplay_tuning.max_playing_per_ip : 0u;
+          if (max_per_ip > 0 &&
+              sessions_.count_other_playing_on_ip(state_->client_ip, state_->identity) >=
+                  max_per_ip) {
+            const bool zh = state_->language.starts_with("zh");
+            feedback.send(wire::notice_command(
+                zh ? ("[系统] 当前 IP 同时在图账号数已达上限（" + std::to_string(max_per_ip) +
+                      "），请先退出其他小号再进入。")
+                   : ("[System] Concurrent playing accounts from this IP reached the limit (" +
+                      std::to_string(max_per_ip) + ")."),
+                {255, 130, 120}));
+            feedback.reject("ip-playing-limit");
+            return;
+          }
+        }
         if (!sessions_.join_rift(*state_)) {
           feedback.reject("rift-match-unavailable");
           return;

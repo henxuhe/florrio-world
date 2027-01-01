@@ -850,8 +850,7 @@ void Sessions::publish(std::span<Publication> batch, const PublishOptions& optio
         if (auto admission = guests_.try_write_access()) {
           session.settle_equipment_slots();
           if (publish_day > state.login_stars_day) {
-            guests_.claim_daily_stars(state.identity, publish_now);
-            state.login_stars_day = publish_day;
+            try_claim_daily_stars(state, publish_now);
           }
         }
       }
