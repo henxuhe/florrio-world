@@ -749,6 +749,26 @@ void drop_layout_and_merging() {
   require(diagonal.world.view(outside)->drop_count == 1 &&
               diagonal.world.view(corner)->drop_count == 1,
           "Merge broad-phase candidates must still pass the circular distance check");
+
+  RewardFixture budgeted;
+  auto& budget_world = budgeted.world;
+  constexpr std::size_t burst_drop_count = 1200;
+  for (std::size_t index = 0; index < burst_drop_count; ++index) {
+    budget_world.spawn_drop(w::Petal::basic, w::Rarity::common, off_map, core::AccountId(7));
+  }
+  budget_world.step(.1);
+  require(budget_world.drops().size() >= burst_drop_count - 512,
+          "A large drop merge burst must be capped to 512 source drops per tick");
+  for (unsigned tick = 0; tick < 8 && budget_world.drops().size() > 1; ++tick) {
+    const auto before_tick = budget_world.drops().size();
+    budget_world.step(.1);
+    require(before_tick - budget_world.drops().size() <= 512,
+            "Resumed drop merges must keep the per-tick work budget");
+  }
+  require(budget_world.drops().size() == 1 &&
+              budget_world.drops().front().count == burst_drop_count &&
+              budget_world.view(budget_world.drops().front().entity)->drop_count == burst_drop_count,
+          "Budgeted drop merging must eventually preserve the full stack quantity");
 }
 
 void account_rewards(const std::filesystem::path& path) {
