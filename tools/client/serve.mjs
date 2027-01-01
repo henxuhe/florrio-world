@@ -414,6 +414,7 @@ export async function startWorldHost({
       }
       try {
         const delaySeconds = body.delaySeconds === undefined ? 10 : Number(body.delaySeconds);
+        const reason = typeof body.reason === 'string' ? body.reason.trim().slice(0, 160) : '';
         const started = updater.start({
           delaySeconds,
           backupDatabase: body.backupDatabase !== false,
@@ -421,6 +422,7 @@ export async function startWorldHost({
           ignoreMirrorLag: body.ignoreMirrorLag === true,
           skipCdnWait: body.skipCdnWait === true,
           forceRebuild: body.forceRebuild === true,
+          reason,
           authHeader,
           actor: 'admin-ui',
         });
