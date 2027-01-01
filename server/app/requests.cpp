@@ -571,7 +571,9 @@ void Session::handle_request(const wire::ClientRequest& request, Feedback& feedb
         offer.type = fields.varuint();
         if (offer.type) offer.rarity = fields.u8();
         const auto discount = fields.varuint();
-        if (discount > wire::limits::maximum_shop_discount || !fields.empty()) {
+        if (discount > wire::limits::maximum_shop_discount ||
+            !wire::limits::is_valid_shop_discount(static_cast<std::uint8_t>(discount)) ||
+            !fields.empty()) {
           feedback.reject("invalid-shop-purchase");
           break;
         }

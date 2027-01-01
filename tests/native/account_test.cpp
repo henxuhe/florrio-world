@@ -165,7 +165,7 @@ void token_migration(const std::filesystem::path& path) {
     florr::store::Guests guests(path);
     require(guests.account_for_token(original) == original &&
                 guests.account_token("MigratePetal", "old-password").token == original &&
-                scalar(path, "PRAGMA user_version") == 54,
+                scalar(path, "PRAGMA user_version") == 55,
             "Schema 45 upgrade must preserve existing credentials");
     replacement = guests.reset_password(original, "new-password").token;
   }
@@ -331,7 +331,7 @@ void migration(const std::filesystem::path& path) {
                 guests.register_account("NewAccount", "example-password").success &&
                 guests.world_settings().allow_guests &&
                 guests.world_settings().base_drop_multiplier == 1 &&
-                scalar(path, "PRAGMA user_version") == 54 &&
+                scalar(path, "PRAGMA user_version") == 55 &&
                 scalar(path, "SELECT count(*) FROM schema_migrations WHERE version=15") == 1,
             "Schema 14 migration must preserve existing accounts without inventing passwords");
   }
@@ -403,7 +403,7 @@ void drop_settings_migration(const std::filesystem::path& path) {
     require(migrated.has_account(account) && migrated.is_admin(account) &&
                 migrated.world_settings().version == 1 && !migrated.world_settings().allow_guests &&
                 migrated.world_settings().base_drop_multiplier == 1 &&
-                scalar(path, "PRAGMA user_version") == 54 &&
+                scalar(path, "PRAGMA user_version") == 55 &&
                 scalar(path, "SELECT count(*) FROM schema_migrations WHERE version=18") == 1,
             "Schema 17 upgrades must default to 1x and preserve policy, version and accounts");
     require(migrated.admin_update_settings(account, 1, false, 4294967295LL).committed &&
@@ -634,7 +634,7 @@ void squad_settings_migration(const std::filesystem::path& path) {
             migrated.world_settings().squad_level_limit == 20 &&
             migrated.world_settings().version == 3 && !migrated.world_settings().allow_guests &&
             migrated.world_settings().base_drop_multiplier == 5 &&
-            scalar(path, "PRAGMA user_version") == 54 &&
+            scalar(path, "PRAGMA user_version") == 55 &&
             scalar(path, "SELECT count(*) FROM schema_migrations WHERE version=26") == 1 &&
             migrated.admin_update_settings(account, 3, false, 5, std::nullopt, 319).committed,
         "Schema 25 migration must seed the old limit and preserve policy, version and accounts");
@@ -1126,6 +1126,110 @@ void http_ban_rate_limit_and_public_id_index(const std::filesystem::path& path) 
           "100% configured craft chance must succeed even on a 0.9999 roll");
   tuning.craft_chances[0] = 1.5;
   require(!tuning.valid(), "Craft probabilities above 1.0 must be rejected");
+
+  // 8. Admin forced password reset (token rotation + passkey cleanup + audit secrecy) & login brute-force throttle.
+  const auto member_public_id = florr::store::public_account_id(member);
+  const auto member_initial_login =
+      guests.account_token("SecMember", "member-password");
+  require(member_initial_login.success && !member_initial_login.token.empty(),
+          "Member initial password login must succeed before admin reset");
+  require(guests.add_passkey({"cred-reset-test-1", member, "pk-reset-test-1", member_public_id,
+                              -7, 0}),
+          "Bind passkey to member before admin password reset");
+  const auto detail_before = florr::net::handle_admin_request(
+      "GET", "/world/admin/users/" + member_public_id, bearer(admin), "application/json", "",
+      guests, sessions, catalog, [] { return "{}"; });
+  require(detail_before.status == 200, "Admin user detail GET must succeed");
+  const auto detail_before_json = florr::core::parse_json(detail_before.body);
+  require(detail_before_json.at("hasPassword").as_bool() &&
+              detail_before_json.at("passkeyCount").as_integer() == 1,
+          "Admin user detail must report hasPassword=true and passkeyCount=1");
+
+  const auto self_reset = florr::net::handle_admin_request(
+      "POST", "/world/admin/users/" + florr::store::public_account_id(admin) + "/reset-password",
+      bearer(admin), "application/json", R"({"password":"SelfReset#2027"})", guests, sessions,
+      catalog, [] { return "{}"; });
+  require(self_reset.status == 400 &&
+              florr::core::parse_json(self_reset.body).at("error").as_string() ==
+                  "cannot-reset-self-password",
+          "Admin must not force-reset own password via admin endpoint");
+
+  const auto short_reset = florr::net::handle_admin_request(
+      "POST", "/world/admin/users/" + member_public_id + "/reset-password", bearer(admin),
+      "application/json", R"({"password":"short"})", guests, sessions, catalog,
+      [] { return "{}"; });
+  require(short_reset.status == 400 &&
+              florr::core::parse_json(short_reset.body).at("error").as_string() ==
+                  "invalid-password",
+          "Admin password reset must enforce password length");
+
+  const auto member_access = guests.account_access(member);
+  require(!member_access.revoked(), "Account access must start active");
+  const auto forced_reset = florr::net::handle_admin_request(
+      "POST", "/world/admin/users/" + member_public_id + "/reset-password", bearer(admin),
+      "application/json",
+      R"({"password":"AdminReset#2027","clearPasskeys":true,"note":"victim recovery"})", guests,
+      sessions, catalog, [] { return "{}"; });
+  require(forced_reset.status == 200, "Admin forced password reset must succeed");
+  const auto forced_json = florr::core::parse_json(forced_reset.body);
+  require(forced_json.at("saved").as_bool() && forced_json.at("clearedPasskeys").as_integer() == 1 &&
+              forced_json.at("auditId").as_integer() > 0,
+          "Admin forced password reset must report cleared passkeys and auditId");
+  require(member_access.revoked(), "Admin forced password reset must revoke active account access");
+  require(guests.account_for_token(member_initial_login.token).empty(),
+          "Admin forced password reset must invalidate previous login token");
+  require(guests.passkey_count(member) == 0,
+          "Admin forced password reset with clearPasskeys must delete bound passkeys");
+  require(!guests.account_token("SecMember", "member-password").success,
+          "Old password must stop working after admin forced reset");
+  const auto member_new_login = guests.account_token("SecMember", "AdminReset#2027");
+  require(member_new_login.success && member_new_login.token != member_initial_login.token,
+          "New password must log in and issue a rotated token");
+  const auto reset_audit = guests.admin_audit_record(forced_json.at("auditId").as_integer());
+  require(reset_audit && reset_audit->action == "reset_password" && !reset_audit->undoable &&
+              reset_audit->summary.find("AdminReset#2027") == std::string::npos &&
+              reset_audit->undo_payload.empty(),
+          "Admin password reset audit must never store plaintext password");
+
+  // 9. Login brute-force throttle: 6 failures per (ip, user) -> 429; valid login from another IP works;
+  //    15 failures across IPs for same username -> 429.
+  florr::net::RegistrationGuard login_guard;
+  for (int i = 0; i < 6; ++i) {
+    const auto fail = florr::net::handle_account_request(
+        "POST", "/world/accounts/token", "application/json",
+        R"({"username":"SecMember","password":"wrong-password-1"})", guests, login_guard, &catalog,
+        "203.0.113.10");
+    require(fail.status == 401, "First 6 wrong-password attempts return 401");
+  }
+  const auto throttled = florr::net::handle_account_request(
+      "POST", "/world/accounts/token", "application/json",
+      R"({"username":"secmember","password":"AdminReset#2027"})", guests, login_guard, &catalog,
+      "203.0.113.10");
+  require(throttled.status == 429 &&
+              florr::core::parse_json(throttled.body).at("error").as_string() ==
+                  "too-many-requests" &&
+              florr::core::parse_json(throttled.body).at("retryAfter").as_integer() >= 1,
+          "7th login attempt from same IP for same username must be throttled with 429");
+  const auto clean_ip_ok = florr::net::handle_account_request(
+      "POST", "/world/accounts/token", "application/json",
+      R"({"username":"SecMember","password":"AdminReset#2027"})", guests, login_guard, &catalog,
+      "203.0.113.11");
+  require(clean_ip_ok.status == 200,
+          "Legitimate login from another IP must still succeed below global user threshold");
+  for (int i = 0; i < 9; ++i) {
+    const std::string ip = "203.0.113." + std::to_string(20 + i);
+    const auto fail = florr::net::handle_account_request(
+        "POST", "/world/accounts/token", "application/json",
+        R"({"username":"SecMember","password":"wrong-password-2"})", guests, login_guard, &catalog,
+        ip);
+    require(fail.status == 401, "Failures below cross-IP threshold return 401");
+  }
+  const auto cross_ip_throttled = florr::net::handle_account_request(
+      "POST", "/world/accounts/token", "application/json",
+      R"({"username":"SecMember","password":"AdminReset#2027"})", guests, login_guard, &catalog,
+      "203.0.113.99");
+  require(cross_ip_throttled.status == 429,
+          "15 failed attempts across IPs for same username must throttle distributed brute force");
 }
 }  // namespace
 

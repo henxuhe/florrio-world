@@ -4,8 +4,10 @@
 #include "core/json.hpp"
 #include "core/level_stats.hpp"
 #include "core/npc_rules.hpp"
+#include "core/rng.hpp"
 #include "store/account_queries.hpp"
 #include "store/operations.hpp"
+#include "store/password.hpp"
 #include "store/sqlite.hpp"
 
 #include <algorithm>
@@ -2235,13 +2237,88 @@ AdminResult Guests::admin_set_name(const std::string& actor, const std::string& 
   return {true, {}, audit_id};
 }
 
+Guests::AdminPasswordResetResult Guests::admin_reset_password(const std::string& actor,
+                                                              const std::string& account,
+                                                              const std::string& password,
+                                                              bool clear_passkeys,
+                                                              const std::string& note) {
+  if (memory_) return {false, "unavailable-in-rift", 0, 0, {}};
+  if (!valid_password(password)) return {false, "invalid-password", 0, 0, {}};
+  if (account == actor) return {false, "cannot-reset-self-password", 0, 0, {}};
+  {
+    std::lock_guard lock(mutex_);
+    if (!administrator(db_, actor)) return {false, "admin-required", 0, 0, {}};
+    if (!has_profile(db_, account)) return {false, "unknown-user", 0, 0, {}};
+  }
+  // Derive scrypt verifier outside the shared store lock.
+  const auto verifier = hash_password(password);
+  std::lock_guard lock(mutex_);
+  if (!administrator(db_, actor)) return {false, "admin-required", 0, 0, {}};
+  if (!has_profile(db_, account)) return {false, "unknown-user", 0, 0, {}};
+  Transaction transaction(db_);
+  run(db_,
+      "INSERT INTO account_passwords(account,scheme,salt,digest) VALUES(?1,'scrypt/1',?2,?3) "
+      "ON CONFLICT(account) DO UPDATE SET scheme=excluded.scheme,salt=excluded.salt,"
+      "digest=excluded.digest",
+      account, verifier.salt, verifier.digest);
+  std::string replacement;
+  do {
+    replacement = core::random_token();
+    Statement taken(db_,
+                    "SELECT 1 FROM guests WHERE token=?1 UNION ALL "
+                    "SELECT 1 FROM account_tokens WHERE token=?1",
+                    replacement);
+    if (taken.step() != SQLITE_ROW) break;
+  } while (true);
+  run(db_,
+      "INSERT INTO account_tokens(account,token) VALUES(?1,?2) "
+      "ON CONFLICT(account) DO UPDATE SET token=excluded.token",
+      account, replacement);
+  std::uint32_t cleared_passkeys = 0;
+  if (clear_passkeys) {
+    run(db_, "DELETE FROM passkeys WHERE account=?1", account);
+    cleared_passkeys = static_cast<std::uint32_t>(sqlite3_changes(db_));
+  }
+  run(db_,
+      "UPDATE profiles SET version=CASE WHEN version<9223372036854775807 THEN version+1 "
+      "ELSE version END WHERE account=?1",
+      account);
+  const auto target_name = profile_name(db_, account);
+  std::string summary = "管理员强制重设密码（已轮换登录 Token";
+  if (clear_passkeys) {
+    if (cleared_passkeys > 0) {
+      summary += "，并清除 " + std::to_string(cleared_passkeys) + " 个 Passkey";
+    } else {
+      summary += "，无绑定 Passkey";
+    }
+  } else {
+    summary += "，保留原有 Passkey";
+  }
+  summary += "）";
+  if (!note.empty()) summary += " · " + note;
+  const auto audit_id = insert_audit_row(db_, actor, "reset_password", summary,
+                                         public_account_id(account), target_name, false, "");
+  {
+    std::lock_guard cache_lock(operations_->mutex);
+    transaction.commit();
+    const auto found = operations_->account_access.find(account);
+    if (found != operations_->account_access.end()) {
+      if (auto valid = found->second.lock()) {
+        valid->store(false);
+      }
+      operations_->account_access.erase(found);
+    }
+  }
+  return {true, {}, static_cast<std::uint64_t>(audit_id), cleared_passkeys, target_name};
+}
+
 AdminResult Guests::admin_lock_player_shop(const std::string& actor, const std::string& account,
                                            const std::vector<ShopOffer>& offers) {
   if (memory_) return {false, "unavailable-in-rift", 0};
   if (offers.size() != 10) return {false, "invalid-shop-offers", 0};
   for (const auto& offer : offers) {
     if (offer.type < 1 || offer.type > limits::maximum_petal_type ||
-        offer.rarity < 4 || offer.rarity > 7 || offer.discount > 3) {
+        offer.rarity < 4 || offer.rarity > 7 || !limits::is_valid_shop_discount(offer.discount)) {
       return {false, "invalid-shop-offers", 0};
     }
   }

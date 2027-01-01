@@ -73,9 +73,11 @@
           <button id="users-tab" type="button" aria-pressed="true">
             用户 <span id="tab-online-badge" class="tab-badge" hidden>0</span>
           </button>
+          <button id="shop-tab" type="button" aria-pressed="false">商店</button>
           <button id="broadcast-tab" type="button" aria-pressed="false">全服发放</button>
           <button id="spawn-tab" type="button" aria-pressed="false">刷怪</button>
           <button id="notices-tab" type="button" aria-pressed="false">系统通知</button>
+          <span class="tabs-sep" aria-hidden="true"></span>
           <button id="settings-tab" type="button" aria-pressed="false">全局设置</button>
           <button id="ops-tab" type="button" aria-pressed="false">运维控制</button>
           <button id="audit-tab" type="button" aria-pressed="false">操作记录</button>
@@ -182,6 +184,7 @@
                     <option value="10">10</option>
                     <option value="20">20</option>
                     <option value="50">50</option>
+                    <option value="100">100</option>
                   </select>
                 </label>
                 <nav class="users-pagination" aria-label="用户分页">
@@ -306,6 +309,55 @@
                   <p id="ban-status" class="message" role="status" hidden></p>
                 </form>
 
+                <form id="password-reset-form" class="password-reset-panel editor-card">
+                  <fieldset id="password-reset-fields">
+                    <div class="section-heading">
+                      <h3>密码与会话安全</h3>
+                      <span id="password-auth-pill" class="auth-status-pill"></span>
+                    </div>
+                    <p id="password-reset-hint" class="muted password-reset-hint">
+                      强制改密会立即轮换登录 Token 并踢出该账号所有在线会话；审计记录不保存明文密码。
+                    </p>
+                    <div class="password-reset-row">
+                      <input
+                        id="admin-reset-password"
+                        type="password"
+                        autocomplete="new-password"
+                        minlength="8"
+                        maxlength="128"
+                        placeholder="输入新密码（8~128 字节）"
+                        aria-label="管理员重设的新密码"
+                        required
+                      />
+                      <button id="admin-reset-pw-toggle" class="chip-btn" type="button" aria-pressed="false">显示</button>
+                      <button id="admin-reset-pw-gen" class="chip-btn accent" type="button" title="生成 12 位高强度随机密码">随机生成</button>
+                      <button id="admin-reset-pw-copy" class="chip-btn" type="button" title="复制新密码">复制</button>
+                    </div>
+                    <input
+                      id="admin-reset-pw-note"
+                      class="password-reset-note"
+                      type="text"
+                      maxlength="120"
+                      placeholder="备注（可选，记入操作记录，如：协助玩家找回被盗账号）"
+                      aria-label="强制改密备注"
+                    />
+                    <label class="checkbox password-reset-check">
+                      <input id="admin-reset-clear-passkeys" type="checkbox" checked />
+                      同时清除该账号绑定的 Passkey（防止盗号者凭 Passkey 回登）
+                    </label>
+                    <div class="save-row compact-save">
+                      <button id="admin-reset-pw-submit" class="danger" type="submit">强制改密并踢出旧会话</button>
+                    </div>
+                  </fieldset>
+                  <div id="admin-reset-pw-result" class="password-reset-result" hidden>
+                    <span class="muted">已生效的新密码：</span>
+                    <code id="admin-reset-pw-output" class="mono"></code>
+                    <button id="admin-reset-pw-copy-out" class="chip-btn accent" type="button">复制发给玩家</button>
+                    <button id="admin-reset-pw-dismiss" class="chip-btn" type="button">隐藏</button>
+                  </div>
+                  <p id="password-reset-status" class="message" role="status" hidden></p>
+                </form>
+
                 <form id="user-form">
                   <fieldset id="user-fields">
                     <div class="editor-card profile-grid">
@@ -418,6 +470,257 @@
               </div>
             </aside>
           </div>
+        </section>
+
+        <!-- ==================== SHOP MANAGEMENT VIEW ==================== -->
+        <section id="shop-view" hidden>
+          <div class="section-heading view-heading">
+            <div>
+              <h2>商店管理</h2>
+              <p class="muted">直观编辑实时商店 10 格在售商品（直接按 1%～100% 设定售价比例，如 50% = 半价、100% = 原价）、精准解锁玩家锁定商店、按花瓣或单个稀有度自由定价，以及配置商店轮换规则。</p>
+            </div>
+            <div class="shop-view-header-actions">
+              <button id="shop-view-refresh-now" type="button">立即随机刷新商店</button>
+            </div>
+          </div>
+
+          <nav class="section-nav-pills" aria-label="商店模块快捷跳转">
+            <a href="#shop-live-card" class="section-pill">实时在售（10 格）</a>
+            <a href="#locked-shops-section" class="section-pill">已锁定排版 <span id="shop-nav-locked-count" class="count-pill"></span></a>
+            <a href="#shop-pricing-card" class="section-pill">花瓣自由定价</a>
+            <a href="#settings-card-shop-rules" class="section-pill">轮换规则</a>
+          </nav>
+
+          <p id="shop-view-refresh-status" class="message" role="status" hidden></p>
+
+          <section id="shop-live-card" class="card shop-section-card">
+            <div class="section-heading">
+              <div>
+                <h3>实时商店在售商品 <span class="muted">点击任意卡片即可可视化更换花瓣与稀有度</span></h3>
+                <p id="shop-live-meta" class="muted">正在载入当前在售商品…</p>
+              </div>
+              <div class="shop-live-toolbar">
+                <div class="quick-chips" aria-label="全格批量设定售价比例">
+                  <span class="muted">批量售价：</span>
+                  <button type="button" class="chip-btn" data-shop-all-discount="0">全 100% (原价)</button>
+                  <button type="button" class="chip-btn" data-shop-all-discount="1">全 90%</button>
+                  <button type="button" class="chip-btn" data-shop-all-discount="2">全 80%</button>
+                  <button type="button" class="chip-btn accent" data-shop-all-discount="3">全 50%</button>
+                  <span class="shop-batch-custom-disc">
+                    <input
+                      id="shop-all-custom-discount"
+                      type="number"
+                      min="1"
+                      max="100"
+                      step="1"
+                      placeholder="1~100"
+                      aria-label="批量自定义售价百分比（1~100%）"
+                    />
+                    <span class="muted">% 价</span>
+                    <button id="apply-shop-all-custom-discount" class="chip-btn" type="button">全设定</button>
+                  </span>
+                </div>
+                <button id="reload-shop-live" class="chip-btn" type="button">重新载入</button>
+              </div>
+            </div>
+
+            <div id="shop-live-offers" class="shop-live-offers" aria-label="实时商店 10 格商品卡片"></div>
+
+            <div class="save-row shop-live-save-row">
+              <div class="shop-live-save-left">
+                <label class="checkbox">
+                  <input id="shop-reset-timer" type="checkbox" />同时重置商店刷新倒计时
+                </label>
+                <span id="shop-offers-dirty" class="shop-dirty-hint"></span>
+              </div>
+              <button id="save-shop-offers" class="primary" type="button">保存并推送到在线商店</button>
+            </div>
+            <p id="shop-offers-status" class="message" role="status" hidden></p>
+          </section>
+
+          <section id="locked-shops-section" class="card shop-section-card locked-shops-section" aria-labelledby="locked-shops-title">
+            <div class="section-heading">
+              <div>
+                <h3 id="locked-shops-title">已锁定个人商店排版 <span id="locked-shops-summary" class="count-pill">0 个排版 · 0 人</span></h3>
+                <p class="muted">按完整 10 格花瓣排版聚合展示所有玩家锁定的商店。可按花瓣、稀有度、折扣或玩家筛选后精准解锁，不影响其他锁定商店，并支持一键撤销。</p>
+              </div>
+              <button id="reload-locked-shops" class="chip-btn" type="button">刷新锁定列表</button>
+            </div>
+            <div class="locked-shop-filters">
+              <input id="locked-shop-search" type="search" placeholder="筛选花瓣名、玩家名/ID 或轮次（如 Stick / Leaf / #42）…" aria-label="筛选锁定商店排版" />
+              <select id="locked-shop-rarity" aria-label="按稀有度筛选锁定商店">
+                <option value="">全部稀有度</option>
+                <option value="7">含 Super</option>
+                <option value="6">含 Ultra</option>
+                <option value="5">含 Mythic</option>
+                <option value="4">含 Legendary</option>
+              </select>
+              <select id="locked-shop-discount" aria-label="按售价比例筛选锁定商店">
+                <option value="">全部售价比例</option>
+                <option value="all50">全部 ≤50% 价 (10/10)</option>
+                <option value="has50">含 ≤50% 价</option>
+                <option value="custom">含自定义 % 价</option>
+                <option value="none">全原价 (100%)</option>
+              </select>
+              <button id="locked-shop-select-all" class="chip-btn" type="button">全选筛选结果</button>
+              <button id="locked-shop-clear-sel" class="chip-btn" type="button">清空勾选</button>
+              <button id="locked-shop-unlock-selected" class="danger" type="button" disabled>一键解锁已选</button>
+            </div>
+            <div id="locked-shop-last-undo" class="last-undo-banner" hidden>
+              <span id="locked-shop-last-undo-text"></span>
+              <button id="locked-shop-last-undo-btn" class="chip-btn accent" type="button">一键撤销刚才的解锁</button>
+            </div>
+            <p id="locked-shop-status" class="message" role="status" hidden></p>
+            <div id="locked-shop-groups" class="locked-shop-groups"></div>
+            <p id="locked-shop-empty" class="empty" hidden>当前没有符合筛选条件的锁定商店排版</p>
+          </section>
+
+          <section id="shop-pricing-card" class="card shop-section-card">
+            <div class="section-heading">
+              <div>
+                <h3>花瓣自由定价 <span class="muted">支持按花瓣倍率或按单个稀有度独立设定精确 Stars 价格</span></h3>
+                <p class="muted">原版未定价花瓣（Square、Coin、Chip、Basic、Sacrifice、Splitter、Crown 等）默认<strong>不可购买</strong>；设置大于 0 的倍率或对单个稀有度填入独立 Stars 后保存即可上架与购买，设为 0 表示禁售。</p>
+              </div>
+              <button id="reset-shop-base-prices" class="chip-btn" type="button">恢复原版基准价</button>
+            </div>
+            <div class="shop-base-panel">
+              <div class="shop-base-grid">
+                <label class="shop-base-field" for="shop-base-l"><span>Legendary 基准</span><input id="shop-base-l" type="number" min="1" max="100000000" step="1" value="20" /></label>
+                <label class="shop-base-field" for="shop-base-m"><span>Mythic 基准</span><input id="shop-base-m" type="number" min="1" max="100000000" step="1" value="400" /></label>
+                <label class="shop-base-field" for="shop-base-u"><span>Ultra 基准</span><input id="shop-base-u" type="number" min="1" max="100000000" step="1" value="12000" /></label>
+                <label class="shop-base-field" for="shop-base-s"><span>Super 基准</span><input id="shop-base-s" type="number" min="1" max="100000000" step="1" value="600000" /></label>
+              </div>
+              <div class="shop-base-footer">
+                <label class="checkbox">
+                  <input id="shop-custom-in-random" type="checkbox" />允许已自定义定价的非原版可售花瓣/稀有度参与随机商店轮换
+                </label>
+                <div class="shop-actions-row">
+                  <span id="shop-pricing-dirty" class="muted"></span>
+                  <button id="save-shop-pricing" class="primary" type="button">保存基准价与全部定价</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="shop-pricing-workbench">
+              <div class="shop-petal-picker">
+                <div class="shop-picker-toolbar">
+                  <input id="shop-price-search" type="search" placeholder="搜索花瓣名或 ID（如 Square / Coin / 4）…" aria-label="搜索花瓣定价" />
+                  <div class="shop-filter-tabs" role="tablist" aria-label="花瓣定价分类">
+                    <button type="button" class="chip-btn active" data-shop-filter="unpriced">原版未定价 <span id="shop-filter-count-unpriced"></span></button>
+                    <button type="button" class="chip-btn" data-shop-filter="custom">已自定义 <span id="shop-filter-count-custom"></span></button>
+                    <button type="button" class="chip-btn" data-shop-filter="all">全部 <span id="shop-filter-count-all"></span></button>
+                  </div>
+                </div>
+                <div id="shop-petal-grid" class="shop-petal-grid" role="listbox" aria-label="选择要定价的花瓣"></div>
+              </div>
+
+              <div id="shop-price-editor" class="shop-price-editor">
+                <div class="shop-editor-head">
+                  <div id="shop-editor-icon" class="shop-editor-icon"></div>
+                  <div class="shop-editor-meta">
+                    <h4 id="shop-editor-title">请选择左侧花瓣</h4>
+                    <div id="shop-editor-badges" class="shop-editor-badges"></div>
+                  </div>
+                </div>
+                <div class="quick-chips shop-mult-chips" aria-label="快捷价格倍率">
+                  <span class="muted">快捷倍率：</span>
+                  <button type="button" class="chip-btn" data-shop-mult="0">禁售 (0)</button>
+                  <button type="button" class="chip-btn" data-shop-mult="0.5">&times;0.5</button>
+                  <button type="button" class="chip-btn" data-shop-mult="1">&times;1</button>
+                  <button type="button" class="chip-btn" data-shop-mult="2">&times;2</button>
+                  <button type="button" class="chip-btn" data-shop-mult="5">&times;5</button>
+                  <button type="button" class="chip-btn" data-shop-mult="10">&times;10</button>
+                  <button type="button" class="chip-btn" data-shop-mult="50">&times;50</button>
+                  <button type="button" class="chip-btn" data-shop-mult="100">&times;100</button>
+                </div>
+                <div class="shop-editor-inputs">
+                  <label class="shop-editor-field" for="shop-price-mult">
+                    <span>通用倍率（0 = 禁售/不可购）</span>
+                    <input id="shop-price-mult" type="number" min="0" max="100000" step="any" placeholder="例如 10 或 0" />
+                  </label>
+                  <div class="shop-editor-field">
+                    <span>或按目标 Stars 自动反算倍率</span>
+                    <div class="shop-target-inline">
+                      <select id="shop-price-target-rarity" aria-label="按稀有度换算倍率">
+                        <option value="4">Legendary</option>
+                        <option value="5">Mythic</option>
+                        <option value="6">Ultra</option>
+                        <option value="7" selected>Super</option>
+                      </select>
+                      <input id="shop-price-target-stars" type="number" min="0" max="4294967295" step="1" placeholder="目标 Stars" aria-label="目标 Stars 价格" />
+                    </div>
+                  </div>
+                </div>
+                <div class="shop-tier-cards-header">
+                  <span class="shop-tier-cards-title">各稀有度独立定价 <span class="muted">留空按上方倍率计算 · 填具体 Stars 独立覆写 · 填 0 单独禁售此稀有度</span></span>
+                </div>
+                <div id="shop-price-tier-cards" class="shop-price-tier-cards"></div>
+                <p id="shop-price-preview" class="muted"></p>
+                <div class="shop-actions-row shop-editor-actions">
+                  <button id="add-shop-price-override" class="primary" type="button">保存此花瓣定价</button>
+                  <button id="disable-shop-price-petal" class="chip-btn" type="button">设为禁售并保存</button>
+                  <button id="remove-shop-price-petal" class="chip-btn" type="button">恢复原版默认</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="shop-overrides-wrap">
+              <div class="section-heading">
+                <h4>已自定义定价列表 <span id="shop-overrides-count" class="count-pill"></span></h4>
+                <button id="clear-shop-price-overrides" class="chip-btn" type="button">清空全部自定义</button>
+              </div>
+              <div id="shop-price-overrides" class="shop-price-overrides"></div>
+            </div>
+            <p id="shop-pricing-status" class="message" role="status" hidden></p>
+          </section>
+
+          <section id="settings-card-shop-rules" class="card shop-section-card settings-card">
+            <form id="shop-rules-form">
+              <fieldset id="shop-rules-fields" disabled>
+                <div class="section-heading">
+                  <div>
+                    <h3>商店轮换规则</h3>
+                    <p class="muted">各稀有度数量总和必须为 10。保存后用于后续自动刷新；已锁定的个人报价继续保留。</p>
+                  </div>
+                  <div class="shop-actions-row">
+                    <button id="refresh-shop-now" type="button">立即刷新商店</button>
+                  </div>
+                </div>
+                <div class="shop-rules-grid">
+                  <label class="tuning-field" for="shop-legendary-count">
+                    <span>Legendary 格数</span>
+                    <input id="shop-legendary-count" type="number" min="0" max="10" step="1" required />
+                  </label>
+                  <label class="tuning-field" for="shop-mythic-count">
+                    <span>Mythic 格数</span>
+                    <input id="shop-mythic-count" type="number" min="0" max="10" step="1" required />
+                  </label>
+                  <label class="tuning-field" for="shop-ultra-count">
+                    <span>Ultra 格数</span>
+                    <input id="shop-ultra-count" type="number" min="0" max="10" step="1" required />
+                  </label>
+                  <label class="tuning-field" for="shop-super-count">
+                    <span>Super 格数</span>
+                    <input id="shop-super-count" type="number" min="0" max="10" step="1" required />
+                  </label>
+                  <label class="tuning-field" for="shop-refresh-seconds">
+                    <span>刷新间隔（秒）</span>
+                    <input id="shop-refresh-seconds" type="number" min="1" max="4294967295" step="1" required />
+                  </label>
+                </div>
+                <div class="shop-rules-meta">
+                  <p id="shop-count-total" class="muted" role="status"></p>
+                  <p class="muted">默认 72000 秒（20 小时），从上次刷新时间计算。</p>
+                </div>
+                <div class="save-row compact-save">
+                  <span id="shop-rules-dirty" class="muted"></span>
+                  <button id="save-shop-rules" class="primary" type="submit">保存轮换规则</button>
+                </div>
+              </fieldset>
+            </form>
+            <p id="shop-rules-status" class="message" role="status" hidden></p>
+            <p id="shop-refresh-status" class="message" role="status" hidden></p>
+          </section>
         </section>
 
         <!-- ==================== BROADCAST GRANT VIEW ==================== -->
@@ -733,295 +1036,372 @@
           <div class="section-heading view-heading">
             <div>
               <h2>全局设置</h2>
-              <p class="muted">修改核心规则后点击底部「保存全局设置」即刻生效；初始花瓣在下方独立卡片保存。</p>
+              <p class="muted">修改核心规则后点击底部「保存全局设置」即刻生效；商店在售、定价与轮换规则均已汇总至顶部「商店」页。</p>
             </div>
           </div>
+          <nav class="section-nav-pills" aria-label="设置分组快捷跳转">
+            <a href="#settings-card-account" class="section-pill">账号与防小号</a>
+            <a href="#settings-card-gameplay" class="section-pill">玩法与掉落</a>
+            <a href="#settings-card-tuning" class="section-pill">物理与机制参数</a>
+            <a href="#settings-card-spawn" class="section-pill">刷怪与 Super 冷却</a>
+            <a href="#settings-card-forge" class="section-pill">Forge 与 Unique</a>
+            <a href="#starter-form" class="section-pill">初始花瓣</a>
+          </nav>
           <form id="settings-form">
             <fieldset id="settings-fields" disabled>
               <div class="settings-grid">
-                <div class="card settings-card">
-                  <h3>账号与社交</h3>
-                  <label class="checkbox guest-setting">
-                    <input id="allow-guests" type="checkbox" />是否允许游客
-                  </label>
-                  <div class="level-row">
-                    <label for="initial-level">初始等级</label>
-                    <input
-                      id="initial-level"
-                      type="number"
-                      min="0"
-                      max="200"
-                      step="1"
-                      value="0"
-                      required
-                      aria-describedby="initial-level-description"
-                    />
-                    <span id="initial-level-description" class="muted">仅新账号生效。0 表示 0 EXP，其他值表示该级经验满。</span>
-                  </div>
-                  <div class="level-row">
-                    <label for="daily-login-stars">每日登录赠送 Stars</label>
-                    <input id="daily-login-stars" type="number" min="0" max="4294967295" step="1" value="0" required aria-describedby="daily-login-stars-description" />
-                    <span id="daily-login-stars-description" class="muted">按 UTC+8 每天首次登录发放。0 表示不赠送。</span>
-                  </div>
-                  <div class="level-row">
-                    <label for="gt-daily-stars-min-level">每日 Stars 最低领取等级</label>
-                    <input id="gt-daily-stars-min-level" type="number" min="0" max="320" step="1" value="0" required />
-                    <span class="muted">0 表示不限制；建议设为 20~40 防止 1 级小号白嫖每日 Stars 买血祭/Stick（正常玩家升级达标后自动补发）。</span>
-                  </div>
-                  <div class="level-row">
-                    <label for="gt-daily-stars-max-per-ip">同 IP 每日 Stars 最多领取账号数</label>
-                    <input id="gt-daily-stars-max-per-ip" type="number" min="0" max="100" step="1" value="0" required />
-                    <span class="muted">按 UTC+8 自然日按 IP 限制可领每日 Stars 的账号数，0 表示不限制（管理员豁免）。</span>
-                  </div>
-                  <div class="level-row">
-                    <label for="gt-max-playing-per-ip">同 IP 最大同时在图账号数</label>
-                    <input id="gt-max-playing-per-ip" type="number" min="0" max="100" step="1" value="0" required />
-                    <span class="muted">限制同一 IP 同时进入地图游玩的账号数，防单人批量多开 Stick 挂机；0 表示不限制（管理员豁免）。</span>
-                  </div>
-                  <div class="level-row">
-                    <label for="squad-level-limit">组队等级限制</label>
-                    <input
-                      id="squad-level-limit"
-                      type="number"
-                      min="0"
-                      max="199"
-                      step="1"
-                      value="20"
-                      required
-                      aria-describedby="squad-level-description"
-                    />
-                    <span id="squad-level-description" class="muted">队员之间允许的最大等级差</span>
+                <div id="settings-card-account" class="card settings-card">
+                  <h3>账号与社交 / 防小号</h3>
+                  <div class="tuning-sections">
+                    <div class="tuning-group">
+                      <h4>基础账号与组队</h4>
+                      <label class="checkbox guest-setting">
+                        <input id="allow-guests" type="checkbox" />是否允许游客登录
+                      </label>
+                      <div class="tuning-grid-2">
+                        <label class="tuning-field" for="initial-level">
+                          <span>初始等级</span>
+                          <input
+                            id="initial-level"
+                            type="number"
+                            min="0"
+                            max="200"
+                            step="1"
+                            value="0"
+                            required
+                            aria-describedby="initial-level-description"
+                          />
+                          <span id="initial-level-description" class="field-hint">仅新账号生效；0 表示 0 EXP，其他值表示该级经验满。</span>
+                        </label>
+                        <label class="tuning-field" for="squad-level-limit">
+                          <span>组队等级限制</span>
+                          <input
+                            id="squad-level-limit"
+                            type="number"
+                            min="0"
+                            max="199"
+                            step="1"
+                            value="20"
+                            required
+                            aria-describedby="squad-level-description"
+                          />
+                          <span id="squad-level-description" class="field-hint">小队成员之间允许的最大等级差。</span>
+                        </label>
+                      </div>
+                    </div>
+
+                    <div class="tuning-group">
+                      <h4>每日 Stars 与同 IP 防多开</h4>
+                      <div class="tuning-grid-2">
+                        <label class="tuning-field" for="daily-login-stars">
+                          <span>每日登录赠送 Stars</span>
+                          <input id="daily-login-stars" type="number" min="0" max="4294967295" step="1" value="0" required aria-describedby="daily-login-stars-description" />
+                          <span id="daily-login-stars-description" class="field-hint">按 UTC+8 每天首次登录发放；0 表示不赠送。</span>
+                        </label>
+                        <label class="tuning-field" for="gt-daily-stars-min-level">
+                          <span>每日 Stars 最低领取等级</span>
+                          <input id="gt-daily-stars-min-level" type="number" min="0" max="320" step="1" value="0" required />
+                          <span class="field-hint">0 为不限制；建议 20～40 防 1 级小号白嫖，达标后自动补发。</span>
+                        </label>
+                        <label class="tuning-field" for="gt-daily-stars-max-per-ip">
+                          <span>同 IP 每日 Stars 最多领取账号数</span>
+                          <input id="gt-daily-stars-max-per-ip" type="number" min="0" max="100" step="1" value="0" required />
+                          <span class="field-hint">按 UTC+8 自然日按 IP 限制，0 为不限制（管理员豁免）。</span>
+                        </label>
+                        <label class="tuning-field" for="gt-max-playing-per-ip">
+                          <span>同 IP 最大同时在图账号数</span>
+                          <input id="gt-max-playing-per-ip" type="number" min="0" max="100" step="1" value="0" required />
+                          <span class="field-hint">防单人批量多开 Stick 挂机；0 为不限制（管理员豁免）。</span>
+                        </label>
+                      </div>
+                    </div>
                   </div>
                 </div>
 
-                <div class="card settings-card">
+                <div id="settings-card-gameplay" class="card settings-card">
                   <h3>玩法与掉落</h3>
-                  <div class="level-row">
-                    <label for="base-drop-multiplier">掉落基础倍率</label>
-                    <input
-                      id="base-drop-multiplier"
-                      type="number"
-                      min="1"
-                      max="4294967295"
-                      step="1"
-                      value="1"
-                      required
-                    />
-                  </div>
-                  <div class="level-row">
-                    <label for="level-cap">等级上限</label>
-                    <input id="level-cap" type="number" min="1" max="320" step="1" value="200" required />
-                    <div class="quick-chips" aria-label="快捷等级上限">
-                      <button type="button" class="chip-btn" data-level-cap="200">200</button>
-                      <button type="button" class="chip-btn" data-level-cap="320">320</button>
+                  <div class="tuning-sections">
+                    <div class="tuning-group">
+                      <h4>掉落倍率与成长上限</h4>
+                      <div class="tuning-field">
+                        <div class="tuning-field-head">
+                          <label for="base-drop-multiplier">掉落基础倍率</label>
+                        </div>
+                        <input
+                          id="base-drop-multiplier"
+                          type="number"
+                          min="1"
+                          max="4294967295"
+                          step="1"
+                          value="1"
+                          required
+                        />
+                      </div>
+                      <div class="tuning-grid-2">
+                        <div class="tuning-field">
+                          <div class="tuning-field-head">
+                            <label for="level-cap">等级上限</label>
+                            <div class="quick-chips" aria-label="快捷等级上限">
+                              <button type="button" class="chip-btn" data-level-cap="200">200</button>
+                              <button type="button" class="chip-btn" data-level-cap="320">320</button>
+                            </div>
+                          </div>
+                          <input id="level-cap" type="number" min="1" max="320" step="1" value="200" required />
+                        </div>
+                        <div class="tuning-field">
+                          <div class="tuning-field-head">
+                            <label for="tp-multiplier">天赋点倍率</label>
+                            <div class="quick-chips" aria-label="快捷天赋点倍率">
+                              <button type="button" class="chip-btn" data-tp-mult="1">&times;1</button>
+                              <button type="button" class="chip-btn" data-tp-mult="2">&times;2</button>
+                              <button type="button" class="chip-btn" data-tp-mult="3">&times;3</button>
+                            </div>
+                          </div>
+                          <input id="tp-multiplier" type="number" min="1" max="1000" step="1" value="1" required />
+                        </div>
+                      </div>
+                      <p id="progression-preview" class="field-hint tuning-note"></p>
+                      <div class="settings-jump-row">
+                        <span class="field-hint">保存后立即生效；若需给现有玩家降级或统一设级：</span>
+                        <button id="open-batch-level" class="chip-btn accent" type="button">批量调整 / 降低玩家等级 &#8594;</button>
+                      </div>
+                    </div>
+
+                    <div class="tuning-group">
+                      <h4>Mark 禁足规则</h4>
+                      <label class="checkbox guest-setting">
+                        <input id="cancel-mark-confinement" type="checkbox" aria-describedby="mark-confinement-description" />取消 Mark 地狱禁足
+                      </label>
+                      <p id="mark-confinement-description" class="field-hint tuning-note">勾选后立即解除现有 Mark 禁足，后续 Mark 也不再禁足；取消勾选后，全稀有度新 Mark 统一禁足 300 秒（5 分钟）。</p>
                     </div>
                   </div>
-                  <div class="level-row">
-                    <label for="tp-multiplier">天赋点倍率</label>
-                    <input id="tp-multiplier" type="number" min="1" max="1000" step="1" value="1" required />
-                    <div class="quick-chips" aria-label="快捷天赋点倍率">
-                      <button type="button" class="chip-btn" data-tp-mult="1">&times;1</button>
-                      <button type="button" class="chip-btn" data-tp-mult="2">&times;2</button>
-                      <button type="button" class="chip-btn" data-tp-mult="3">&times;3</button>
-                    </div>
-                  </div>
-                  <p id="progression-preview" class="muted"></p>
-                  <div class="settings-jump-row">
-                    <span class="muted">保存后立即生效；若需同步给现有玩家降级或统一设级：</span>
-                    <button id="open-batch-level" class="chip-btn accent" type="button">前往批量调整 / 降低玩家等级 →</button>
-                  </div>
-                  <label class="checkbox guest-setting">
-                    <input id="cancel-mark-confinement" type="checkbox" aria-describedby="mark-confinement-description" />是否取消 Mark 禁足
-                  </label>
-                  <p id="mark-confinement-description" class="muted">勾选后立即解除现有 Mark 禁足，后续 Mark 也不再禁足；取消勾选后，全稀有度新 Mark 统一禁足 300 秒（5 分钟）。</p>
                 </div>
 
-                <div class="card settings-card settings-card-wide">
+                <div id="settings-card-tuning" class="card settings-card settings-card-wide">
                   <div class="section-heading">
                     <h3>实时玩法与物理参数 <span class="muted">保存后全图即时热更，无需重启</span></h3>
                     <button id="reset-gameplay-tuning" class="chip-btn" type="button">恢复推荐默认</button>
                   </div>
-                  <div class="level-row">
-                    <label for="gt-crown-rarity">Pharaoh Crown 召唤稀有度</label>
-                    <select id="gt-crown-rarity">
-                      <option value="0">Common</option>
-                      <option value="1">Unusual</option>
-                      <option value="2">Rare</option>
-                      <option value="3">Epic</option>
-                      <option value="4">Legendary</option>
-                      <option value="5">Mythic</option>
-                      <option value="6" selected>Ultra（默认）</option>
-                      <option value="7">Super</option>
-                      <option value="8">Eternal</option>
-                      <option value="9">Unique</option>
-                    </select>
-                    <label for="gt-summon-size">召唤物体积乘数</label>
-                    <input id="gt-summon-size" type="number" min="0.1" max="5" step="any" value="1.0" required />
-                    <label for="gt-crown-summon-size">王冠召唤体积乘数</label>
-                    <input id="gt-crown-summon-size" type="number" min="0.1" max="5" step="any" value="1.5" required />
-                  </div>
-                  <div class="level-row">
-                    <label for="gt-player-restitution">玩家碰撞弹性系数</label>
-                    <input id="gt-player-restitution" type="number" min="0" max="1.5" step="any" value="0.2" required />
-                    <label for="gt-player-base-kick">撞怪基础弹开</label>
-                    <input id="gt-player-base-kick" type="number" min="0" max="1000" step="any" value="60" required />
-                    <label for="gt-player-player-kick">玩家互撞弹开</label>
-                    <input id="gt-player-player-kick" type="number" min="0" max="1000" step="any" value="0" required />
-                  </div>
-                  <div class="level-row">
-                    <label for="gt-petal-attraction-scale">花瓣轨道吸附倍率</label>
-                    <input id="gt-petal-attraction-scale" type="number" min="0.2" max="10" step="any" value="1" required />
-                    <label for="gt-petal-max-factor">花瓣远距拉回上限</label>
-                    <input id="gt-petal-max-factor" type="number" min="1" max="200" step="any" value="7.5" required />
-                    <span class="muted">越高跑路时花瓣越紧跟花朵，不易甩飞。</span>
-                  </div>
-                  <div class="level-row">
-                    <label for="gt-petal-mass">花瓣质量倍率</label>
-                    <input id="gt-petal-mass" type="number" min="0.1" max="50" step="any" value="3.0" required />
-                    <label for="gt-moon-mass">Moon 质量倍率</label>
-                    <input id="gt-moon-mass" type="number" min="0.5" max="200" step="any" value="16" required />
-                    <label for="gt-heavy-mass">Heavy 质量倍率</label>
-                    <input id="gt-heavy-mass" type="number" min="0.5" max="200" step="any" value="12" required />
-                    <label for="gt-mob-mass">Mob 质量倍率</label>
-                    <input id="gt-mob-mass" type="number" min="0.1" max="50" step="any" value="1.5" required />
-                  </div>
-                  <div class="level-row">
-                    <label for="gt-mound-charge">白蚁巢进入蓄力（秒）</label>
-                    <input id="gt-mound-charge" type="number" min="0" max="10" step="any" value="1.0" required />
-                    <label for="gt-spawn-exclusion">防刷脸安全半径</label>
-                    <input id="gt-spawn-exclusion" type="number" min="0" max="3000" step="any" value="500" required />
-                    <span class="muted">白蚁巢蓄力 0 表示触碰即入；默认 1 秒与传送门一致。</span>
-                  </div>
-                  <div class="level-row">
-                    <label for="gt-loot-recipient-scale">掉落名额倍率</label>
-                    <input id="gt-loot-recipient-scale" type="number" min="0.25" max="20" step="any" value="1.0" required />
-                    <label for="gt-loot-threshold-scale">掉落伤害门槛倍率</label>
-                    <input id="gt-loot-threshold-scale" type="number" min="0" max="10" step="any" value="1.0" required />
-                    <span class="muted">门槛倍率 0 表示造成任意伤害均可参与掉落。</span>
-                  </div>
-                  <label class="checkbox guest-setting">
-                    <input id="gt-qcorr-locks-slot" type="checkbox" checked />已启用的腐化 PvP 花瓣装备后存活期间锁定不可卸下
-                  </label>
-                  <label class="checkbox guest-setting">
-                    <input id="gt-qcorr-cancels-bandage" type="checkbox" checked />被腐化（装备已启用腐化或受腐化光环影响）立即取消 Bandage 假死直接死亡
-                  </label>
-                  <div class="level-row">
-                    <label class="checkbox"><input id="gt-allow-split-squads" type="checkbox" checked />允许灵魂分裂（Soul Splitter）组队</label>
-                    <label class="checkbox"><input id="gt-split-single-slot" type="checkbox" checked />灵魂分裂只占 1 个组队名额（关闭后按分裂个数计名额）</label>
-                  </div>
-                  <div class="level-row">
-                    <label class="checkbox"><input id="gt-ucorr-pvp" type="checkbox" />启用 Ultra (U) 腐化 PvP</label>
-                    <label class="checkbox"><input id="gt-scorr-pvp" type="checkbox" />启用 Super (S) 腐化 PvP</label>
-                    <label class="checkbox"><input id="gt-etcorr-pvp" type="checkbox" />启用 Eternal (Et) 腐化 PvP + 光环</label>
-                    <label class="checkbox"><input id="gt-qcorr-pvp" type="checkbox" checked />启用 Unique (Q) 腐化 PvP + 光环</label>
-                  </div>
-                  <div class="level-row">
-                    <label for="gt-corr-min-level">U/S 腐化最低目标等级</label>
-                    <input id="gt-corr-min-level" type="number" min="1" max="320" step="1" value="20" required />
-                    <label for="gt-corr-aura-radius">腐化光环半径</label>
-                    <input id="gt-corr-aura-radius" type="number" min="100" max="5000" step="any" value="1200" required />
-                    <label for="gt-relic-aura-radius">Relic 光环半径</label>
-                    <input id="gt-relic-aura-radius" type="number" min="100" max="5000" step="any" value="2000" required />
-                  </div>
-                  <div class="level-row">
-                    <span class="muted">合卡成功概率（0 ~ 1，Square 全稀有度及血祭 S→Et 始终 100%）：</span>
-                  </div>
-                  <div class="level-row">
-                    <label for="gt-craft-0">C→Un</label>
-                    <input id="gt-craft-0" type="number" min="0" max="1" step="any" value="0.64" required />
-                    <label for="gt-craft-1">Un→R</label>
-                    <input id="gt-craft-1" type="number" min="0" max="1" step="any" value="0.32" required />
-                    <label for="gt-craft-2">R→E</label>
-                    <input id="gt-craft-2" type="number" min="0" max="1" step="any" value="0.16" required />
-                    <label for="gt-craft-3">E→L</label>
-                    <input id="gt-craft-3" type="number" min="0" max="1" step="any" value="0.08" required />
-                  </div>
-                  <div class="level-row">
-                    <label for="gt-craft-4">L→M</label>
-                    <input id="gt-craft-4" type="number" min="0" max="1" step="any" value="0.04" required />
-                    <label for="gt-craft-5">M→U</label>
-                    <input id="gt-craft-5" type="number" min="0" max="1" step="any" value="0.02" required />
-                    <label for="gt-craft-6">U→S</label>
-                    <input id="gt-craft-6" type="number" min="0" max="1" step="any" value="0.01" required />
-                    <label for="gt-craft-7">S→Et</label>
-                    <input id="gt-craft-7" type="number" min="0" max="1" step="any" value="0.001" required />
-                  </div>
-                </div>
 
-                <div class="card settings-card settings-card-wide">
-                  <h3>商店</h3>
-                  <p class="muted">各稀有度数量总和必须为 10。保存后用于后续刷新，每次随机选取商品；已锁定的个人报价继续保留。</p>
-                  <div class="level-row">
-                    <label for="shop-legendary-count">Legendary 数量</label>
-                    <input id="shop-legendary-count" type="number" min="0" max="10" step="1" required />
-                  </div>
-                  <div class="level-row">
-                    <label for="shop-mythic-count">Mythic 数量</label>
-                    <input id="shop-mythic-count" type="number" min="0" max="10" step="1" required />
-                  </div>
-                  <div class="level-row">
-                    <label for="shop-ultra-count">Ultra 数量</label>
-                    <input id="shop-ultra-count" type="number" min="0" max="10" step="1" required />
-                  </div>
-                  <div class="level-row">
-                    <label for="shop-super-count">Super 数量</label>
-                    <input id="shop-super-count" type="number" min="0" max="10" step="1" required />
-                  </div>
-                  <p id="shop-count-total" class="muted" role="status"></p>
-                  <div class="level-row">
-                    <label for="shop-refresh-seconds">刷新间隔（秒）</label>
-                    <input id="shop-refresh-seconds" type="number" min="1" max="4294967295" step="1" required />
-                  </div>
-                  <p class="muted">默认 72000 秒（20 小时），从上次刷新时间计算。立即刷新使用已保存的设置，并重新开始倒计时。</p>
-                  <div class="shop-actions-row">
-                    <button id="refresh-shop-now" type="button">立即刷新商店</button>
-                    <button id="open-shop-live" class="chip-btn" type="button">实时编辑在售商品 / 自定义花瓣定价 →</button>
-                    <button id="open-locked-shops" class="chip-btn accent" type="button">查看 / 精准解锁锁定商店 →</button>
-                  </div>
-                  <p id="shop-refresh-status" class="message" role="status" hidden></p>
-                </div>
-
-                <div class="card settings-card settings-card-wide">
-                  <h3>刷怪密度与 Super 冷却</h3>
-                  <div class="level-row">
-                    <label for="area-per-mob">每只怪物的默认面积基准</label>
-                    <input id="area-per-mob" type="number" min="1" max="4294967295" step="1" value="1000000" required aria-describedby="area-per-mob-description" />
-                    <span id="area-per-mob-description" class="muted">数值越小，怪物越密集。保存后立即调整目标数量，现存怪物继续保留。</span>
-                    <button id="open-spawn-zones" class="chip-btn" type="button">按单个刷怪区域精细调整（如 Ant Hell 分区） →</button>
-                    <details class="spawn-area-details">
-                      <summary>按地图设置面积基准 <span id="area-overrides-badge" class="count-pill"></span></summary>
-                      <div class="override-tools">
-                        <input id="area-override-filter" type="search" placeholder="筛选地图…" aria-label="筛选地图面积设置" />
-                        <button id="clear-area-overrides" class="chip-btn" type="button">清空全部覆写</button>
+                  <div class="tuning-sections">
+                    <div class="tuning-group">
+                      <h4>召唤与碰撞物理</h4>
+                      <div class="tuning-grid">
+                        <label class="tuning-field" for="gt-crown-rarity">
+                          <span>Pharaoh Crown 召唤稀有度</span>
+                          <select id="gt-crown-rarity">
+                            <option value="0">Common</option>
+                            <option value="1">Unusual</option>
+                            <option value="2">Rare</option>
+                            <option value="3">Epic</option>
+                            <option value="4">Legendary</option>
+                            <option value="5">Mythic</option>
+                            <option value="6" selected>Ultra（默认）</option>
+                            <option value="7">Super</option>
+                            <option value="8">Eternal</option>
+                            <option value="9">Unique</option>
+                          </select>
+                        </label>
+                        <label class="tuning-field" for="gt-summon-size">
+                          <span>召唤物体积乘数</span>
+                          <input id="gt-summon-size" type="number" min="0.1" max="5" step="any" value="1.0" required />
+                        </label>
+                        <label class="tuning-field" for="gt-crown-summon-size">
+                          <span>王冠召唤体积乘数</span>
+                          <input id="gt-crown-summon-size" type="number" min="0.1" max="5" step="any" value="1.5" required />
+                        </label>
+                        <label class="tuning-field" for="gt-player-restitution">
+                          <span>玩家碰撞弹性系数</span>
+                          <input id="gt-player-restitution" type="number" min="0" max="1.5" step="any" value="0.2" required />
+                        </label>
+                        <label class="tuning-field" for="gt-player-base-kick">
+                          <span>撞怪基础弹开</span>
+                          <input id="gt-player-base-kick" type="number" min="0" max="1000" step="any" value="60" required />
+                        </label>
+                        <label class="tuning-field" for="gt-player-player-kick">
+                          <span>玩家互撞弹开</span>
+                          <input id="gt-player-player-kick" type="number" min="0" max="1000" step="any" value="0" required />
+                        </label>
                       </div>
-                      <p class="muted">留空使用默认值。地图原有的区域密度倍率仍然生效。</p>
-                      <div id="area-per-mob-overrides"></div>
-                    </details>
-                  </div>
-                  <div class="level-row">
-                    <label for="super-spawn-cooldown">Super 自然生成默认冷却（秒）</label>
-                    <input id="super-spawn-cooldown" type="number" min="0" max="4294967295" step="1" value="900" required />
-                    <span class="muted">每张地图按种类独立计时。自然生成的 Super 存活时暂停同种 Super 刷新，死亡后开始冷却。0 表示关闭。手动生成和召唤不计入冷却。<a href="/mobs">查看怪物地图</a></span>
-                    <details class="super-cooldown-details">
-                      <summary>按怪物设置冷却（秒） <span id="super-overrides-badge" class="count-pill"></span></summary>
-                      <div class="override-tools">
-                        <input id="super-override-filter" type="search" placeholder="筛选怪物…" aria-label="筛选怪物冷却设置" />
-                        <button id="clear-super-overrides" class="chip-btn" type="button">清空全部覆写</button>
+                    </div>
+
+                    <div class="tuning-group">
+                      <h4>花瓣轨道与质量</h4>
+                      <div class="tuning-grid">
+                        <label class="tuning-field" for="gt-petal-attraction-scale">
+                          <span>花瓣轨道吸附倍率</span>
+                          <input id="gt-petal-attraction-scale" type="number" min="0.2" max="10" step="any" value="1" required />
+                        </label>
+                        <label class="tuning-field" for="gt-petal-max-factor">
+                          <span>花瓣远距拉回上限</span>
+                          <input id="gt-petal-max-factor" type="number" min="1" max="200" step="any" value="7.5" required />
+                        </label>
+                        <label class="tuning-field" for="gt-petal-mass">
+                          <span>花瓣质量倍率</span>
+                          <input id="gt-petal-mass" type="number" min="0.1" max="50" step="any" value="3.0" required />
+                        </label>
+                        <label class="tuning-field" for="gt-moon-mass">
+                          <span>Moon 质量倍率</span>
+                          <input id="gt-moon-mass" type="number" min="0.5" max="200" step="any" value="16" required />
+                        </label>
+                        <label class="tuning-field" for="gt-heavy-mass">
+                          <span>Heavy 质量倍率</span>
+                          <input id="gt-heavy-mass" type="number" min="0.5" max="200" step="any" value="12" required />
+                        </label>
+                        <label class="tuning-field" for="gt-mob-mass">
+                          <span>Mob 质量倍率</span>
+                          <input id="gt-mob-mass" type="number" min="0.1" max="50" step="any" value="1.5" required />
+                        </label>
                       </div>
-                      <p class="muted">留空使用默认冷却。</p>
-                      <div id="super-spawn-overrides"></div>
-                    </details>
+                      <p class="muted tuning-note">轨道吸附越高，跑路时花瓣越紧跟花朵，不易甩飞。</p>
+                    </div>
+
+                    <div class="tuning-group">
+                      <h4>地图机制与掉落门槛</h4>
+                      <div class="tuning-grid tuning-grid-4">
+                        <label class="tuning-field" for="gt-mound-charge">
+                          <span>白蚁巢进入蓄力（秒）</span>
+                          <input id="gt-mound-charge" type="number" min="0" max="10" step="any" value="1.0" required />
+                        </label>
+                        <label class="tuning-field" for="gt-spawn-exclusion">
+                          <span>防刷脸安全半径</span>
+                          <input id="gt-spawn-exclusion" type="number" min="0" max="3000" step="any" value="500" required />
+                        </label>
+                        <label class="tuning-field" for="gt-loot-recipient-scale">
+                          <span>掉落名额倍率</span>
+                          <input id="gt-loot-recipient-scale" type="number" min="0.25" max="20" step="any" value="1.0" required />
+                        </label>
+                        <label class="tuning-field" for="gt-loot-threshold-scale">
+                          <span>掉落伤害门槛倍率</span>
+                          <input id="gt-loot-threshold-scale" type="number" min="0" max="10" step="any" value="1.0" required />
+                        </label>
+                      </div>
+                      <p class="muted tuning-note">白蚁巢蓄力 0 表示触碰即入（默认 1 秒）；掉落门槛倍率 0 表示造成任意伤害均可参与掉落。</p>
+                    </div>
+
+                    <div class="tuning-group">
+                      <h4>腐化 PvP 与灵魂分裂组队</h4>
+                      <div class="tuning-checks-grid">
+                        <label class="checkbox guest-setting">
+                          <input id="gt-qcorr-locks-slot" type="checkbox" checked />已启用的腐化 PvP 花瓣装备后存活期间锁定不可卸下
+                        </label>
+                        <label class="checkbox guest-setting">
+                          <input id="gt-qcorr-cancels-bandage" type="checkbox" checked />被腐化（装备已启用腐化或受腐化光环影响）立即取消 Bandage 假死直接死亡
+                        </label>
+                        <label class="checkbox"><input id="gt-allow-split-squads" type="checkbox" checked />允许灵魂分裂（Soul Splitter）组队</label>
+                        <label class="checkbox"><input id="gt-split-single-slot" type="checkbox" checked />灵魂分裂只占 1 个组队名额（关闭后按分裂个数计名额）</label>
+                      </div>
+                      <div class="tuning-checks-row">
+                        <label class="checkbox"><input id="gt-ucorr-pvp" type="checkbox" />启用 Ultra (U) 腐化 PvP</label>
+                        <label class="checkbox"><input id="gt-scorr-pvp" type="checkbox" />启用 Super (S) 腐化 PvP</label>
+                        <label class="checkbox"><input id="gt-etcorr-pvp" type="checkbox" />启用 Eternal (Et) 腐化 PvP + 光环</label>
+                        <label class="checkbox"><input id="gt-qcorr-pvp" type="checkbox" checked />启用 Unique (Q) 腐化 PvP + 光环</label>
+                      </div>
+                      <div class="tuning-grid">
+                        <label class="tuning-field" for="gt-corr-min-level">
+                          <span>U/S 腐化最低目标等级</span>
+                          <input id="gt-corr-min-level" type="number" min="1" max="320" step="1" value="20" required />
+                        </label>
+                        <label class="tuning-field" for="gt-corr-aura-radius">
+                          <span>腐化光环半径</span>
+                          <input id="gt-corr-aura-radius" type="number" min="100" max="5000" step="any" value="1200" required />
+                        </label>
+                        <label class="tuning-field" for="gt-relic-aura-radius">
+                          <span>Relic 光环半径</span>
+                          <input id="gt-relic-aura-radius" type="number" min="100" max="5000" step="any" value="2000" required />
+                        </label>
+                      </div>
+                    </div>
+
+                    <div class="tuning-group">
+                      <h4>合卡成功概率 <span class="muted">0 ~ 1（Square 全稀有度及血祭 S→Et 始终 100%）</span></h4>
+                      <div class="tuning-craft-grid">
+                        <label class="tuning-field" for="gt-craft-0"><span>C→Un</span><input id="gt-craft-0" type="number" min="0" max="1" step="any" value="0.64" required /></label>
+                        <label class="tuning-field" for="gt-craft-1"><span>Un→R</span><input id="gt-craft-1" type="number" min="0" max="1" step="any" value="0.32" required /></label>
+                        <label class="tuning-field" for="gt-craft-2"><span>R→E</span><input id="gt-craft-2" type="number" min="0" max="1" step="any" value="0.16" required /></label>
+                        <label class="tuning-field" for="gt-craft-3"><span>E→L</span><input id="gt-craft-3" type="number" min="0" max="1" step="any" value="0.08" required /></label>
+                        <label class="tuning-field" for="gt-craft-4"><span>L→M</span><input id="gt-craft-4" type="number" min="0" max="1" step="any" value="0.04" required /></label>
+                        <label class="tuning-field" for="gt-craft-5"><span>M→U</span><input id="gt-craft-5" type="number" min="0" max="1" step="any" value="0.02" required /></label>
+                        <label class="tuning-field" for="gt-craft-6"><span>U→S</span><input id="gt-craft-6" type="number" min="0" max="1" step="any" value="0.01" required /></label>
+                        <label class="tuning-field" for="gt-craft-7"><span>S→Et</span><input id="gt-craft-7" type="number" min="0" max="1" step="any" value="0.001" required /></label>
+                      </div>
+                    </div>
                   </div>
                 </div>
 
-                <div class="card settings-card settings-card-wide">
-                  <h3>Forge 与 Unique 冷却</h3>
-                  <div class="level-row">
-                    <label for="forge-min-seconds">Forge 最短冷却（秒）</label>
-                    <input id="forge-min-seconds" type="number" min="0" max="4294967295" step="1" required />
-                    <label for="forge-max-seconds">最长冷却（秒）</label>
-                    <input id="forge-max-seconds" type="number" min="0" max="4294967295" step="1" required />
-                    <span class="muted">下次锻造生效。<a href="/unique">查看和调整现有 Unique 冷却</a></span>
+                <div id="settings-card-spawn" class="card settings-card settings-card-wide">
+                  <div class="section-heading">
+                    <div>
+                      <h3>刷怪密度与 Super 冷却</h3>
+                      <p class="muted">控制全服怪物生成密度基准与 Super 稀有怪自然刷新冷却，支持按地图与按怪物种覆写。</p>
+                    </div>
+                    <div class="shop-actions-row">
+                      <button id="open-spawn-zones" class="chip-btn accent" type="button">按单个刷怪区域精细调整 &#8594;</button>
+                      <a class="chip-btn button-link" href="/mobs">查看怪物地图 &#8599;</a>
+                    </div>
+                  </div>
+                  <div class="tuning-sections">
+                    <div class="tuning-group">
+                      <div class="setting-block-head">
+                        <h4>每只怪物的默认面积基准</h4>
+                        <span id="area-per-mob-description" class="field-hint">数值越小，怪物越密集。保存后立即调整目标数量，现存怪物继续保留。</span>
+                      </div>
+                      <div class="setting-inline-row">
+                        <input id="area-per-mob" type="number" min="1" max="4294967295" step="1" value="1000000" required aria-label="每只怪物的默认面积基准" aria-describedby="area-per-mob-description" />
+                        <span class="field-hint">如仅需微调单张地图某个分区（如 Ant Hell），可点右上角前往地图区域调控。</span>
+                      </div>
+                      <details class="spawn-area-details">
+                        <summary>按地图设置面积基准 <span id="area-overrides-badge" class="count-pill"></span></summary>
+                        <div class="override-tools">
+                          <input id="area-override-filter" type="search" placeholder="筛选地图…" aria-label="筛选地图面积设置" />
+                          <button id="clear-area-overrides" class="chip-btn" type="button">清空全部覆写</button>
+                        </div>
+                        <p class="muted">留空使用默认值。地图原有的区域密度倍率仍然生效。</p>
+                        <div id="area-per-mob-overrides"></div>
+                      </details>
+                    </div>
+
+                    <div class="tuning-group">
+                      <div class="setting-block-head">
+                        <h4>Super 自然生成默认冷却（秒）</h4>
+                        <span class="field-hint">0 表示关闭；手动生成和召唤不计入冷却。</span>
+                      </div>
+                      <div class="setting-inline-row">
+                        <input id="super-spawn-cooldown" type="number" min="0" max="4294967295" step="1" value="900" required aria-label="Super 自然生成默认冷却（秒）" />
+                        <span class="field-hint">每张地图按种类独立计时。自然生成的 Super 存活时暂停同种刷新，死亡后开始冷却。</span>
+                      </div>
+                      <details class="super-cooldown-details">
+                        <summary>按怪物设置冷却（秒） <span id="super-overrides-badge" class="count-pill"></span></summary>
+                        <div class="override-tools">
+                          <input id="super-override-filter" type="search" placeholder="筛选怪物…" aria-label="筛选怪物冷却设置" />
+                          <button id="clear-super-overrides" class="chip-btn" type="button">清空全部覆写</button>
+                        </div>
+                        <p class="muted">留空使用默认冷却。</p>
+                        <div id="super-spawn-overrides"></div>
+                      </details>
+                    </div>
+                  </div>
+                </div>
+
+                <div id="settings-card-forge" class="card settings-card settings-card-wide">
+                  <div class="section-heading">
+                    <div>
+                      <h3>Forge 与 Unique 冷却</h3>
+                      <p class="muted">控制锻造 Unique 花瓣的随机冷却范围，以及按单个 Unique 固定指定冷却时间（下次锻造生效）。</p>
+                    </div>
+                    <a class="chip-btn button-link" href="/unique">查看和调整现有 Unique 冷却 &#8599;</a>
+                  </div>
+                  <div class="tuning-group">
+                    <div class="tuning-grid-2">
+                      <label class="tuning-field" for="forge-min-seconds">
+                        <span>Forge 最短冷却（秒）</span>
+                        <input id="forge-min-seconds" type="number" min="0" max="4294967295" step="1" required />
+                      </label>
+                      <label class="tuning-field" for="forge-max-seconds">
+                        <span>Forge 最长冷却（秒）</span>
+                        <input id="forge-max-seconds" type="number" min="0" max="4294967295" step="1" required />
+                      </label>
+                    </div>
                     <details class="unique-cooldown-details">
                       <summary>按 Unique 设置固定锻造冷却（秒） <span id="unique-overrides-badge" class="count-pill"></span></summary>
                       <div class="override-tools">
@@ -1041,7 +1421,7 @@
                       type="button"
                       aria-label="添加奖励花瓣"
                       title="添加奖励花瓣"
-                    >+</button>
+                    >+ 添加花瓣</button>
                   </div>
                   <div id="settings-inventory" class="inventory"></div>
                 </div>
@@ -1055,156 +1435,6 @@
             </fieldset>
           </form>
           <p id="settings-status" class="message" role="status" hidden></p>
-
-          <div id="shop-live-card" class="card settings-card shop-live-card">
-            <div class="section-heading">
-              <h3>实时商店在售商品 <span class="muted">独立保存 · 全服在线玩家立即同步</span></h3>
-              <button id="reload-shop-live" class="chip-btn" type="button">重新载入商店</button>
-            </div>
-            <p id="shop-live-meta" class="muted">正在载入当前在售商品…</p>
-            <div id="shop-live-offers" class="shop-live-offers"></div>
-            <div class="save-row shop-live-save-row">
-              <label class="checkbox">
-                <input id="shop-reset-timer" type="checkbox" />同时重置商店刷新倒计时
-              </label>
-              <button id="save-shop-offers" class="primary" type="button">保存并推送到在线商店</button>
-            </div>
-            <p id="shop-offers-status" class="message" role="status" hidden></p>
-
-            <hr class="shop-divider" />
-
-            <section id="locked-shops-section" class="locked-shops-section" aria-labelledby="locked-shops-title">
-              <div class="section-heading">
-                <div>
-                  <h3 id="locked-shops-title">已锁定个人商店排版 <span id="locked-shops-summary" class="count-pill">0 个排版 · 0 人</span></h3>
-                  <p class="muted">按完整 10 格排版聚合展示所有玩家锁定的商店。可按花瓣、稀有度、折扣或玩家筛选后精准解锁，不影响其他锁定商店，并支持一键撤销。</p>
-                </div>
-                <button id="reload-locked-shops" class="chip-btn" type="button">刷新锁定列表</button>
-              </div>
-              <div class="locked-shop-filters">
-                <input id="locked-shop-search" type="search" placeholder="筛选花瓣名、玩家名/ID 或轮次（如 Stick / Leaf / #42）…" aria-label="筛选锁定商店排版" />
-                <select id="locked-shop-rarity" aria-label="按稀有度筛选锁定商店">
-                  <option value="">全部稀有度</option>
-                  <option value="7">含 Super</option>
-                  <option value="6">含 Ultra</option>
-                  <option value="5">含 Mythic</option>
-                  <option value="4">含 Legendary</option>
-                </select>
-                <select id="locked-shop-discount" aria-label="按折扣筛选锁定商店">
-                  <option value="">全部折扣</option>
-                  <option value="all50">全部 -50% (10/10)</option>
-                  <option value="has50">含 -50% 折扣</option>
-                  <option value="none">无折扣</option>
-                </select>
-                <button id="locked-shop-select-all" class="chip-btn" type="button">全选筛选结果</button>
-                <button id="locked-shop-clear-sel" class="chip-btn" type="button">清空勾选</button>
-                <button id="locked-shop-unlock-selected" class="danger" type="button" disabled>一键解锁已选</button>
-              </div>
-              <div id="locked-shop-last-undo" class="last-undo-banner" hidden>
-                <span id="locked-shop-last-undo-text"></span>
-                <button id="locked-shop-last-undo-btn" class="chip-btn accent" type="button">一键撤销刚才的解锁</button>
-              </div>
-              <p id="locked-shop-status" class="message" role="status" hidden></p>
-              <div id="locked-shop-groups" class="locked-shop-groups"></div>
-              <p id="locked-shop-empty" class="empty" hidden>当前没有符合筛选条件的锁定商店排版</p>
-            </section>
-
-            <hr class="shop-divider" />
-
-            <div class="section-heading">
-              <div>
-                <h3>花瓣自由定价 <span class="muted">点击花瓣卡片即可直接改价并保存生效</span></h3>
-                <p class="muted">原版未定价花瓣（Square、Coin、Chip、Basic、Sacrifice、Splitter、Crown 等）默认<strong>不可购买</strong>；设置大于 0 的倍率保存后才可上架与购买，设为 0 表示禁售。</p>
-              </div>
-              <button id="reset-shop-base-prices" class="chip-btn" type="button">恢复原版基准价</button>
-            </div>
-            <div class="shop-base-panel">
-              <div class="shop-base-grid">
-                <label class="shop-base-field" for="shop-base-l"><span>Legendary 基准</span><input id="shop-base-l" type="number" min="1" max="100000000" step="1" value="20" /></label>
-                <label class="shop-base-field" for="shop-base-m"><span>Mythic 基准</span><input id="shop-base-m" type="number" min="1" max="100000000" step="1" value="400" /></label>
-                <label class="shop-base-field" for="shop-base-u"><span>Ultra 基准</span><input id="shop-base-u" type="number" min="1" max="100000000" step="1" value="12000" /></label>
-                <label class="shop-base-field" for="shop-base-s"><span>Super 基准</span><input id="shop-base-s" type="number" min="1" max="100000000" step="1" value="600000" /></label>
-              </div>
-              <div class="shop-base-footer">
-                <label class="checkbox">
-                  <input id="shop-custom-in-random" type="checkbox" />允许已自定义定价的非原版可售花瓣/稀有度参与随机商店轮换
-                </label>
-                <div class="shop-actions-row">
-                  <span id="shop-pricing-dirty" class="muted"></span>
-                  <button id="save-shop-pricing" class="primary" type="button">保存基准价与全部定价</button>
-                </div>
-              </div>
-            </div>
-
-            <div class="shop-pricing-workbench">
-              <div class="shop-petal-picker">
-                <div class="shop-picker-toolbar">
-                  <input id="shop-price-search" type="search" placeholder="搜索花瓣名或 ID（如 Square / Coin / 4）…" aria-label="搜索花瓣定价" />
-                  <div class="shop-filter-tabs" role="tablist" aria-label="花瓣定价分类">
-                    <button type="button" class="chip-btn active" data-shop-filter="unpriced">原版未定价 <span id="shop-filter-count-unpriced"></span></button>
-                    <button type="button" class="chip-btn" data-shop-filter="custom">已自定义 <span id="shop-filter-count-custom"></span></button>
-                    <button type="button" class="chip-btn" data-shop-filter="all">全部 <span id="shop-filter-count-all"></span></button>
-                  </div>
-                </div>
-                <div id="shop-petal-grid" class="shop-petal-grid" role="listbox" aria-label="选择要定价的花瓣"></div>
-              </div>
-
-              <div id="shop-price-editor" class="shop-price-editor">
-                <div class="shop-editor-head">
-                  <div id="shop-editor-icon" class="shop-editor-icon"></div>
-                  <div class="shop-editor-meta">
-                    <h4 id="shop-editor-title">请选择左侧花瓣</h4>
-                    <div id="shop-editor-badges" class="shop-editor-badges"></div>
-                  </div>
-                </div>
-                <div class="quick-chips shop-mult-chips" aria-label="快捷价格倍率">
-                  <span class="muted">快捷倍率：</span>
-                  <button type="button" class="chip-btn" data-shop-mult="0">禁售 (0)</button>
-                  <button type="button" class="chip-btn" data-shop-mult="0.5">&times;0.5</button>
-                  <button type="button" class="chip-btn" data-shop-mult="1">&times;1</button>
-                  <button type="button" class="chip-btn" data-shop-mult="2">&times;2</button>
-                  <button type="button" class="chip-btn" data-shop-mult="5">&times;5</button>
-                  <button type="button" class="chip-btn" data-shop-mult="10">&times;10</button>
-                  <button type="button" class="chip-btn" data-shop-mult="50">&times;50</button>
-                  <button type="button" class="chip-btn" data-shop-mult="100">&times;100</button>
-                </div>
-                <div class="shop-editor-inputs">
-                  <label class="shop-editor-field" for="shop-price-mult">
-                    <span>价格倍率（0 = 禁售/不可购）</span>
-                    <input id="shop-price-mult" type="number" min="0" max="100000" step="any" placeholder="例如 10 或 0" />
-                  </label>
-                  <div class="shop-editor-field">
-                    <span>或按目标 Stars 自动反算</span>
-                    <div class="shop-target-inline">
-                      <select id="shop-price-target-rarity" aria-label="按稀有度换算倍率">
-                        <option value="4">Legendary</option>
-                        <option value="5">Mythic</option>
-                        <option value="6">Ultra</option>
-                        <option value="7" selected>Super</option>
-                      </select>
-                      <input id="shop-price-target-stars" type="number" min="0" max="4294967295" step="1" placeholder="目标 Stars" aria-label="目标 Stars 价格" />
-                    </div>
-                  </div>
-                </div>
-                <div id="shop-price-tier-cards" class="shop-price-tier-cards"></div>
-                <p id="shop-price-preview" class="muted"></p>
-                <div class="shop-actions-row shop-editor-actions">
-                  <button id="add-shop-price-override" class="primary" type="button">保存此花瓣定价</button>
-                  <button id="disable-shop-price-petal" class="chip-btn" type="button">设为禁售并保存</button>
-                  <button id="remove-shop-price-petal" class="chip-btn" type="button">恢复原版默认</button>
-                </div>
-              </div>
-            </div>
-
-            <div class="shop-overrides-wrap">
-              <div class="section-heading">
-                <h4>已自定义定价列表 <span id="shop-overrides-count" class="count-pill"></span></h4>
-                <button id="clear-shop-price-overrides" class="chip-btn" type="button">清空全部自定义</button>
-              </div>
-              <div id="shop-price-overrides" class="shop-price-overrides"></div>
-            </div>
-            <p id="shop-pricing-status" class="message" role="status" hidden></p>
-          </div>
 
           <form id="starter-form" class="card settings-card">
             <fieldset id="starter-fields">
@@ -1523,6 +1753,7 @@
                 <option value="teleport">传送玩家</option>
                 <option value="admin_role">管理员权限</option>
                 <option value="reset_talents">重置天赋</option>
+                <option value="reset_password">强制改密</option>
               </select>
               <label class="checkbox"><input id="audit-undoable-only" type="checkbox" />仅看可撤销</label>
               <span id="audit-count" class="result-count"></span>
@@ -2017,6 +2248,66 @@
           <button id="item-remove" class="icon danger" type="button" aria-label="移除花瓣" title="移除花瓣">&#215;</button>
           <button id="item-cancel" type="button">取消</button>
           <button id="item-save" class="primary" type="submit">应用</button>
+        </div>
+      </form>
+    </dialog>
+
+    <!-- ==================== VISUAL SHOP OFFER PICKER DIALOG ==================== -->
+    <dialog id="shop-offer-dialog" class="shop-offer-dialog" aria-labelledby="shop-picker-title">
+      <form id="shop-offer-form">
+        <div class="section-heading">
+          <div class="shop-picker-head-left">
+            <h2 id="shop-picker-title">选择第 #1 格商品</h2>
+            <div class="shop-picker-slot-nav" aria-label="切换商品格">
+              <button id="shop-picker-prev" class="chip-btn" type="button" title="编辑上一格">&#8592; 上一格</button>
+              <button id="shop-picker-next" class="chip-btn" type="button" title="编辑下一格">下一格 &#8594;</button>
+            </div>
+          </div>
+          <button id="shop-picker-close" class="icon subtle" type="button" aria-label="关闭商店花瓣选择" title="关闭">&#215;</button>
+        </div>
+
+        <input id="shop-picker-search" type="search" placeholder="搜索可售花瓣名称或 #ID（如 Moon / Stick / #77）" aria-label="搜索商店花瓣" />
+        <div id="shop-picker-rarities" class="rarity-options" role="group" aria-label="选择商店稀有度"></div>
+        <div id="shop-picker-catalog" class="shop-picker-catalog" aria-label="可售花瓣卡片列表"></div>
+        <p id="shop-picker-empty" class="muted" hidden>当前稀有度没有匹配的可售花瓣，可前往下方「花瓣自由定价」解锁更多花瓣。</p>
+
+        <div class="shop-picker-editor">
+          <div id="shop-picker-preview" class="shop-picker-preview"></div>
+          <div class="shop-picker-details">
+            <div class="shop-picker-title-row">
+              <p id="shop-picker-name"></p>
+              <span id="shop-picker-price" class="shop-picker-price"></span>
+            </div>
+            <div class="shop-picker-discount-row">
+              <span class="muted">售价比例：</span>
+              <div id="shop-picker-discounts" class="quick-chips" role="group" aria-label="选择商品售价比例">
+                <button type="button" class="chip-btn" data-shop-picker-discount="0">100% 原价</button>
+                <button type="button" class="chip-btn" data-shop-picker-discount="1">90%</button>
+                <button type="button" class="chip-btn" data-shop-picker-discount="2">80%</button>
+                <button type="button" class="chip-btn" data-shop-picker-discount="3">50%</button>
+              </div>
+              <label class="shop-picker-custom-disc" for="shop-picker-custom-discount">
+                <span class="muted">自定</span>
+                <input
+                  id="shop-picker-custom-discount"
+                  type="number"
+                  min="1"
+                  max="100"
+                  step="1"
+                  placeholder="1~100"
+                  aria-label="自定义商品售价百分比（1~100%）"
+                />
+                <span class="muted">% 价</span>
+              </label>
+              <button id="shop-picker-edit-pricing" class="chip-btn" type="button" title="跳转到花瓣自由定价调整此花瓣价格">调整此花瓣定价 &#8594;</button>
+            </div>
+            <p class="muted shop-picker-tip">提示：双击花瓣卡片可直接应用并关闭；完成后记得点击页面底部「保存并推送到在线商店」。</p>
+          </div>
+        </div>
+
+        <div class="save-row">
+          <button id="shop-picker-cancel" type="button">取消</button>
+          <button id="shop-picker-apply" class="primary" type="submit">应用到此格</button>
         </div>
       </form>
     </dialog>

@@ -21,10 +21,13 @@ struct SpawnZoneOverride {
   std::optional<std::uint32_t> capacity_override; // 0..2000 (exact mob cap)
   std::optional<double> extra_spawn_delay;        // 0.0..3600.0 seconds
   std::optional<double> difficulty_offset;        // -100.0..100.0
+  // Optional per-mob spawn weight overrides keyed by mob source_sid (0 disables that mob, >0 sets weight).
+  std::map<std::string, double> mob_weights;
 
   [[nodiscard]] bool operator==(const SpawnZoneOverride&) const = default;
   [[nodiscard]] bool empty() const {
-    return !density_scale && !capacity_override && !extra_spawn_delay && !difficulty_offset;
+    return !density_scale && !capacity_override && !extra_spawn_delay && !difficulty_offset &&
+           mob_weights.empty();
   }
   [[nodiscard]] bool valid() const {
     const auto finite_in = [](double value, double low, double high) {
@@ -34,6 +37,10 @@ struct SpawnZoneOverride {
     if (capacity_override && *capacity_override > 2000) return false;
     if (extra_spawn_delay && !finite_in(*extra_spawn_delay, 0.0, 3600.0)) return false;
     if (difficulty_offset && !finite_in(*difficulty_offset, -100.0, 100.0)) return false;
+    if (mob_weights.size() > 64) return false;
+    for (const auto& [sid, weight] : mob_weights) {
+      if (sid.empty() || sid.size() > 64 || !finite_in(weight, 0.0, 100000.0)) return false;
+    }
     return true;
   }
 };
@@ -91,6 +98,10 @@ struct GameplayTuning {
   // Custom per-petal shop price multipliers (client petal id 1..118 -> f32 multiplier;
   // 0 disables petal in shop, >0 enables and prices all existing L/M/U/S rarities).
   std::map<std::uint32_t, double> shop_petal_multipliers;
+  // Optional per-(petal, rarity) exact Star price overrides for L/M/U/S (indices 0..3).
+  // nullopt inherits rarityBase * multiplier; 0 explicitly disables that rarity tier;
+  // >=1 sets the exact base Star price for that (petal, rarity) pair.
+  std::map<std::uint32_t, std::array<std::optional<std::uint32_t>, 4>> shop_petal_rarity_prices;
   // Whether non-natively-shoppable petals with custom prices also enter random shop rotations.
   bool custom_priced_petals_in_random_shop{false};
   // Natural spawn anti-face-spawn exclusion radius (units) around living players.
@@ -141,6 +152,7 @@ struct GameplayTuning {
     tuning.craft_chances = {0.64, 0.32, 0.16, 0.08, 0.04, 0.02, 0.01, 0.001};
     tuning.shop_rarity_base_prices = {20, 400, 12000, 600000};
     tuning.shop_petal_multipliers.clear();
+    tuning.shop_petal_rarity_prices.clear();
     tuning.custom_priced_petals_in_random_shop = false;
     tuning.spawn_exclusion_radius = 500.0;
     tuning.allow_split_squads = false;
@@ -165,6 +177,15 @@ struct GameplayTuning {
     if (shop_petal_multipliers.size() > 128) return false;
     for (const auto& [type, mult] : shop_petal_multipliers) {
       if (type < 1 || type > 118 || !finite_in(mult, 0.0, 100000.0)) return false;
+    }
+    if (shop_petal_rarity_prices.size() > 128) return false;
+    for (const auto& [type, arr] : shop_petal_rarity_prices) {
+      if (type < 1 || type > 118) return false;
+      bool any = false;
+      for (const auto& p : arr) {
+        if (p.has_value()) any = true;
+      }
+      if (!any) return false;
     }
     return crown_summon_rarity <= 9 &&
            corruption_pvp_min_level >= 1 && corruption_pvp_min_level <= 320 &&
@@ -216,6 +237,17 @@ struct GameplayTuning {
       add_sep();
       out += "\"difficultyOffset\":" + num(*zone.difficulty_offset);
     }
+    if (!zone.mob_weights.empty()) {
+      add_sep();
+      out += "\"mobWeights\":{";
+      bool first = true;
+      for (const auto& [sid, weight] : zone.mob_weights) {
+        if (!first) out += ',';
+        first = false;
+        out += quote_json(sid) + ":" + num(weight);
+      }
+      out += "}";
+    }
     return out + "}";
   }
 
@@ -236,6 +268,16 @@ struct GameplayTuning {
       }
       if (const auto* v = obj.find("difficultyOffset"); v && !v->is_null()) {
         zone.difficulty_offset = v->as_number();
+      }
+      if (const auto* v = obj.find("mobWeights"); v && !v->is_null()) {
+        if (!v->is_object()) return std::nullopt;
+        for (const auto& [sid, raw_w] : v->members()) {
+          if (raw_w.is_null()) continue;
+          if (sid.empty() || sid.size() > 64) return std::nullopt;
+          const double w = raw_w.as_number();
+          if (!std::isfinite(w) || w < 0.0 || w > 100000.0) return std::nullopt;
+          zone.mob_weights[sid] = w;
+        }
       }
     } catch (const std::exception&) {
       return std::nullopt;
@@ -274,6 +316,17 @@ struct GameplayTuning {
       shop_mult_json += quote_json(std::to_string(type)) + ":" + num(mult);
     }
     shop_mult_json += "}";
+    std::string shop_rarity_prices_json = "{";
+    for (const auto& [type, arr] : shop_petal_rarity_prices) {
+      if (shop_rarity_prices_json.size() > 1) shop_rarity_prices_json += ',';
+      shop_rarity_prices_json += quote_json(std::to_string(type)) + ":[";
+      for (std::size_t s = 0; s < 4; ++s) {
+        if (s) shop_rarity_prices_json += ',';
+        shop_rarity_prices_json += arr[s] ? std::to_string(*arr[s]) : std::string("null");
+      }
+      shop_rarity_prices_json += ']';
+    }
+    shop_rarity_prices_json += "}";
     return std::string{"{\"crownSummonRarity\":"} + std::to_string(crown_summon_rarity) +
            ",\"playerRestitution\":" + num(player_restitution) +
            ",\"playerBaseKick\":" + num(player_base_kick) +
@@ -306,6 +359,7 @@ struct GameplayTuning {
            ",\"craftChances\":" + craft_json +
            ",\"shopRarityBasePrices\":" + shop_base_json +
            ",\"shopPetalMultipliers\":" + shop_mult_json +
+           ",\"shopPetalRarityPrices\":" + shop_rarity_prices_json +
            ",\"customPricedPetalsInRandomShop\":" +
            (custom_priced_petals_in_random_shop ? "true" : "false") +
            ",\"spawnExclusionRadius\":" + num(spawn_exclusion_radius) +
@@ -429,6 +483,33 @@ struct GameplayTuning {
               static_cast<double>(static_cast<float>(raw));
         }
         base.shop_petal_multipliers = std::move(parsed);
+      }
+      if (const auto* v = object.find("shopPetalRarityPrices")) {
+        if (!v->is_object()) return std::nullopt;
+        std::map<std::uint32_t, std::array<std::optional<std::uint32_t>, 4>> parsed;
+        for (const auto& [key, val] : v->members()) {
+          if (key.empty() || key.size() > 8) return std::nullopt;
+          std::uint64_t type{};
+          for (const char ch : key) {
+            if (ch < '0' || ch > '9') return std::nullopt;
+            type = type * 10 + static_cast<std::uint64_t>(ch - '0');
+          }
+          if (type < 1 || type > 118) return std::nullopt;
+          if (val.is_null()) continue;
+          if (!val.is_array() || val.items().size() != 4) return std::nullopt;
+          std::array<std::optional<std::uint32_t>, 4> arr{};
+          bool any = false;
+          for (std::size_t s = 0; s < 4; ++s) {
+            const auto& item = val.items()[s];
+            if (item.is_null()) continue;
+            const auto raw = item.as_integer();
+            if (raw < 0 || raw > 4294967294LL) return std::nullopt;
+            arr[s] = static_cast<std::uint32_t>(raw);
+            any = true;
+          }
+          if (any) parsed[static_cast<std::uint32_t>(type)] = arr;
+        }
+        base.shop_petal_rarity_prices = std::move(parsed);
       }
       if (const auto* v = object.find("customPricedPetalsInRandomShop")) {
         base.custom_priced_petals_in_random_shop = v->as_bool();

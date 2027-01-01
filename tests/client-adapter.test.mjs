@@ -751,6 +751,116 @@ test('shop pricing sync patches native WASM rarity base prices and per-petal mul
   assert.equal(HEAPF64[(444544 + 7 * 8) >>> 3], 0.001);
 });
 
+test('shop pricing sync populates per-(petal, rarity) WASM table and patched client.wasm computes custom discounts', async () => {
+  const { wasm, audit } = adaptClient();
+  assert.equal(audit.wasm.changed, true);
+  assert.ok(Buffer.isBuffer(wasm) && wasm.length > 0);
+  const compiled = await WebAssembly.compile(wasm);
+  const imports = WebAssembly.Module.imports(compiled);
+  const importObj = {};
+  for (const imp of imports) {
+    if (!importObj[imp.module]) importObj[imp.module] = {};
+    if (imp.kind === 'function') importObj[imp.module][imp.name] = () => 0;
+    else if (imp.kind === 'memory') importObj[imp.module][imp.name] = new WebAssembly.Memory({ initial: 256 });
+    else if (imp.kind === 'table') importObj[imp.module][imp.name] = new WebAssembly.Table({ initial: 16, element: 'anyfunc' });
+    else if (imp.kind === 'global') importObj[imp.module][imp.name] = new WebAssembly.Global({ value: 'i32', mutable: false }, 0);
+  }
+  const instance = await WebAssembly.instantiate(compiled, importObj);
+  const exp = instance.exports;
+  assert.equal(typeof exp.__world_shop_price, 'function');
+  assert.equal(typeof exp.__world_shop_discount_pct, 'function');
+  assert.ok(exp.__world_shop_table_ptr && 'value' in exp.__world_shop_table_ptr);
+
+  // Discount percent helper: vanilla 0..3 + custom 101..199.
+  assert.equal(exp.__world_shop_discount_pct(0), 0);
+  assert.equal(exp.__world_shop_discount_pct(1), 10);
+  assert.equal(exp.__world_shop_discount_pct(2), 20);
+  assert.equal(exp.__world_shop_discount_pct(3), 50);
+  assert.equal(exp.__world_shop_discount_pct(135), 35);
+  assert.equal(exp.__world_shop_discount_pct(175), 75);
+  assert.equal(exp.__world_shop_discount_pct(199), 99);
+  assert.equal(exp.__world_shop_discount_pct(100), 0);
+
+  // Wire local.js syncShopPricing with real WASM table global & mock heap.
+  const heap = new ArrayBuffer(6 * 1024 * 1024);
+  const HEAPU8 = new Uint8Array(heap);
+  const HEAPU32 = new Uint32Array(heap);
+  const HEAPF32 = new Float32Array(heap);
+  const HEAPF64 = new Float64Array(heap);
+  HEAPF64[(444272 + 4 * 8) >>> 3] = 20;
+  HEAPF64[(444272 + 5 * 8) >>> 3] = 400;
+  HEAPF64[(444272 + 6 * 8) >>> 3] = 12000;
+  HEAPF64[(444272 + 7 * 8) >>> 3] = 600000;
+  HEAPF32[(5716272 + 3 * 40) >>> 2] = 1.0;
+  HEAPU8[5721016] = 1;
+  const tableGlobal = { value: 0 };
+  let nextAlloc = 5900000;
+  const runtime = {
+    HEAPU8,
+    HEAPU32,
+    HEAPF32,
+    HEAPF64,
+    asm: {
+      __world_shop_table_ptr: tableGlobal,
+      Qf(size) {
+        const ptr = nextAlloc;
+        nextAlloc = (nextAlloc + size + 15) & ~15;
+        return ptr;
+      },
+    },
+  };
+  const window = {
+    location: { href: 'http://localhost:8490/' },
+    localStorage: { getItem: () => null, setItem: () => {} },
+    Module: runtime,
+    async fetch(url) {
+      if (url === '/world/shop/pricing') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            version: '99',
+            rarityBasePrices: [20, 400, 12000, 600000],
+            craftChances: [0.64, 0.32, 0.16, 0.08, 0.04, 0.02, 0.01, 0.001],
+            petalMultipliers: {},
+            petalRarityPrices: {
+              3: [null, 0, 50000, 1000000],
+            },
+          }),
+        };
+      }
+      return { ok: false, status: 404, json: async () => ({}) };
+    },
+  };
+  vm.runInNewContext(localSource, { window, URL, performance, document: {} });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  runtime.preMainLoop();
+  assert.ok(tableGlobal.value >= 5900000);
+  const baseIdx = tableGlobal.value >>> 2;
+  assert.equal(HEAPU32[baseIdx + 3 * 4 + 0], 0);           // L fallback
+  assert.equal(HEAPU32[baseIdx + 3 * 4 + 1], 0xFFFFFFFF);  // M disabled
+  assert.equal(HEAPU32[baseIdx + 3 * 4 + 2], 50000);       // U exact
+  assert.equal(HEAPU32[baseIdx + 3 * 4 + 3], 1000000);     // S exact
+
+  // Also test the live WASM helper with the exact same table layout inside real WASM memory.
+  const mem = Object.values(exp).find((v) => v instanceof WebAssembly.Memory);
+  assert.ok(mem);
+  const tableOff = 6000000;
+  if (mem.buffer.byteLength <= tableOff + 4096) mem.grow(64);
+  const u32 = new Uint32Array(mem.buffer);
+  u32.fill(0, tableOff >>> 2, (tableOff >>> 2) + 119 * 4);
+  u32[(tableOff >>> 2) + 3 * 4 + 1] = 0xFFFFFFFF;
+  u32[(tableOff >>> 2) + 3 * 4 + 2] = 50000;
+  u32[(tableOff >>> 2) + 3 * 4 + 3] = 1000000;
+  exp.__world_shop_table_ptr.value = tableOff;
+  const desc = (type, rarity) => (rarity << 8) | type;
+  assert.equal(exp.__world_shop_price(desc(3, 5), 0), 0n);
+  assert.equal(exp.__world_shop_price(desc(3, 6), 0), 50000n);
+  assert.equal(exp.__world_shop_price(desc(3, 6), 135), 32500n);
+  assert.equal(exp.__world_shop_price(desc(3, 7), 175), 250000n);
+  assert.equal(exp.__world_shop_price(desc(3, 6), 199), 500n);
+});
+
 test('mobile fake-landscape touch taps hit rotated overlays, checkboxes animate smoothly, and split teammate minimap dots draw both halves', async () => {
   const listeners = new Map();
   const drawnArcs = [];

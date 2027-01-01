@@ -872,19 +872,18 @@ std::uint32_t Guests::stars(const std::string& token) const {
 
 std::uint32_t shop_price(const ShopOffer& offer, const core::ShopRules& rules) {
   if (offer.rarity < 4 || offer.rarity > limits::maximum_droppable_rarity ||
-      offer.discount > limits::maximum_shop_discount) {
+      !limits::is_valid_shop_discount(offer.discount)) {
     return 0;
   }
   const auto petal = rules.find(offer.type);
   if (petal == rules.end()) return 0;
   const auto base = static_cast<std::uint64_t>(
       petal->second.prices[static_cast<std::size_t>(offer.rarity - 4)]);
-  switch (offer.discount) {
-    case 1: return static_cast<std::uint32_t>(base * 9 / 10);
-    case 2: return static_cast<std::uint32_t>(base * 4 / 5);
-    case 3: return static_cast<std::uint32_t>(base / 2);
-    default: return static_cast<std::uint32_t>(base);
-  }
+  if (base == 0) return 0;
+  const auto pct = static_cast<std::uint64_t>(limits::shop_discount_percent(offer.discount));
+  if (pct == 0) return static_cast<std::uint32_t>(base);
+  const auto discounted = base * (100ULL - pct) / 100ULL;
+  return static_cast<std::uint32_t>(discounted > 0 ? discounted : 1ULL);
 }
 
 ShopState Guests::shop(const std::string& token, const core::ShopRules& rules, double now) {
@@ -950,7 +949,7 @@ AdminResult Guests::admin_set_shop_offers(const std::string& actor,
   }
   for (const auto& offer : offers) {
     if (offer.rarity < 4 || offer.rarity > limits::maximum_droppable_rarity ||
-        offer.discount > limits::maximum_shop_discount || shop_price(offer, rules) == 0) {
+        !limits::is_valid_shop_discount(offer.discount) || shop_price(offer, rules) == 0) {
       return {false, "invalid-shop-offers"};
     }
   }
@@ -1054,7 +1053,7 @@ std::vector<LockedShopGroup> Guests::admin_locked_shop_groups() const {
       group.rotation = row.rotation;
       group.offers = row.offers;
       for (const auto& offer : row.offers) {
-        if (offer.discount == 3) ++group.half_off_count;
+        if (limits::shop_discount_percent(offer.discount) >= 50) ++group.half_off_count;
       }
     }
     ++group.account_count;

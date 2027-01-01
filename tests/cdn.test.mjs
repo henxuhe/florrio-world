@@ -164,6 +164,7 @@ test('CDN export contains the complete public asset set and the same runtime tra
     assert.equal(bundle.headers['Cache-Control'], 'public, max-age=0, must-revalidate');
     const files = new Map(bundle.files.map((file) => [file.path, file]));
     assert.equal(await readFile(path.join(output, 'client.js'), 'utf8'), adaptClient().source);
+    assert.ok((await readFile(path.join(output, 'client.wasm'))).equals(adaptClient().wasm));
     assert.equal(files.get('client.wasm').contentType, 'application/wasm');
     for (const file of bundle.files) {
       assert.ok(!file.path.endsWith('.html') && !file.path.startsWith('world/'));
@@ -186,7 +187,6 @@ test('CDN export contains the complete public asset set and the same runtime tra
     const html = await (await fetch(host.url)).text();
     assert.ok(!html.includes('__worldCdn =') && !html.includes('src="/local.js"'));
     for (const route of [
-      '/client.wasm',
       '/catalog.js',
       '/local.js',
       '/bootstrap.js',

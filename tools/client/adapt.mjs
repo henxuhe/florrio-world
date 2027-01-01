@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 
 export { buildHash } from './protocol.mjs';
 import { buildHash } from './protocol.mjs';
+import { ORIGINAL_WASM_SHA256, patchShopPricingWasm } from './wasm-shop-patch.mjs';
 export const bridgeIds = Object.freeze({
   websocketConstruct: 4612512,
   websocketClose: 4613265,
@@ -14,8 +15,10 @@ export const bridgeIds = Object.freeze({
 });
 const originalSha256 = 'bb8c221a1c41953eb40351d2a4ee8b8eaffdba5e81a8b8c5528d0b80a40852ef';
 const originalBytes = 133694;
-const wasmSha256 = '049ab99c570f9209b7b4ebfdd3f772c05751bebf1ab0fb78618e40c376262f42';
+const wasmSha256 = ORIGINAL_WASM_SHA256;
 const snapshot = new URL('../../reference/52618cae/client.js', import.meta.url);
+const wasmSnapshot = new URL('../../reference/52618cae/client.wasm', import.meta.url);
+let cachedWasmPatch = null;
 const sha256 = (value) => createHash('sha256').update(value).digest('hex');
 const edits = [
   {
@@ -58,7 +61,7 @@ const edits = [
   },
 ];
 
-export function adaptClient({ source = readFileSync(snapshot) } = {}) {
+export function adaptClient({ source = readFileSync(snapshot), wasm } = {}) {
   const bytes = Buffer.isBuffer(source) ? source : Buffer.from(source);
   if (bytes.length !== originalBytes || sha256(bytes) !== originalSha256) {
     throw new Error(`Unsupported client build; expected ${buildHash} (${originalSha256})`);
@@ -74,8 +77,18 @@ export function adaptClient({ source = readFileSync(snapshot) } = {}) {
     changes.push({ ...edit, expectedMatches: 1, matches: 1, sourceUtf8Offset: sourceOffset });
     derived = derived.slice(0, offset) + edit.after + derived.slice(offset + edit.before.length);
   }
+  let wasmPatch;
+  if (wasm === undefined) {
+    if (!cachedWasmPatch) {
+      cachedWasmPatch = patchShopPricingWasm(readFileSync(wasmSnapshot));
+    }
+    wasmPatch = cachedWasmPatch;
+  } else {
+    wasmPatch = patchShopPricingWasm(wasm);
+  }
   return {
     source: derived,
+    wasm: wasmPatch.wasm,
     audit: {
       schemaVersion: 1,
       buildHash,
@@ -86,7 +99,13 @@ export function adaptClient({ source = readFileSync(snapshot) } = {}) {
         sha256: originalSha256,
       },
       derived: { bytes: Buffer.byteLength(derived), sha256: sha256(derived) },
-      wasm: { changed: false, sha256: wasmSha256 },
+      wasm: {
+        changed: true,
+        originalSha256: wasmSha256,
+        sha256: wasmPatch.sha256,
+        bytes: wasmPatch.bytes,
+        edits: wasmPatch.edits,
+      },
       changes,
       requiredCompanion: 'web/local.js',
       limitations: ['This adaptation does not implement or bypass any gameplay decoder.'],
@@ -96,12 +115,13 @@ export function adaptClient({ source = readFileSync(snapshot) } = {}) {
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const output = path.resolve(process.argv[2] || 'build/runtime');
-  const { source, audit } = adaptClient();
+  const { source, wasm, audit } = adaptClient();
   await mkdir(output, { recursive: true });
   await writeFile(path.join(output, 'client.js'), source);
+  await writeFile(path.join(output, 'client.wasm'), wasm);
   await writeFile(
     path.join(output, 'client-adaptations.json'),
     JSON.stringify(audit, null, 2) + '\n',
   );
-  console.log(`Adapted ${buildHash}: ${audit.derived.sha256}`);
+  console.log(`Adapted ${buildHash}: ${audit.derived.sha256} (wasm: ${audit.wasm.sha256})`);
 }

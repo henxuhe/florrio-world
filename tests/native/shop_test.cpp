@@ -535,6 +535,106 @@ void custom_pricing_and_live_offers(const std::filesystem::path& path,
               count(guests, buyer, {74, 4, 0}) == coin_before + 1,
           "Buying custom-priced Square and Coin must deduct exact Stars and grant petals");
 }
+
+void custom_discounts_and_per_rarity_prices(const std::filesystem::path& path,
+                                            const world::WorldCatalog& catalog) {
+  require(store::limits::encode_shop_discount_percent(0) == 0 &&
+              store::limits::encode_shop_discount_percent(10) == 1 &&
+              store::limits::encode_shop_discount_percent(20) == 2 &&
+              store::limits::encode_shop_discount_percent(50) == 3 &&
+              store::limits::encode_shop_discount_percent(35) == 135 &&
+              store::limits::encode_shop_discount_percent(75) == 175 &&
+              store::limits::encode_shop_discount_percent(99) == 199 &&
+              store::limits::shop_discount_percent(135) == 35 &&
+              store::limits::shop_discount_percent(175) == 75 &&
+              store::limits::shop_discount_percent(199) == 99 &&
+              !store::limits::is_valid_shop_discount(4) &&
+              !store::limits::is_valid_shop_discount(100) &&
+              !store::limits::is_valid_shop_discount(200),
+          "Custom shop discount codes must encode/decode 1%..99% while preserving vanilla 0..3");
+
+  florr::core::GameplayTuning tuning;
+  tuning.shop_petal_rarity_prices[3] = {std::nullopt, std::uint32_t{0}, std::uint32_t{50000},
+                                        std::uint32_t{1000000}};  // Leaf: L fallback, M disabled, U=50k, S=1M
+  tuning.shop_petal_rarity_prices[4] = {std::nullopt, std::nullopt, std::uint32_t{77777},
+                                        std::nullopt};  // Square: only Ultra=77777 enabled
+  const auto rules = catalog.effective_shop_rules(tuning);
+  require(store::shop_price({3, 4, 0}, rules) > 0 &&
+              store::shop_price({3, 5, 0}, rules) == 0 &&
+              store::shop_price({3, 6, 0}, rules) == 50000 &&
+              store::shop_price({3, 7, 0}, rules) == 1000000 &&
+              store::shop_price({3, 6, 135}, rules) == 32500 &&
+              store::shop_price({3, 7, 175}, rules) == 250000 &&
+              store::shop_price({3, 6, 199}, rules) == 500 &&
+              store::shop_price({4, 4, 0}, rules) == 0 &&
+              store::shop_price({4, 6, 0}, rules) == 77777 &&
+              store::shop_price({4, 6, 199}, rules) == 777 &&
+              store::shop_price({4, 7, 0}, rules) == 0,
+          "Per-(petal, rarity) exact prices, tier-0 disables, and custom discounts must compute accurately");
+
+  // Minimum discounted price clamp: 1 Star base at -99% stays 1 Star (never 0).
+  florr::core::GameplayTuning tiny_tuning;
+  tiny_tuning.shop_petal_rarity_prices[3] = {std::uint32_t{1}, std::nullopt, std::nullopt,
+                                             std::nullopt};
+  const auto tiny_rules = catalog.effective_shop_rules(tiny_tuning);
+  require(store::shop_price({3, 4, 199}, tiny_rules) == 1,
+          "Discounting a 1-Star base price must clamp to at least 1 Star");
+
+  store::Guests guests(path);
+  const auto admin = guests.identify("").token;
+  const auto buyer = guests.identify("").token;
+  Database fixture(path);
+  fixture.execute("UPDATE guests SET is_admin=1 WHERE token='" + admin + "'");
+
+  std::vector<store::ShopOffer> offers = {
+      {3, 6, 135},  // Ultra Leaf -35% -> 32500
+      {3, 7, 175},  // Super Leaf -75% -> 250000
+      {4, 6, 199},  // Ultra Square -99% -> 777
+      {2, 4, 0},    {2, 5, 1}, {5, 5, 2}, {6, 6, 3}, {7, 6, 115}, {8, 7, 160}, {9, 7, 0},
+  };
+  auto disabled_tier = offers;
+  disabled_tier[0] = {3, 5, 0};  // Mythic Leaf explicitly disabled via 0
+  require(guests.admin_set_shop_offers(admin, disabled_tier, rules, 20000).error ==
+              "invalid-shop-offers",
+          "Explicitly disabled rarity tier (0) must be rejected when setting live shop offers");
+  auto bad_discount = offers;
+  bad_discount[0] = {3, 6, 100};  // invalid code 100
+  require(guests.admin_set_shop_offers(admin, bad_discount, rules, 20000).error ==
+              "invalid-shop-offers",
+          "Invalid custom discount code must be rejected");
+
+  const auto saved = guests.admin_set_shop_offers(admin, offers, rules, 20000, false);
+  require(saved.committed, "Custom discount live shop offers must persist in schema v55");
+  require(guests.lock_shop(buyer, "lock-custom-disc", true, rules, 20000).success,
+          "Player must be able to lock a shop containing custom discount codes 101..199");
+  const auto locked_groups = guests.admin_locked_shop_groups();
+  require(locked_groups.size() == 1 && locked_groups[0].half_off_count == 4,
+          "half_off_count must count all offers with discount >= 50% (codes 3, 160, 175, 199)");
+
+  fixture.execute("UPDATE profiles SET stars=300000 WHERE account='" + buyer + "'");
+  const auto buy_u_leaf =
+      guests.buy_shop_petal(buyer, "buy-u-leaf", {3, 6, 135}, rules, 20000);
+  const auto buy_s_leaf =
+      guests.buy_shop_petal(buyer, "buy-s-leaf", {3, 7, 175}, rules, 20000);
+  const auto buy_u_sq =
+      guests.buy_shop_petal(buyer, "buy-u-sq", {4, 6, 199}, rules, 20000);
+  require(buy_u_leaf.success && buy_u_leaf.consumed == 32500 &&
+              buy_s_leaf.success && buy_s_leaf.consumed == 250000 &&
+              buy_u_sq.success && buy_u_sq.consumed == 777 &&
+              guests.stars(buyer) == 300000 - 32500 - 250000 - 777,
+          "Purchases with custom discounts and independent rarity prices must deduct exact Stars");
+
+  // Reopen & verify locked shop unlock + undo round-trip preserves custom discounts.
+  const auto unlocked =
+      guests.admin_unlock_locked_shops(admin, {locked_groups[0].signature}, "test-custom-disc");
+  require(unlocked.committed && unlocked.unlocked_accounts == 1 &&
+              guests.admin_locked_shop_groups().empty(),
+          "Unlocking locked shops with custom discounts must clear them");
+  const auto undone = guests.admin_undo_audit(admin, unlocked.audit_id, 20001);
+  require(undone.committed && guests.shop(buyer, rules, 20001).locked &&
+              guests.shop(buyer, rules, 20001).offers == offers,
+          "Undoing locked shop unlock must restore custom discount codes verbatim");
+}
 }  // namespace
 
 int main() {
@@ -551,6 +651,7 @@ int main() {
     prices_and_atomic_purchase(temporary.path / "purchase.sqlite", catalog);
     concurrent_purchases(temporary.path / "purchase-concurrent.sqlite", catalog);
     custom_pricing_and_live_offers(temporary.path / "custom-pricing.sqlite", catalog);
+    custom_discounts_and_per_rarity_prices(temporary.path / "custom-discounts.sqlite", catalog);
     std::cout << "shop tests passed\n";
     return 0;
   } catch (const std::exception& error) {

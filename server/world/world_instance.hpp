@@ -1290,6 +1290,7 @@ class WorldInstance {
     double effective_difficulty{};
     double effective_extra_spawn_delay{};
     bool has_override{};
+    std::vector<MapMobWeight> effective_mobs;
     std::uint64_t attempted_positions{};
     std::uint64_t successful_spawns{};
     std::uint64_t blocked_attempts{}, unsupported_spawns{}, rare_spawns{};

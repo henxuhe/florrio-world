@@ -18,12 +18,13 @@ struct ShopOffer {
 using ShopOffers = std::array<ShopOffer, limits::shop_offer_count>;
 
 // 52618cae f1608 reads exactly ten descriptor/discount pairs. Discount 0 is
-// full price; 1, 2 and 3 select 10%, 20% and 50% off in native f2092.
+// full price; 1, 2 and 3 select 10%, 20% and 50% off; 101..199 encode custom
+// (code - 100)% discounts (1%..99%) supported by the adapted client wasm.
 inline void write_shop_offers(Writer& writer, const ShopOffers& offers) {
   for (const auto& offer : offers) {
     if (offer.type < 1 || offer.type > limits::maximum_item_type ||
         offer.rarity < 4 || offer.rarity > limits::maximum_droppable_rarity ||
-        offer.discount > limits::maximum_shop_discount) {
+        !limits::is_valid_shop_discount(offer.discount)) {
       throw std::runtime_error("Invalid shop offer");
     }
     writer.varuint(offer.type).u8(offer.rarity).varuint(offer.discount);

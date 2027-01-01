@@ -91,7 +91,7 @@ export function classifyChangedFiles(files) {
       file.startsWith('web/') ||
       file.startsWith('reference/') ||
       file === 'data/client.json' ||
-      /^tools\/client\/(?:adapt|resources|cdn-fallback|export-cdn|verify|protocol)\.mjs$/.test(file)
+      /^tools\/client\/(?:adapt|wasm-shop-patch|resources|cdn-fallback|export-cdn|verify|protocol)\.mjs$/.test(file)
     ) {
       touchesClientAssets = true;
     }
@@ -100,7 +100,7 @@ export function classifyChangedFiles(files) {
       file.startsWith('web/assets/') ||
       file.startsWith('reference/') ||
       file === 'data/client.json' ||
-      /^tools\/client\/(?:adapt|resources|cdn-fallback|export-cdn|verify|protocol)\.mjs$/.test(file)
+      /^tools\/client\/(?:adapt|wasm-shop-patch|resources|cdn-fallback|export-cdn|verify|protocol)\.mjs$/.test(file)
     ) {
       touchesCdn = true;
       if (file.startsWith('web/')) cdnFiles.push(file.slice('web/'.length));

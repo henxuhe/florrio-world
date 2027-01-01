@@ -139,6 +139,7 @@ void WorldInstance::refresh_spawn_capacities() {
     slot.effective_difficulty = area.difficulty;
     slot.effective_extra_spawn_delay = area.extra_spawn_delay;
     slot.has_override = false;
+    slot.effective_mobs = area.mobs;
     if (const auto found = tuning.spawn_zone_overrides.find(area.id);
         found != tuning.spawn_zone_overrides.end() && !found->second.empty()) {
       const auto& zone = found->second;
@@ -165,6 +166,22 @@ void WorldInstance::refresh_spawn_capacities() {
       }
       if (zone.difficulty_offset) {
         slot.effective_difficulty = area.difficulty + *zone.difficulty_offset;
+      }
+      if (!zone.mob_weights.empty()) {
+        std::set<std::string> seen;
+        for (auto& mob : slot.effective_mobs) {
+          seen.insert(mob.source_sid);
+          if (const auto w = zone.mob_weights.find(mob.source_sid); w != zone.mob_weights.end()) {
+            mob.weight = w->second;
+          }
+        }
+        for (const auto& [sid, weight] : zone.mob_weights) {
+          if (weight <= 0.0 || seen.contains(sid)) continue;
+          if (const auto kind = mob_from_sid(sid);
+              kind && *kind != Mob::none && catalog_->find_mob(*kind)) {
+            slot.effective_mobs.push_back(MapMobWeight{*kind, weight, sid, MapObjectKind::none});
+          }
+        }
       }
     }
     if (slot.has_override && slot.next_spawn > elapsed_ + slot.effective_extra_spawn_delay) {
