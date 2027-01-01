@@ -274,6 +274,18 @@ Result Session::receive_reliable(const Bytes& frame) {
   }
   if (feedback.profile_changed) {
     append_profile_commands(feedback.commands, state_->world_tick + 1);
+    if (!sessions_.guests_.transient() && !state_->identity.empty()) {
+      const auto now_ms = static_cast<std::int64_t>(sessions_.unix_seconds() * 1000.0);
+      constexpr std::int64_t kPeriodicSnapshotIntervalMs = 30LL * 60 * 1000;
+      if (state_->last_snapshot_ms == 0) {
+        state_->last_snapshot_ms = now_ms;
+      } else if (now_ms - state_->last_snapshot_ms >= kPeriodicSnapshotIntervalMs) {
+        state_->last_snapshot_ms = now_ms;
+        (void)sessions_.guests_.capture_profile_snapshot(
+            state_->identity, "periodic", "在线定时自动快照", now_ms,
+            kPeriodicSnapshotIntervalMs, false);
+      }
+    }
   }
   Result result;
   if (!feedback.commands.empty()) {
@@ -1612,10 +1624,15 @@ void Session::handle_npc(const wire::ClientRequest& request, Feedback& feedback)
   const auto npc = sessions_.current(state_)
                        ? usable_npc(*state_, kind, sessions_.router_)
                        : std::nullopt;
+  std::uint32_t log_type{}, log_selected{}, log_recipe{}, log_count{};
+  int log_rarity{};
   if (request.command == client_command::assemble) {
     const auto recipe = fields.u8();
     const auto rarity = fields.varuint();
     const auto count = fields.varuint();
+    log_recipe = recipe;
+    log_rarity = static_cast<int>(rarity);
+    log_count = count;
     if (!npc || npc->assembler_recipe != recipe ||
         world::client_rarity(npc->rarity) != rarity) {
       outcome.error = "assembler-offer-unavailable";
@@ -1639,6 +1656,9 @@ void Session::handle_npc(const wire::ClientRequest& request, Feedback& feedback)
     if (request.command == client_command::absorb) (void)fields.varuint();
     const auto type = fields.varuint();
     const int rarity = type ? fields.u8() : 0;
+    log_type = type;
+    log_rarity = rarity;
+    log_selected = selected;
     if (!npc) {
       outcome.error = "npc-unavailable";
     } else if (request.command == client_command::trade) {
@@ -1681,12 +1701,23 @@ void Session::handle_npc(const wire::ClientRequest& request, Feedback& feedback)
                            : request.command == client_command::forge        ? "forge"
                            : request.command == client_command::absorb       ? "absorb"
                                                                              : "assemble";
-    sessions_.log_activity(*state_, "npc",
-                           "{\"npc\":" + core::quote_json(npc_kind) +
-                               ",\"success\":" + std::string(outcome.success ? "true" : "false") +
-                               ",\"consumed\":" + std::to_string(outcome.consumed) +
-                               ",\"produced\":" + std::to_string(outcome.produced) +
-                               ",\"xp\":" + std::to_string(outcome.experience_gained) + "}");
+    std::string detail = "{\"npc\":" + core::quote_json(npc_kind);
+    if (request.command == client_command::assemble) {
+      detail += ",\"recipe\":" + std::to_string(log_recipe) +
+                ",\"rarity\":" + std::to_string(log_rarity) +
+                ",\"count\":" + std::to_string(log_count);
+    } else {
+      detail += ",\"petalType\":" + std::to_string(log_type) +
+                ",\"rarity\":" + std::to_string(log_rarity);
+      if (request.command == client_command::absorb) {
+        detail += ",\"selected\":" + std::to_string(log_selected);
+      }
+    }
+    detail += ",\"success\":" + std::string(outcome.success ? "true" : "false") +
+              ",\"consumed\":" + std::to_string(outcome.consumed) +
+              ",\"produced\":" + std::to_string(outcome.produced) +
+              ",\"xp\":" + std::to_string(outcome.experience_gained) + "}";
+    sessions_.log_activity(*state_, "npc", std::move(detail));
   }
   feedback.profile_changed = true;
   if (!outcome.error.empty()) feedback.reject(outcome.error);

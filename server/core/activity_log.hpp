@@ -86,11 +86,80 @@ class ActivityLog {
   ActivityLog(const ActivityLog&) = delete;
   ActivityLog& operator=(const ActivityLog&) = delete;
 
+  struct Query {
+    std::string account;
+    std::string ip;
+    std::string query;
+    std::vector<std::string> events;
+    std::string date_from;
+    std::string date_to;
+    std::int64_t since_ms{};
+    std::int64_t until_ms{};
+    std::int64_t before_ts_ms{};
+    std::size_t limit{150};
+  };
+
+  struct QueryResult {
+    std::vector<std::string> entries;
+    std::vector<std::string> available_dates;
+    std::size_t scanned_files{};
+    std::size_t scanned_lines{};
+    bool truncated{};
+    bool has_more{};
+  };
+
   void record(Event event);
   void flush(bool flush_aggregations = true);
   [[nodiscard]] std::vector<std::string> recent(std::size_t limit = 100,
                                                 std::string_view account_filter = {},
                                                 std::string_view event_filter = {}) const;
+  struct ForensicIpDevice {
+    std::string ip;
+    std::string browser;
+    std::string os;
+    std::int64_t first_ts_ms{};
+    std::int64_t last_ts_ms{};
+    std::uint64_t count{};
+    std::map<std::string, std::uint64_t> events;
+    bool has_sensitive{};
+  };
+
+  struct ForensicResult {
+    std::vector<ForensicIpDevice> ip_devices;
+    std::map<std::string, std::vector<std::pair<std::string, std::string>>> linked_accounts;
+    std::vector<std::string> auth_events;
+    std::size_t scanned_files{};
+    std::size_t scanned_lines{};
+    bool truncated{};
+  };
+
+  struct SuspectIpEntry {
+    std::string ip;
+    std::uint64_t failed_logins{};
+    std::uint64_t throttled_logins{};
+    std::uint64_t password_resets{};
+    std::uint64_t account_logins{};
+    std::int64_t last_ts_ms{};
+    std::vector<std::string> target_names;
+    std::vector<std::pair<std::string, std::string>> linked_accounts;
+  };
+
+  struct SuspectsResult {
+    std::vector<SuspectIpEntry> ips;
+    std::vector<std::string> available_dates;
+    std::size_t scanned_files{};
+    std::size_t scanned_lines{};
+    bool truncated{};
+  };
+
+  [[nodiscard]] std::vector<std::string> available_dates() const;
+  [[nodiscard]] QueryResult query(const Query& filter) const;
+  [[nodiscard]] ForensicResult forensic_account(std::string_view account_pub,
+                                                std::string_view account_name = {},
+                                                std::string_view date_from = {},
+                                                std::string_view date_to = {}) const;
+  [[nodiscard]] SuspectsResult suspect_ips(std::string_view date_from = {},
+                                           std::string_view date_to = {}) const;
   [[nodiscard]] Stats stats() const;
   [[nodiscard]] bool enabled() const { return enabled_; }
 

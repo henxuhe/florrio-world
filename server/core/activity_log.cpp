@@ -4,8 +4,12 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <cstdio>
+#include <functional>
 #include <optional>
+#include <set>
+#include <unordered_set>
 
 namespace florr::core {
 namespace {
@@ -244,6 +248,572 @@ std::vector<std::string> ActivityLog::recent(std::size_t limit, std::string_view
     out.push_back(it->line);
   }
   return out;
+}
+
+namespace {
+std::optional<std::int64_t> extract_line_ts(std::string_view line) {
+  const auto pos = line.find("\"ts\":");
+  if (pos == std::string_view::npos) return std::nullopt;
+  std::size_t i = pos + 5;
+  while (i < line.size() && line[i] == ' ') ++i;
+  std::int64_t value{};
+  const auto [end, ec] = std::from_chars(line.data() + i, line.data() + line.size(), value);
+  if (ec != std::errc{}) return std::nullopt;
+  return value;
+}
+
+std::string_view extract_line_string(std::string_view line, std::string_view key_prefix) {
+  const auto pos = line.find(key_prefix);
+  if (pos == std::string_view::npos) return {};
+  const std::size_t start = pos + key_prefix.size();
+  for (std::size_t i = start; i < line.size(); ++i) {
+    if (line[i] == '\\') {
+      ++i;
+      continue;
+    }
+    if (line[i] == '"') {
+      return line.substr(start, i - start);
+    }
+  }
+  return {};
+}
+
+bool valid_date_str(std::string_view s) {
+  if (s.size() != 10 || s[4] != '-' || s[7] != '-') return false;
+  for (std::size_t i = 0; i < 10; ++i) {
+    if (i == 4 || i == 7) continue;
+    if (s[i] < '0' || s[i] > '9') return false;
+  }
+  return true;
+}
+}  // namespace
+
+std::vector<std::string> ActivityLog::available_dates() const {
+  std::vector<std::string> dates;
+  if (!enabled_ || !config_.write_files || config_.directory.empty()) return dates;
+  std::error_code ec;
+  for (const auto& entry : std::filesystem::directory_iterator(config_.directory, ec)) {
+    if (ec || !entry.is_regular_file(ec)) continue;
+    const auto name = entry.path().filename().string();
+    if (parse_log_filename_day(name)) {
+      dates.push_back(name.substr(9, 10));
+    }
+  }
+  std::sort(dates.begin(), dates.end(), std::greater<>{});
+  return dates;
+}
+
+ActivityLog::QueryResult ActivityLog::query(const Query& filter) const {
+  QueryResult result;
+  if (!enabled_) return result;
+  const std::size_t limit = std::clamp<std::size_t>(filter.limit ? filter.limit : 150, 1, 500);
+  result.available_dates = available_dates();
+
+  const std::string date_from = valid_date_str(filter.date_from) ? filter.date_from : std::string{};
+  const std::string date_to = valid_date_str(filter.date_to) ? filter.date_to : std::string{};
+  std::unordered_set<std::string> event_set;
+  for (const auto& ev : filter.events) {
+    if (!ev.empty()) event_set.insert(ev);
+  }
+  const std::string account_needle =
+      filter.account.empty() ? std::string{} : ("\"account\":\"" + filter.account + "\"");
+
+  auto matches_line = [&](std::string_view line, std::int64_t& out_ts) -> bool {
+    if (line.size() < 16 || line.front() != '{') return false;
+    if (!account_needle.empty() && line.find(account_needle) == std::string_view::npos) {
+      return false;
+    }
+    if (!filter.ip.empty() && line.find(filter.ip) == std::string_view::npos) {
+      return false;
+    }
+    const auto ts = extract_line_ts(line);
+    if (!ts) return false;
+    out_ts = *ts;
+    if (filter.before_ts_ms > 0 && *ts >= filter.before_ts_ms) return false;
+    if (filter.since_ms > 0 && *ts < filter.since_ms) return false;
+    if (filter.until_ms > 0 && *ts > filter.until_ms) return false;
+    if (!date_from.empty() || !date_to.empty()) {
+      const auto d = format_utc8_date(*ts);
+      if (!date_from.empty() && d < date_from) return false;
+      if (!date_to.empty() && d > date_to) return false;
+    }
+    if (!event_set.empty()) {
+      const auto ev = extract_line_string(line, "\"event\":\"");
+      if (ev.empty() || !event_set.contains(std::string(ev))) return false;
+    }
+    if (!filter.ip.empty()) {
+      const auto ip = extract_line_string(line, "\"ip\":\"");
+      if (ip.find(filter.ip) == std::string_view::npos) return false;
+    }
+    if (!filter.query.empty() && !contains_ci(line, filter.query)) return false;
+    return true;
+  };
+
+  std::set<std::pair<std::int64_t, std::size_t>> seen;
+  std::hash<std::string_view> hasher;
+  auto push_match = [&](std::int64_t ts, std::string_view line) -> bool {
+    if (!seen.emplace(ts, hasher(line)).second) return false;
+    if (result.entries.size() >= limit) {
+      result.has_more = true;
+      return true;
+    }
+    result.entries.emplace_back(line);
+    return false;
+  };
+
+  // 1. Check in-memory recent ring buffer first so freshly logged lines appear immediately.
+  std::vector<std::string> recent_snapshot;
+  {
+    std::lock_guard lock(recent_mutex_);
+    recent_snapshot.reserve(recent_.size());
+    for (auto it = recent_.rbegin(); it != recent_.rend(); ++it) {
+      recent_snapshot.push_back(it->line);
+    }
+  }
+  for (const auto& line : recent_snapshot) {
+    std::int64_t ts{};
+    if (matches_line(line, ts)) {
+      if (push_match(ts, line)) return result;
+    }
+  }
+
+  if (!config_.write_files || config_.directory.empty() || result.available_dates.empty()) {
+    return result;
+  }
+
+  // 2. Select candidate date files (newest first).
+  std::vector<std::string> selected_dates;
+  const bool targeted = !filter.account.empty() || !filter.ip.empty() || !filter.query.empty();
+  for (const auto& d : result.available_dates) {
+    if (!date_from.empty() && d < date_from) continue;
+    if (!date_to.empty() && d > date_to) continue;
+    selected_dates.push_back(d);
+    if (date_from.empty() && date_to.empty() && !targeted && selected_dates.size() >= 3) {
+      break;
+    }
+  }
+
+  // 3. Reverse-chunked scan from EOF of each JSONL file (256 KiB chunks).
+  constexpr std::size_t kChunkBytes = 256u * 1024u;
+  constexpr std::size_t kMaxScanBytes = 128u * 1024u * 1024u;
+  constexpr std::size_t kMaxScanLines = 1500000u;
+  std::size_t scanned_bytes = 0;
+  std::string buffer(kChunkBytes, '\0');
+
+  for (const auto& d : selected_dates) {
+    const auto path = config_.directory / ("activity-" + d + ".jsonl");
+    std::ifstream in(path, std::ios::binary | std::ios::ate);
+    if (!in.is_open()) continue;
+    const auto file_end = in.tellg();
+    if (file_end <= 0) continue;
+    ++result.scanned_files;
+
+    std::uint64_t remaining = static_cast<std::uint64_t>(file_end);
+    std::string carry;
+    bool done = false;
+
+    while (remaining > 0 && !done) {
+      const std::size_t to_read =
+          static_cast<std::size_t>(std::min<std::uint64_t>(remaining, kChunkBytes));
+      remaining -= to_read;
+      in.seekg(static_cast<std::streamoff>(remaining), std::ios::beg);
+      in.read(buffer.data(), static_cast<std::streamsize>(to_read));
+      const auto got = static_cast<std::size_t>(in.gcount());
+      if (got == 0) break;
+      scanned_bytes += got;
+
+      std::string chunk;
+      chunk.reserve(got + carry.size());
+      chunk.append(buffer.data(), got);
+      chunk.append(carry);
+      carry.clear();
+
+      std::size_t line_end = chunk.size();
+      while (line_end > 0) {
+        const auto nl = chunk.rfind('\n', line_end - 1);
+        if (nl == std::string::npos) {
+          if (remaining > 0) {
+            carry = chunk.substr(0, line_end);
+            break;
+          }
+          std::string_view sv(chunk.data(), line_end);
+          if (!sv.empty() && sv.back() == '\r') sv.remove_suffix(1);
+          ++result.scanned_lines;
+          std::int64_t ts{};
+          if (matches_line(sv, ts) && push_match(ts, sv)) {
+            done = true;
+            break;
+          }
+          break;
+        }
+        std::string_view sv(chunk.data() + nl + 1, line_end - (nl + 1));
+        if (!sv.empty() && sv.back() == '\r') sv.remove_suffix(1);
+        if (!sv.empty()) {
+          ++result.scanned_lines;
+          std::int64_t ts{};
+          if (matches_line(sv, ts) && push_match(ts, sv)) {
+            done = true;
+            break;
+          }
+          if (result.scanned_lines >= kMaxScanLines) {
+            result.truncated = true;
+            done = true;
+            break;
+          }
+        }
+        line_end = nl;
+      }
+      if (scanned_bytes >= kMaxScanBytes) {
+        result.truncated = true;
+        done = true;
+      }
+    }
+    if (result.has_more || result.truncated) break;
+  }
+
+  return result;
+}
+
+ActivityLog::ForensicResult ActivityLog::forensic_account(std::string_view account_pub,
+                                                          std::string_view account_name,
+                                                          std::string_view raw_from,
+                                                          std::string_view raw_to) const {
+  ForensicResult result;
+  if (!enabled_ || account_pub.empty()) return result;
+  const auto dates = available_dates();
+  const std::string date_from = valid_date_str(raw_from) ? std::string(raw_from) : std::string{};
+  const std::string date_to = valid_date_str(raw_to) ? std::string(raw_to) : std::string{};
+  const std::string acc_needle = "\"account\":\"" + std::string(account_pub) + "\"";
+
+  struct Key {
+    std::string ip;
+    std::string browser;
+    std::string os;
+    auto operator<=>(const Key&) const = default;
+  };
+  std::map<Key, ForensicIpDevice> by_dev;
+  std::unordered_set<std::string> touched_ips;
+  std::vector<std::pair<std::int64_t, std::string>> auth_lines;
+  std::set<std::pair<std::int64_t, std::size_t>> target_seen;
+  std::set<std::pair<std::int64_t, std::size_t>> auth_seen;
+  std::hash<std::string_view> hasher;
+
+  auto ingest_target = [&](std::string_view line) {
+    if (line.size() < 16 || line.front() != '{') return;
+    const bool hit_pub = line.find(acc_needle) != std::string_view::npos;
+    if (!hit_pub) return;
+    const auto ts = extract_line_ts(line);
+    if (!ts) return;
+    if (!date_from.empty() || !date_to.empty()) {
+      const auto d = format_utc8_date(*ts);
+      if (!date_from.empty() && d < date_from) return;
+      if (!date_to.empty() && d > date_to) return;
+    }
+    if (!target_seen.emplace(*ts, hasher(line)).second) return;
+    const std::string ip(extract_line_string(line, "\"ip\":\""));
+    const std::string browser(extract_line_string(line, "\"browser\":\""));
+    const std::string os(extract_line_string(line, "\"os\":\""));
+    const std::string ev(extract_line_string(line, "\"event\":\""));
+    if (!ip.empty()) touched_ips.insert(ip);
+    Key key{ip, browser, os};
+    auto& dev = by_dev[key];
+    if (dev.count == 0) {
+      dev.ip = ip;
+      dev.browser = browser;
+      dev.os = os;
+      dev.first_ts_ms = *ts;
+      dev.last_ts_ms = *ts;
+    } else {
+      dev.first_ts_ms = std::min(dev.first_ts_ms, *ts);
+      dev.last_ts_ms = std::max(dev.last_ts_ms, *ts);
+    }
+    ++dev.count;
+    if (!ev.empty()) {
+      ++dev.events[ev];
+      if (ev == "reset_password" || ev == "account_login" || ev == "account_login_failed" ||
+          ev == "shop_buy" || ev == "npc" || ev == "register") {
+        dev.has_sensitive = true;
+      }
+      if (ev == "reset_password" || ev == "account_login" || ev == "account_login_failed" ||
+          ev == "register") {
+        if (auth_seen.emplace(*ts, hasher(line)).second) {
+          auth_lines.emplace_back(*ts, std::string(line));
+        }
+      }
+    }
+  };
+
+  // Pass 1: recent ring buffer + selected log files to find target activity & touched IPs.
+  {
+    std::lock_guard lock(recent_mutex_);
+    for (const auto& entry : recent_) ingest_target(entry.line);
+  }
+
+  std::vector<std::string> selected_dates;
+  for (const auto& d : dates) {
+    if (!date_from.empty() && d < date_from) continue;
+    if (!date_to.empty() && d > date_to) continue;
+    selected_dates.push_back(d);
+    if (date_from.empty() && date_to.empty() && selected_dates.size() >= 5) break;
+  }
+
+  constexpr std::size_t kMaxBytes = 128u * 1024u * 1024u;
+  constexpr std::size_t kMaxLines = 1500000u;
+  std::size_t scanned_bytes = 0;
+
+  if (config_.write_files && !config_.directory.empty()) {
+    std::string line;
+    for (const auto& d : selected_dates) {
+      std::ifstream in(config_.directory / ("activity-" + d + ".jsonl"), std::ios::binary);
+      if (!in.is_open()) continue;
+      ++result.scanned_files;
+      while (std::getline(in, line)) {
+        scanned_bytes += line.size() + 1;
+        ++result.scanned_lines;
+        if (scanned_bytes > kMaxBytes || result.scanned_lines > kMaxLines) {
+          result.truncated = true;
+          break;
+        }
+        if (line.find(acc_needle) != std::string::npos) {
+          ingest_target(line);
+        }
+      }
+      if (result.truncated) break;
+    }
+
+    // Pass 2: cross-reference touched IPs to find other accounts & auth events on those same IPs.
+    if (!touched_ips.empty()) {
+      std::map<std::string, std::map<std::string, std::string>> linked_map;
+      auto inspect_ip_line = [&](std::string_view sv) {
+        const auto ip_sv = extract_line_string(sv, "\"ip\":\"");
+        if (ip_sv.empty()) return;
+        const std::string ip(ip_sv);
+        if (!touched_ips.contains(ip)) return;
+        const auto ev = extract_line_string(sv, "\"event\":\"");
+        const auto acc = extract_line_string(sv, "\"account\":\"");
+        const auto nm = extract_line_string(sv, "\"name\":\"");
+        if (!acc.empty() && acc != account_pub &&
+            (account_name.empty() || !contains_ci(nm, account_name) || nm.size() != account_name.size())) {
+          auto& bucket = linked_map[ip];
+          if (bucket.size() < 40) {
+            auto& slot = bucket[std::string(acc)];
+            if (slot.empty() && !nm.empty()) slot = std::string(nm);
+          }
+        }
+        if (ev == "reset_password" || ev == "account_login" || ev == "account_login_failed" ||
+            ev == "register") {
+          if (const auto ts = extract_line_ts(sv)) {
+            if (auth_seen.emplace(*ts, hasher(sv)).second) {
+              auth_lines.emplace_back(*ts, std::string(sv));
+            }
+          }
+        }
+      };
+
+      {
+        std::lock_guard lock(recent_mutex_);
+        for (const auto& entry : recent_) inspect_ip_line(entry.line);
+      }
+
+      std::size_t pass2_bytes = 0;
+      std::size_t pass2_lines = 0;
+      for (const auto& d : selected_dates) {
+        std::ifstream in(config_.directory / ("activity-" + d + ".jsonl"), std::ios::binary);
+        if (!in.is_open()) continue;
+        while (std::getline(in, line)) {
+          pass2_bytes += line.size() + 1;
+          ++pass2_lines;
+          if (pass2_bytes > kMaxBytes || pass2_lines > kMaxLines) {
+            result.truncated = true;
+            break;
+          }
+          inspect_ip_line(line);
+        }
+        if (pass2_bytes > kMaxBytes || pass2_lines > kMaxLines) break;
+      }
+
+      for (const auto& [ip, accs] : linked_map) {
+        auto& out = result.linked_accounts[ip];
+        out.reserve(accs.size());
+        for (const auto& [pub, nm] : accs) {
+          out.emplace_back(pub, nm);
+        }
+        std::sort(out.begin(), out.end(), [](const auto& a, const auto& b) {
+          if (a.second != b.second) return a.second < b.second;
+          return a.first < b.first;
+        });
+      }
+    }
+  }
+
+  result.ip_devices.reserve(by_dev.size());
+  for (auto& [_, dev] : by_dev) {
+    result.ip_devices.push_back(std::move(dev));
+  }
+  std::sort(result.ip_devices.begin(), result.ip_devices.end(),
+            [](const ForensicIpDevice& a, const ForensicIpDevice& b) {
+              if (a.count != b.count) return a.count > b.count;
+              return a.last_ts_ms > b.last_ts_ms;
+            });
+
+  std::sort(auth_lines.begin(), auth_lines.end(),
+            [](const auto& a, const auto& b) { return a.first > b.first; });
+  if (auth_lines.size() > 40) auth_lines.resize(40);
+  result.auth_events.reserve(auth_lines.size());
+  for (auto& [_, ln] : auth_lines) result.auth_events.push_back(std::move(ln));
+  return result;
+}
+
+ActivityLog::SuspectsResult ActivityLog::suspect_ips(std::string_view raw_from,
+                                                     std::string_view raw_to) const {
+  SuspectsResult result;
+  if (!enabled_) return result;
+  result.available_dates = available_dates();
+  const std::string date_from = valid_date_str(raw_from) ? std::string(raw_from) : std::string{};
+  const std::string date_to = valid_date_str(raw_to) ? std::string(raw_to) : std::string{};
+
+  struct Acc {
+    std::uint64_t failed{};
+    std::uint64_t throttled{};
+    std::uint64_t resets{};
+    std::uint64_t logins{};
+    std::int64_t last_ts{};
+    std::set<std::string> targets;
+    std::map<std::string, std::string> linked;
+  };
+  std::map<std::string, Acc> by_ip;
+  std::set<std::pair<std::int64_t, std::size_t>> seen_lines;
+  std::hash<std::string_view> hasher;
+
+  auto ingest = [&](std::string_view sv) {
+    if (sv.size() < 16 || sv.front() != '{') return;
+    const bool maybe_auth =
+        sv.find("\"account_login_failed\"") != std::string_view::npos ||
+        sv.find("\"reset_password\"") != std::string_view::npos ||
+        sv.find("\"account_login\"") != std::string_view::npos;
+    if (!maybe_auth) return;
+    const auto ts = extract_line_ts(sv);
+    if (!ts) return;
+    if (!date_from.empty() || !date_to.empty()) {
+      const auto d = format_utc8_date(*ts);
+      if (!date_from.empty() && d < date_from) return;
+      if (!date_to.empty() && d > date_to) return;
+    }
+    if (!seen_lines.emplace(*ts, hasher(sv)).second) return;
+    const std::string ip(extract_line_string(sv, "\"ip\":\""));
+    if (ip.empty()) return;
+    const auto ev = extract_line_string(sv, "\"event\":\"");
+    auto& a = by_ip[ip];
+    a.last_ts = std::max(a.last_ts, *ts);
+    const std::string nm(extract_line_string(sv, "\"name\":\""));
+    const std::string acc(extract_line_string(sv, "\"account\":\""));
+    if (ev == "account_login_failed") {
+      ++a.failed;
+      if (sv.find("\"status\":429") != std::string_view::npos) ++a.throttled;
+      if (!nm.empty() && a.targets.size() < 30) a.targets.insert(nm);
+    } else if (ev == "reset_password") {
+      ++a.resets;
+      if (!nm.empty() && a.targets.size() < 30) a.targets.insert(nm);
+    } else if (ev == "account_login") {
+      ++a.logins;
+    }
+    if (!acc.empty() && a.linked.size() < 30) {
+      auto& slot = a.linked[acc];
+      if (slot.empty() && !nm.empty()) slot = nm;
+    }
+  };
+
+  {
+    std::lock_guard lock(recent_mutex_);
+    for (const auto& entry : recent_) ingest(entry.line);
+  }
+
+  std::vector<std::string> selected_dates;
+  for (const auto& d : result.available_dates) {
+    if (!date_from.empty() && d < date_from) continue;
+    if (!date_to.empty() && d > date_to) continue;
+    selected_dates.push_back(d);
+    if (date_from.empty() && date_to.empty() && selected_dates.size() >= 3) break;
+  }
+
+  constexpr std::size_t kMaxBytes = 128u * 1024u * 1024u;
+  constexpr std::size_t kMaxLines = 1500000u;
+  std::size_t scanned_bytes = 0;
+
+  if (config_.write_files && !config_.directory.empty()) {
+    std::string line;
+    for (const auto& d : selected_dates) {
+      std::ifstream in(config_.directory / ("activity-" + d + ".jsonl"), std::ios::binary);
+      if (!in.is_open()) continue;
+      ++result.scanned_files;
+      while (std::getline(in, line)) {
+        scanned_bytes += line.size() + 1;
+        ++result.scanned_lines;
+        if (scanned_bytes > kMaxBytes || result.scanned_lines > kMaxLines) {
+          result.truncated = true;
+          break;
+        }
+        ingest(line);
+      }
+      if (result.truncated) break;
+    }
+
+    // Collect top suspicious IPs (any IP with failed >= 3 or resets >= 1).
+    std::unordered_set<std::string> hot_ips;
+    for (const auto& [ip, a] : by_ip) {
+      if (a.failed >= 3 || a.resets >= 1) hot_ips.insert(ip);
+    }
+    if (!hot_ips.empty()) {
+      std::size_t p2_bytes = 0;
+      std::size_t p2_lines = 0;
+      for (const auto& d : selected_dates) {
+        std::ifstream in(config_.directory / ("activity-" + d + ".jsonl"), std::ios::binary);
+        if (!in.is_open()) continue;
+        while (std::getline(in, line)) {
+          p2_bytes += line.size() + 1;
+          ++p2_lines;
+          if (p2_bytes > kMaxBytes || p2_lines > kMaxLines) break;
+          const auto ip_sv = extract_line_string(line, "\"ip\":\"");
+          if (ip_sv.empty()) continue;
+          const std::string ip(ip_sv);
+          if (!hot_ips.contains(ip)) continue;
+          const auto acc = extract_line_string(line, "\"account\":\"");
+          if (acc.empty()) continue;
+          auto& linked = by_ip[ip].linked;
+          if (linked.size() < 30) {
+            auto& slot = linked[std::string(acc)];
+            if (slot.empty()) {
+              const auto nm = extract_line_string(line, "\"name\":\"");
+              if (!nm.empty()) slot = std::string(nm);
+            }
+          }
+        }
+        if (p2_bytes > kMaxBytes || p2_lines > kMaxLines) break;
+      }
+    }
+  }
+
+  for (auto& [ip, a] : by_ip) {
+    if (a.failed == 0 && a.resets == 0) continue;
+    SuspectIpEntry entry;
+    entry.ip = ip;
+    entry.failed_logins = a.failed;
+    entry.throttled_logins = a.throttled;
+    entry.password_resets = a.resets;
+    entry.account_logins = a.logins;
+    entry.last_ts_ms = a.last_ts;
+    entry.target_names.assign(a.targets.begin(), a.targets.end());
+    for (const auto& [pub, nm] : a.linked) entry.linked_accounts.emplace_back(pub, nm);
+    result.ips.push_back(std::move(entry));
+  }
+  std::sort(result.ips.begin(), result.ips.end(),
+            [](const SuspectIpEntry& a, const SuspectIpEntry& b) {
+              if (a.failed_logins != b.failed_logins) return a.failed_logins > b.failed_logins;
+              if (a.password_resets != b.password_resets) return a.password_resets > b.password_resets;
+              return a.last_ts_ms > b.last_ts_ms;
+            });
+  if (result.ips.size() > 50) result.ips.resize(50);
+  return result;
 }
 
 ActivityLog::Stats ActivityLog::stats() const {

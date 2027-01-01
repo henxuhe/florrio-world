@@ -1337,6 +1337,297 @@ bool is_admin_route(std::string_view target) {
   return path == "/world/admin" || path.starts_with("/world/admin/");
 }
 
+namespace {
+std::string snapshot_meta_json(const store::Guests::ProfileSnapshotMeta& meta) {
+  return "{\"id\":" + std::to_string(meta.id) +
+         ",\"createdAtMs\":" + std::to_string(meta.created_at_ms) +
+         ",\"reason\":" + core::quote_json(meta.reason) +
+         ",\"summary\":" + core::quote_json(meta.summary) +
+         ",\"experience\":" + std::to_string(meta.experience) +
+         ",\"level\":" + std::to_string(meta.level) +
+         ",\"stars\":" + std::to_string(meta.stars) +
+         ",\"totalPetals\":" + std::to_string(meta.total_petals) +
+         ",\"uniqueStacks\":" + std::to_string(meta.unique_stacks) +
+         ",\"highRarityPetals\":" + std::to_string(meta.high_rarity_petals) +
+         ",\"talentCount\":" + std::to_string(meta.talent_count) +
+         ",\"isDelta\":" + std::string(meta.is_delta ? "true" : "false") +
+         ",\"storedBytes\":" + std::to_string(meta.stored_bytes) + "}";
+}
+
+std::string current_snapshot_summary_json(const store::Guests& guests,
+                                          const std::string& account) {
+  const auto exp = guests.experience(account);
+  const auto level = guests.progression().level(exp);
+  const auto stars = guests.stars(account);
+  const auto inv = guests.administrative_inventory(account);
+  const auto talents = guests.talents(account);
+  std::uint64_t total_petals{};
+  std::uint32_t unique_stacks{};
+  std::uint32_t high_rarity{};
+  for (const auto& item : inv) {
+    if (item.count <= 0) continue;
+    ++unique_stacks;
+    total_petals += static_cast<std::uint64_t>(item.count);
+    if (item.rarity >= 7) {
+      const auto cap = std::numeric_limits<std::uint32_t>::max() - high_rarity;
+      high_rarity += static_cast<std::uint32_t>(
+          std::min<std::uint64_t>(static_cast<std::uint64_t>(item.count), cap));
+    }
+  }
+  return "{\"experience\":" + std::to_string(exp) +
+         ",\"level\":" + std::to_string(level) +
+         ",\"stars\":" + std::to_string(stars) +
+         ",\"totalPetals\":" + std::to_string(total_petals) +
+         ",\"uniqueStacks\":" + std::to_string(unique_stacks) +
+         ",\"highRarityPetals\":" + std::to_string(high_rarity) +
+         ",\"talentCount\":" + std::to_string(talents.size()) + "}";
+}
+}  // namespace
+
+AccountResponse handle_admin_activity_request(std::string_view target,
+                                              std::string_view authorization,
+                                              store::Guests& guests,
+                                              const core::ActivityLog* activity_log) {
+  const auto actor = authenticated_account(authorization, guests);
+  if (actor.empty()) return error(401, "invalid-token");
+  if (!guests.is_admin(actor)) return error(403, "admin-required");
+  if (is_account_banned(actor, guests)) return error(403, "account-banned");
+
+  if (!activity_log || !activity_log->enabled()) {
+    return {200, "{\"enabled\":false,\"entries\":[],\"availableDates\":[],\"scannedFiles\":0,"
+                 "\"scannedLines\":0,\"truncated\":false,\"hasMore\":false}"};
+  }
+
+  const auto decode_param = [&](std::string_view key) -> std::string {
+    const auto raw = query_param(target, key);
+    return raw && !raw->empty() ? percent_decode(*raw) : std::string{};
+  };
+
+  const auto mode = decode_param("mode");
+  const auto date_from = decode_param("from");
+  const auto date_to = decode_param("to");
+  const auto now_sec = static_cast<double>(
+      std::chrono::duration_cast<std::chrono::seconds>(
+          std::chrono::system_clock::now().time_since_epoch())
+          .count());
+
+  auto build_user_meta_map = [&]() {
+    std::unordered_map<std::string, store::AdminUser> map;
+    const auto users = guests.admin_users();
+    map.reserve(users.size());
+    for (const auto& u : users) {
+      map.emplace(store::public_account_id(u.account), u);
+    }
+    return map;
+  };
+  const auto prog = guests.progression();
+
+  if (mode == "suspects") {
+    const auto suspects = activity_log->suspect_ips(date_from, date_to);
+    const auto user_map = build_user_meta_map();
+    std::string out = "{\"enabled\":true,\"mode\":\"suspects\",\"availableDates\":[";
+    for (std::size_t i = 0; i < suspects.available_dates.size(); ++i) {
+      if (i) out += ',';
+      out += core::quote_json(suspects.available_dates[i]);
+    }
+    out += "],\"scannedFiles\":" + std::to_string(suspects.scanned_files) +
+           ",\"scannedLines\":" + std::to_string(suspects.scanned_lines) +
+           ",\"truncated\":" + std::string(suspects.truncated ? "true" : "false") +
+           ",\"ips\":[";
+    for (std::size_t i = 0; i < suspects.ips.size(); ++i) {
+      if (i) out += ',';
+      const auto& entry = suspects.ips[i];
+      out += "{\"ip\":" + core::quote_json(entry.ip) +
+             ",\"failedLogins\":" + std::to_string(entry.failed_logins) +
+             ",\"throttledLogins\":" + std::to_string(entry.throttled_logins) +
+             ",\"passwordResets\":" + std::to_string(entry.password_resets) +
+             ",\"accountLogins\":" + std::to_string(entry.account_logins) +
+             ",\"lastTs\":" + std::to_string(entry.last_ts_ms) +
+             ",\"targetNames\":[";
+      for (std::size_t j = 0; j < entry.target_names.size(); ++j) {
+        if (j) out += ',';
+        out += core::quote_json(entry.target_names[j]);
+      }
+      out += "],\"linkedAccounts\":[";
+      for (std::size_t j = 0; j < entry.linked_accounts.size(); ++j) {
+        if (j) out += ',';
+        const auto& [pub, nm] = entry.linked_accounts[j];
+        const auto it = user_map.find(pub);
+        const std::string display_name =
+            it != user_map.end() && !it->second.name.empty() ? it->second.name : nm;
+        const auto level = it != user_map.end() ? prog.level(it->second.experience) : 0u;
+        const bool banned = it != user_map.end() && it->second.ban_until > now_sec;
+        const bool is_admin = it != user_map.end() && it->second.administrator;
+        out += "{\"id\":" + core::quote_json(pub) +
+               ",\"name\":" + core::quote_json(display_name) +
+               ",\"level\":" + std::to_string(level) +
+               ",\"banned\":" + (banned ? "true" : "false") +
+               ",\"isAdmin\":" + (is_admin ? "true" : "false") + "}";
+      }
+      out += "]}";
+    }
+    return {200, out + "]}"};
+  }
+
+  core::ActivityLog::Query filter;
+  filter.ip = decode_param("ip");
+  filter.query = decode_param("q");
+  filter.date_from = date_from;
+  filter.date_to = date_to;
+
+  if (const auto raw = query_param(target, "limit")) {
+    std::size_t parsed{};
+    const auto [end, ec] = std::from_chars(raw->data(), raw->data() + raw->size(), parsed);
+    if (ec == std::errc{} && end == raw->data() + raw->size() && parsed > 0) {
+      filter.limit = std::clamp<std::size_t>(parsed, 1, 500);
+    }
+  }
+  if (const auto raw = query_param(target, "before")) {
+    std::int64_t parsed{};
+    const auto [end, ec] = std::from_chars(raw->data(), raw->data() + raw->size(), parsed);
+    if (ec == std::errc{} && end == raw->data() + raw->size() && parsed > 0) {
+      filter.before_ts_ms = parsed;
+    }
+  }
+  if (const auto events_str = decode_param("events"); !events_str.empty()) {
+    std::size_t pos = 0;
+    while (pos < events_str.size()) {
+      const auto comma = events_str.find(',', pos);
+      const auto part = events_str.substr(
+          pos, comma == std::string::npos ? events_str.size() - pos : comma - pos);
+      if (!part.empty() && filter.events.size() < 32) filter.events.push_back(part);
+      pos = comma == std::string::npos ? events_str.size() : comma + 1;
+    }
+  }
+
+  const auto user_query = decode_param("user");
+  std::optional<std::string> resolved_account;
+  std::string resolved_pub;
+  std::string resolved_name;
+  if (!user_query.empty()) {
+    if (auto by_id = guests.account_by_public_id(user_query)) {
+      resolved_account = std::move(by_id);
+    } else if (auto by_name = guests.account_by_name(user_query)) {
+      resolved_account = std::move(by_name);
+    }
+    if (resolved_account) {
+      resolved_pub = store::public_account_id(*resolved_account);
+      resolved_name = guests.name(*resolved_account);
+      filter.account = resolved_pub;
+    } else {
+      if (filter.query.empty()) filter.query = user_query;
+    }
+  }
+
+  const auto queried = activity_log->query(filter);
+  const bool want_forensics =
+      resolved_account.has_value() && filter.before_ts_ms == 0 && decode_param("forensics") != "0";
+
+  std::string out = "{\"enabled\":true,\"availableDates\":[";
+  for (std::size_t i = 0; i < queried.available_dates.size(); ++i) {
+    if (i) out += ',';
+    out += core::quote_json(queried.available_dates[i]);
+  }
+  out += "],\"scannedFiles\":" + std::to_string(queried.scanned_files) +
+         ",\"scannedLines\":" + std::to_string(queried.scanned_lines) +
+         ",\"truncated\":" + std::string(queried.truncated ? "true" : "false") +
+         ",\"hasMore\":" + std::string(queried.has_more ? "true" : "false") +
+         ",\"resolvedUser\":";
+  if (resolved_account) {
+    const auto exp = guests.experience(*resolved_account);
+    const auto stars = guests.stars(*resolved_account);
+    const auto ban = guests.ban_until(*resolved_account, now_sec);
+    out += "{\"id\":" + core::quote_json(resolved_pub) +
+           ",\"name\":" + core::quote_json(resolved_name) +
+           ",\"level\":" + std::to_string(prog.level(exp)) +
+           ",\"stars\":" + std::to_string(stars) +
+           ",\"hasPassword\":" + (guests.has_password(*resolved_account) ? "true" : "false") +
+           ",\"tokenRotated\":" + (guests.has_rotated_token(*resolved_account) ? "true" : "false") +
+           ",\"passkeyCount\":" + std::to_string(guests.passkey_count(*resolved_account)) +
+           ",\"banned\":" + (ban && *ban > now_sec ? "true" : "false") + "}";
+  } else {
+    out += "null";
+  }
+
+  if (want_forensics) {
+    const auto fore = activity_log->forensic_account(resolved_pub, resolved_name, date_from, date_to);
+    const auto user_map = build_user_meta_map();
+    std::string resident_ip;
+    std::uint64_t resident_count = 0;
+    std::map<std::string, std::uint64_t> ip_totals;
+    for (const auto& d : fore.ip_devices) {
+      if (d.ip.empty()) continue;
+      ip_totals[d.ip] += d.count;
+    }
+    for (const auto& [ip, cnt] : ip_totals) {
+      if (cnt > resident_count) {
+        resident_count = cnt;
+        resident_ip = ip;
+      }
+    }
+    out += ",\"forensics\":{\"residentIp\":" + core::quote_json(resident_ip) +
+           ",\"scannedFiles\":" + std::to_string(fore.scanned_files) +
+           ",\"scannedLines\":" + std::to_string(fore.scanned_lines) +
+           ",\"truncated\":" + std::string(fore.truncated ? "true" : "false") +
+           ",\"ipDevices\":[";
+    for (std::size_t i = 0; i < fore.ip_devices.size(); ++i) {
+      if (i) out += ',';
+      const auto& d = fore.ip_devices[i];
+      const bool is_resident = !resident_ip.empty() && d.ip == resident_ip;
+      const bool is_suspicious = !d.ip.empty() && !is_resident && d.has_sensitive;
+      out += "{\"ip\":" + core::quote_json(d.ip) +
+             ",\"browser\":" + core::quote_json(d.browser) +
+             ",\"os\":" + core::quote_json(d.os) +
+             ",\"firstTs\":" + std::to_string(d.first_ts_ms) +
+             ",\"lastTs\":" + std::to_string(d.last_ts_ms) +
+             ",\"count\":" + std::to_string(d.count) +
+             ",\"isResident\":" + (is_resident ? "true" : "false") +
+             ",\"isSuspicious\":" + (is_suspicious ? "true" : "false") +
+             ",\"events\":{";
+      std::vector<std::pair<std::string, std::uint64_t>> evs(d.events.begin(), d.events.end());
+      std::sort(evs.begin(), evs.end(), [](const auto& a, const auto& b) {
+        return a.second != b.second ? a.second > b.second : a.first < b.first;
+      });
+      for (std::size_t j = 0; j < evs.size() && j < 8; ++j) {
+        if (j) out += ',';
+        out += core::quote_json(evs[j].first) + ":" + std::to_string(evs[j].second);
+      }
+      out += "},\"linkedAccounts\":[";
+      if (const auto lit = fore.linked_accounts.find(d.ip); lit != fore.linked_accounts.end()) {
+        for (std::size_t j = 0; j < lit->second.size(); ++j) {
+          if (j) out += ',';
+          const auto& [pub, nm] = lit->second[j];
+          const auto uit = user_map.find(pub);
+          const std::string display_name =
+              uit != user_map.end() && !uit->second.name.empty() ? uit->second.name : nm;
+          const auto level = uit != user_map.end() ? prog.level(uit->second.experience) : 0u;
+          const bool banned = uit != user_map.end() && uit->second.ban_until > now_sec;
+          const bool is_admin = uit != user_map.end() && uit->second.administrator;
+          out += "{\"id\":" + core::quote_json(pub) +
+                 ",\"name\":" + core::quote_json(display_name) +
+                 ",\"level\":" + std::to_string(level) +
+                 ",\"banned\":" + (banned ? "true" : "false") +
+                 ",\"isAdmin\":" + (is_admin ? "true" : "false") + "}";
+        }
+      }
+      out += "]}";
+    }
+    out += "],\"authEvents\":[";
+    for (std::size_t i = 0; i < fore.auth_events.size(); ++i) {
+      if (i) out += ',';
+      out += fore.auth_events[i];
+    }
+    out += "]}";
+  }
+
+  out += ",\"entries\":[";
+  for (std::size_t i = 0; i < queried.entries.size(); ++i) {
+    if (i) out += ',';
+    out += queried.entries[i];
+  }
+  return {200, out + "]}"};
+}
+
 AccountResponse handle_admin_request(std::string_view method, std::string_view target,
                                      std::string_view authorization, std::string_view content_type,
                                      std::string_view body, store::Guests& guests,
@@ -1360,6 +1651,9 @@ AccountResponse handle_admin_request(std::string_view method, std::string_view t
     return method == "GET" ? AccountResponse{200, performance()} : error(405, "method-not-allowed");
   }
   if (method == "GET") {
+    if (route == "/world/admin/activity") {
+      return handle_admin_activity_request(target, authorization, guests, sessions.activity_log());
+    }
     if (route == "/world/admin/server/status") {
       return {200, server_status_json(sessions.server_runtime_status())};
     }
@@ -1544,13 +1838,95 @@ AccountResponse handle_admin_request(std::string_view method, std::string_view t
     }
     constexpr std::string_view prefix = "/world/admin/users/";
     if (route.starts_with(prefix)) {
-      const auto id = route.substr(prefix.size());
+      const auto tail = route.substr(prefix.size());
+      const auto snap_pos = tail.find("/snapshots");
+      if (snap_pos != std::string_view::npos && snap_pos > 0) {
+        const auto id = tail.substr(0, snap_pos);
+        const auto rest = tail.substr(snap_pos + 10);
+        const auto account = guests.account_by_public_id(std::string(id));
+        if (!account) return error(404, "unknown-user");
+        if (rest.empty()) {
+          const auto list = guests.admin_profile_snapshots(*account, 40);
+          std::string out = "{\"id\":" + core::quote_json(std::string(id)) +
+                            ",\"name\":" + core::quote_json(guests.name(*account)) +
+                            ",\"current\":" + current_snapshot_summary_json(guests, *account) +
+                            ",\"snapshots\":[";
+          for (std::size_t i = 0; i < list.size(); ++i) {
+            if (i) out += ',';
+            out += snapshot_meta_json(list[i]);
+          }
+          return {200, out + "]}"};
+        }
+        if (rest.size() > 1 && rest[0] == '/') {
+          std::int64_t snap_id{};
+          const auto id_sv = rest.substr(1);
+          const auto [end, ec] =
+              std::from_chars(id_sv.data(), id_sv.data() + id_sv.size(), snap_id);
+          if (ec != std::errc{} || end != id_sv.data() + id_sv.size() || snap_id <= 0) {
+            return error(400, "invalid-request");
+          }
+          const auto detail = guests.admin_profile_snapshot_detail(*account, snap_id);
+          if (!detail) return error(404, "unknown-snapshot");
+          const auto cur_exp = guests.experience(*account);
+          const auto cur_level = guests.progression().level(cur_exp);
+          const auto cur_stars = guests.stars(*account);
+          const auto cur_inv = guests.administrative_inventory(*account);
+          const auto cur_talents = guests.talents(*account);
+          std::map<std::pair<std::uint32_t, int>, std::int64_t> cur_map, snap_map;
+          for (const auto& it : cur_inv) {
+            if (it.count > 0) cur_map[{it.type, it.rarity}] = it.count;
+          }
+          for (const auto& it : detail->inventory) {
+            if (it.count > 0) snap_map[{it.type, it.rarity}] = it.count;
+          }
+          std::set<std::pair<std::uint32_t, int>> keys;
+          for (const auto& [k, _] : cur_map) keys.insert(k);
+          for (const auto& [k, _] : snap_map) keys.insert(k);
+          std::string diff_inv = "[";
+          for (const auto& k : keys) {
+            const auto c = cur_map.contains(k) ? cur_map[k] : 0;
+            const auto s = snap_map.contains(k) ? snap_map[k] : 0;
+            if (c == s) continue;
+            if (diff_inv.size() > 1) diff_inv += ',';
+            diff_inv += "{\"type\":" + std::to_string(k.first) +
+                        ",\"rarity\":" + std::to_string(k.second) +
+                        ",\"currentCount\":" + std::to_string(c) +
+                        ",\"snapshotCount\":" + std::to_string(s) +
+                        ",\"delta\":" + std::to_string(s - c) + "}";
+          }
+          diff_inv += ']';
+          std::size_t talents_added = 0, talents_removed = 0;
+          for (const auto t : detail->talents) {
+            if (!cur_talents.contains(t)) ++talents_added;
+          }
+          for (const auto t : cur_talents) {
+            if (!detail->talents.contains(t)) ++talents_removed;
+          }
+          return {200, "{\"id\":" + core::quote_json(std::string(id)) +
+                           ",\"name\":" + core::quote_json(guests.name(*account)) +
+                           ",\"current\":" + current_snapshot_summary_json(guests, *account) +
+                           ",\"snapshot\":" + snapshot_meta_json(detail->meta) +
+                           ",\"diff\":{\"starsDelta\":" +
+                           std::to_string(static_cast<std::int64_t>(detail->meta.stars) -
+                                          static_cast<std::int64_t>(cur_stars)) +
+                           ",\"expDelta\":" + std::to_string(detail->meta.experience - cur_exp) +
+                           ",\"levelFrom\":" + std::to_string(cur_level) +
+                           ",\"levelTo\":" + std::to_string(detail->meta.level) +
+                           ",\"talentsAdded\":" + std::to_string(talents_added) +
+                           ",\"talentsRemoved\":" + std::to_string(talents_removed) +
+                           ",\"inventory\":" + diff_inv + "}}"};
+        }
+        return error(404, "unknown-route");
+      }
+      const auto id = tail;
       for (const auto& user : guests.admin_users()) {
         if (store::public_account_id(user.account) == id) {
           auto result = user_json(user, sessions, guests.progression());
           result.pop_back();
           return {200, result + ",\"hasPassword\":" +
                            (guests.has_password(user.account) ? "true" : "false") +
+                           ",\"tokenRotated\":" +
+                           (guests.has_rotated_token(user.account) ? "true" : "false") +
                            ",\"passkeyCount\":" +
                            std::to_string(guests.passkey_count(user.account)) +
                            ",\"inventory\":" +
@@ -1640,13 +2016,24 @@ AccountResponse handle_admin_request(std::string_view method, std::string_view t
       method == "POST" && route.starts_with(user_prefix) &&
       route.ends_with(reset_password_suffix) &&
       route.size() > user_prefix.size() + reset_password_suffix.size();
+  constexpr std::string_view snapshots_suffix = "/snapshots";
+  const bool user_create_snapshot =
+      method == "POST" && route.starts_with(user_prefix) &&
+      route.ends_with(snapshots_suffix) &&
+      route.size() > user_prefix.size() + snapshots_suffix.size();
+  constexpr std::string_view snapshots_mid = "/snapshots/";
+  constexpr std::string_view restore_suffix = "/restore";
+  const bool user_restore_snapshot =
+      method == "POST" && route.starts_with(user_prefix) &&
+      route.ends_with(restore_suffix) &&
+      route.find(snapshots_mid, user_prefix.size()) != std::string_view::npos;
   if (method != "PATCH" && method != "PUT" && !notice && !spawn && !bulk_grant && !release_hel &&
       !broadcast_grant && !broadcast_level && !batch_ban && !audit_undo && !refresh_shop &&
       !unlock_locked_shop && !reset_skins &&
       !server_restart && !server_shutdown && !server_cancel && !server_kick_banned &&
       !map_clear_mobs && !map_clear_drops && !map_heal_all && !map_shift && !map_trim_spawn &&
       !user_kick && !user_kill && !user_heal && !user_teleport && !user_reset_talents &&
-      !user_reset_password) {
+      !user_reset_password && !user_create_snapshot && !user_restore_snapshot) {
     return error(405, "method-not-allowed");
   }
   if (audit_undo) {
@@ -2192,6 +2579,76 @@ AccountResponse handle_admin_request(std::string_view method, std::string_view t
           actor, "pyramid_shift", "强制触发金字塔流沙换图", map_id, map_id, false, "");
       return {200, "{\"shifted\":true,\"map\":" + core::quote_json(map_id) +
                        ",\"auditId\":" + std::to_string(audit.audit_id) + "}"};
+    }
+    if (user_create_snapshot) {
+      auto id = route.substr(user_prefix.size());
+      id.remove_suffix(snapshots_suffix.size());
+      const auto account = guests.account_by_public_id(std::string(id));
+      if (!account) return error(404, "unknown-user");
+      std::string note;
+      if (const auto* raw_note = input.find("note"); raw_note && !raw_note->is_null()) {
+        note = raw_note->as_string();
+        if (!valid_audit_note(note)) return error(400, "invalid-request");
+      }
+      const auto now_ms = static_cast<std::int64_t>(sessions.unix_seconds() * 1000.0);
+      const auto snap_id = guests.capture_profile_snapshot(
+          *account, "manual", note.empty() ? std::string_view("管理员手动快照") : std::string_view(note),
+          now_ms, 0, true);
+      if (snap_id <= 0) return error(500, "admin-unavailable");
+      return {200, "{\"saved\":true,\"snapshotId\":" + std::to_string(snap_id) + "}"};
+    }
+    if (user_restore_snapshot) {
+      const auto tail = route.substr(user_prefix.size());
+      const auto mid = tail.find(snapshots_mid);
+      if (mid == std::string_view::npos || mid == 0) return error(400, "invalid-request");
+      const auto id = tail.substr(0, mid);
+      auto snap_sv = tail.substr(mid + snapshots_mid.size());
+      if (snap_sv.size() <= restore_suffix.size()) return error(400, "invalid-request");
+      snap_sv.remove_suffix(restore_suffix.size());
+      std::int64_t snap_id{};
+      const auto [end, ec] =
+          std::from_chars(snap_sv.data(), snap_sv.data() + snap_sv.size(), snap_id);
+      if (ec != std::errc{} || end != snap_sv.data() + snap_sv.size() || snap_id <= 0) {
+        return error(400, "invalid-request");
+      }
+      const auto account = guests.account_by_public_id(std::string(id));
+      if (!account) return error(404, "unknown-user");
+      store::Guests::SnapshotRestoreOptions opts;
+      if (const auto* v = input.find("restoreInventory"); v && !v->is_null()) {
+        opts.restore_inventory = v->as_bool();
+      }
+      if (const auto* v = input.find("restoreStars"); v && !v->is_null()) {
+        opts.restore_stars = v->as_bool();
+      }
+      if (const auto* v = input.find("restoreExperience"); v && !v->is_null()) {
+        opts.restore_experience = v->as_bool();
+      }
+      if (const auto* v = input.find("restoreTalents"); v && !v->is_null()) {
+        opts.restore_talents = v->as_bool();
+      }
+      std::string note;
+      if (const auto* raw_note = input.find("note"); raw_note && !raw_note->is_null()) {
+        note = raw_note->as_string();
+        if (!valid_audit_note(note)) return error(400, "invalid-request");
+      }
+      const auto now_ms = static_cast<std::int64_t>(sessions.unix_seconds() * 1000.0);
+      const auto result =
+          guests.admin_restore_snapshot(actor, *account, snap_id, opts, now_ms, note);
+      if (!result.committed) {
+        if (result.error == "admin-required") return error(403, result.error);
+        if (result.error == "unknown-user" || result.error == "unknown-snapshot") {
+          return error(404, result.error);
+        }
+        if (result.error == "empty-update") return error(409, result.error);
+        return error(400, result.error);
+      }
+      sessions.refresh_admin_profile(*account);
+      return {200, "{\"saved\":true,\"auditId\":" + std::to_string(result.audit_id) +
+                       ",\"preRollbackSnapshotId\":" +
+                       std::to_string(result.pre_rollback_snapshot_id) +
+                       ",\"changedStacks\":" + std::to_string(result.changed_stacks) +
+                       ",\"starsDelta\":" + std::to_string(result.stars_delta) +
+                       ",\"expDelta\":" + std::to_string(result.exp_delta) + "}"};
     }
     if (user_kick || user_kill || user_heal || user_teleport || user_reset_talents ||
         user_reset_password) {

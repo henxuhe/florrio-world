@@ -1261,6 +1261,34 @@ void Connection::dispatch_request(std::chrono::steady_clock::time_point retry_un
     }
     return;
   }
+  if (admin_route && method == "GET" && path == "/world/admin/activity") {
+    if (self->host.account_requests >= 8) {
+      self->respond(429, "{\"error\":\"too-many-requests\"}");
+      return;
+    }
+    ++self->host.account_requests;
+    const std::string target_copy(target);
+    const std::string auth_copy(authorization);
+    // Historical activity log scans read disk JSONL files; run off the simulation loop.
+    asio::post(self->host.account_workers, [self, target_copy, auth_copy]() {
+      florr::net::AccountResponse result;
+      try {
+        auto& host = self->host;
+        auto& store = host.account_store ? *host.account_store : host.guests;
+        result = florr::net::handle_admin_activity_request(target_copy, auth_copy, store,
+                                                           host.activity_log.get());
+      } catch (const std::exception&) {
+        result = {503, "{\"error\":\"admin-unavailable\"}"};
+      }
+      asio::post(self->host.io, [self, result = std::move(result)]() mutable {
+        --self->host.account_requests;
+        if (!self->stopped) {
+          self->respond(result.status, std::move(result.body));
+        }
+      });
+    });
+    return;
+  }
   if (admin_route) {
     try {
       auto result = florr::net::handle_admin_request(
@@ -1319,8 +1347,17 @@ void Connection::dispatch_request(std::chrono::steady_clock::time_point retry_un
       if (method != "GET" && method != "HEAD" && result.status < 400) {
         const auto client_ip = extract_client_ip(beast::get_lowest_layer(self->ws).socket(), request);
         const std::string_view client_ua = request[http::field::user_agent];
+        std::string actor_pub, actor_name;
+        const std::string_view auth_hdr = request[http::field::authorization];
+        if (auth_hdr.starts_with("Bearer ")) {
+          const auto acct = self->host.guests.account_for_token(std::string(auth_hdr.substr(7)));
+          if (!acct.empty()) {
+            actor_pub = florr::store::public_account_id(acct);
+            actor_name = self->host.guests.name(acct);
+          }
+        }
         self->host.sessions.log_raw_activity(
-            "admin_api", {}, {}, client_ip, client_ua, {},
+            "admin_api", actor_pub, actor_name, client_ip, client_ua, {},
             "{\"method\":" + florr::core::quote_json(method) +
                 ",\"path\":" + florr::core::quote_json(path) +
                 ",\"status\":" + std::to_string(result.status) + "}");
@@ -1343,29 +1380,51 @@ void Connection::dispatch_request(std::chrono::steady_clock::time_point retry_un
     asio::post(self->host.account_workers, [self, method, target, type, client_ip, client_ua,
                                             route_copy]() {
       florr::net::AccountResponse result;
+      std::string log_account_pub;
+      std::string log_username;
       try {
         auto& host = self->host;
+        auto& store = host.account_store ? *host.account_store : host.guests;
         result = florr::net::handle_account_request(
-            method, target, type, self->request.body(),
-            host.account_store ? *host.account_store : host.guests, host.registration_guard,
+            method, target, type, self->request.body(), store, host.registration_guard,
             host.startup.content.get(), client_ip);
+        if (result.status < 400 &&
+            (route_copy == "/world/accounts/register" || route_copy == "/world/accounts/token" ||
+             route_copy == "/world/accounts/reset-password")) {
+          try {
+            const auto resp = florr::core::parse_json(result.body);
+            if (resp.is_object()) {
+              if (const auto* u = resp.find("username"); u && u->is_string()) {
+                log_username = u->as_string().substr(0, 64);
+              }
+              if (const auto* t = resp.find("token"); t && t->is_string()) {
+                const auto acc = store.account_for_token(t->as_string());
+                if (!acc.empty()) log_account_pub = florr::store::public_account_id(acc);
+              }
+            }
+          } catch (const std::exception&) {
+          }
+        } else if (route_copy == "/world/accounts/token" &&
+                   (result.status == 401 || result.status == 429)) {
+          try {
+            const auto parsed = florr::core::parse_json(self->request.body());
+            if (parsed.is_object()) {
+              if (const auto* u = parsed.find("username"); u && u->is_string()) {
+                log_username = u->as_string().substr(0, 64);
+                if (const auto acc = store.account_by_name(log_username)) {
+                  log_account_pub = florr::store::public_account_id(*acc);
+                }
+              }
+            }
+          } catch (const std::exception&) {
+          }
+        }
       } catch (const std::exception&) {
         result = {503, "{\"error\":\"account-unavailable\"}"};
       }
-      std::string attempted_user;
-      if (route_copy == "/world/accounts/token" && (result.status == 401 || result.status == 429)) {
-        try {
-          const auto parsed = florr::core::parse_json(self->request.body());
-          if (parsed.is_object()) {
-            if (const auto* u = parsed.find("username"); u && u->is_string()) {
-              attempted_user = u->as_string().substr(0, 64);
-            }
-          }
-        } catch (const std::exception&) {
-        }
-      }
       asio::post(self->host.io, [self, result = std::move(result), client_ip, client_ua,
-                                 route_copy, attempted_user = std::move(attempted_user)]() mutable {
+                                 route_copy, log_account_pub = std::move(log_account_pub),
+                                 log_username = std::move(log_username)]() mutable {
         --self->host.account_requests;
         if (result.status < 400 &&
             (route_copy == "/world/accounts/register" || route_copy == "/world/accounts/token" ||
@@ -1374,13 +1433,13 @@ void Connection::dispatch_request(std::chrono::steady_clock::time_point retry_un
               route_copy == "/world/accounts/register"        ? "register"
               : route_copy == "/world/accounts/token"         ? "account_login"
                                                               : "reset_password",
-              {}, {}, client_ip, client_ua, {},
+              log_account_pub, log_username, client_ip, client_ua, {},
               "{\"path\":" + florr::core::quote_json(route_copy) +
                   ",\"status\":" + std::to_string(result.status) + "}");
         } else if (route_copy == "/world/accounts/token" &&
                    (result.status == 401 || result.status == 429)) {
           self->host.sessions.log_raw_activity(
-              "account_login_failed", {}, attempted_user, client_ip, client_ua, {},
+              "account_login_failed", log_account_pub, log_username, client_ip, client_ua, {},
               "{\"path\":" + florr::core::quote_json(route_copy) +
                   ",\"status\":" + std::to_string(result.status) + "}");
         }

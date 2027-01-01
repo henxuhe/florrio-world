@@ -1206,6 +1206,10 @@ EconomyResult Guests::buy_shop_petal(const std::string& token, const std::string
   }
   const auto owned_count = owned(db_, token, offer.type, offer.rarity);
   if (owned_count >= std::numeric_limits<std::uint32_t>::max()) return rejected("inventory-overflow");
+  if (offer.rarity >= 6) {
+    capture_profile_snapshot_locked(db_, token, "pre_shop_high", "商店高阶花瓣购买前自动备份",
+                                    static_cast<std::int64_t>(now * 1000.0), 120000, false);
+  }
   run(db_, "UPDATE profiles SET stars=stars-?2 WHERE account=?1 AND stars>=?2", token, price);
   if (sqlite3_changes(db_) != 1) return rejected("insufficient-stars");
   set_balance(db_, token, offer.type, offer.rarity, owned_count + 1);
@@ -1449,6 +1453,12 @@ EconomyResult Guests::craft(const std::string& token, const std::string& key, st
   if (count - equipped < selected) {
     return rejected("insufficient-materials");
   }
+  if (rarity >= 6) {
+    capture_profile_snapshot_locked(db_, token, "pre_craft_high",
+                                    rarity >= 7 ? "Super→Eternal 合卡前自动备份"
+                                                : "Ultra→Super 合卡前自动备份",
+                                    0, 120000, false);
+  }
   EconomyResult result;
   const auto target = owned(db_, token, type, rarity + 1);
   // Craft-All command 7 selects any count, including nonmultiples of five.
@@ -1631,6 +1641,8 @@ NpcResult Guests::forge(const std::string& token, const std::string& key, std::u
     return reject_npc("refund-overflow");
   if (previous.forge_count >= static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()))
     return reject_npc("forge-version-exhausted");
+  capture_profile_snapshot_locked(db_, token, "pre_forge", "Unique 锻造前自动备份",
+                                  static_cast<std::int64_t>(now * 1000.0), 0, false);
   set_balance(db_, token, type, 7, owned(db_, token, type, 7) - 5);
   Statement bounds(db_, "SELECT forge_min_seconds,forge_max_seconds FROM world_settings WHERE id=1");
   if (bounds.step() != SQLITE_ROW) throw std::runtime_error("Missing world settings");
@@ -1693,6 +1705,8 @@ NpcResult Guests::absorb(const std::string& token, const std::string& key,
     if (free_materials(db_, token, item.first, item.second) < count)
       return reject_npc("insufficient-materials");
   }
+  capture_profile_snapshot_locked(db_, token, "pre_absorb", "水晶融卡前自动备份",
+                                  static_cast<std::int64_t>(now * 1000.0), 60000, false);
   for (const auto& [item, count] : materials)
     set_balance(db_, token, item.first, item.second,
                 owned(db_, token, item.first, item.second) - count);

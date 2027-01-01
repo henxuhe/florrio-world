@@ -81,6 +81,7 @@
           <button id="settings-tab" type="button" aria-pressed="false">全局设置</button>
           <button id="ops-tab" type="button" aria-pressed="false">运维控制</button>
           <button id="audit-tab" type="button" aria-pressed="false">操作记录</button>
+          <button id="activity-tab" type="button" aria-pressed="false">玩家日志</button>
           <button id="performance-tab" type="button" aria-pressed="false">性能</button>
         </nav>
 
@@ -269,6 +270,8 @@
                     <button id="user-op-reset-talents" type="button">重置天赋</button>
                     <button id="user-op-reset-skin" type="button" title="清除此玩家在全地图的自定义皮肤（离线玩家同样生效）">重置皮肤</button>
                     <button id="user-op-lookup-ip" class="chip-btn" type="button" title="反查该玩家同 IP 下的其他小号">查同 IP 小号</button>
+                    <button id="user-op-activity" class="chip-btn accent" type="button" title="查看该玩家的完整行为日志与常驻 IP / 盗号溯源">行为日志 / 溯源</button>
+                    <button id="user-op-snapshots" class="chip-btn" type="button" title="查看或回档该玩家的自动背包快照">背包快照</button>
                     <button id="user-op-toggle-admin" type="button">设为管理员</button>
                   </div>
                   <p id="user-ops-status" class="message" role="status" hidden></p>
@@ -357,6 +360,25 @@
                   </div>
                   <p id="password-reset-status" class="message" role="status" hidden></p>
                 </form>
+
+                <section id="user-snapshots-panel" class="snapshots-panel editor-card">
+                  <div class="section-heading">
+                    <div class="snapshots-title-wrap">
+                      <h3>背包快照与回档</h3>
+                      <span id="user-snapshots-count" class="count-pill">0</span>
+                    </div>
+                    <div class="shop-actions-row">
+                      <button id="user-snapshot-refresh" class="chip-btn" type="button">刷新</button>
+                      <button id="user-snapshot-create" class="chip-btn accent" type="button" title="立即保存当前背包与 Stars 的手动快照">立即创建快照</button>
+                    </div>
+                  </div>
+                  <p class="muted snapshots-hint">
+                    水晶融卡、高阶合卡、高阶商店消费、锻造、改密前及在线定时/离线会自动留档（每号最多保留 40 份）；回档前自动留底，且支持在「操作记录」中一键撤销。
+                  </p>
+                  <p id="user-snapshots-status" class="message" role="status" hidden></p>
+                  <div id="user-snapshots-list" class="snapshots-list"></div>
+                  <p id="user-snapshots-empty" class="empty" hidden>暂无快照记录，可点击右上角「立即创建快照」</p>
+                </section>
 
                 <form id="user-form">
                   <fieldset id="user-fields">
@@ -1754,6 +1776,7 @@
                 <option value="admin_role">管理员权限</option>
                 <option value="reset_talents">重置天赋</option>
                 <option value="reset_password">强制改密</option>
+                <option value="snapshot_restore">快照回档</option>
               </select>
               <label class="checkbox"><input id="audit-undoable-only" type="checkbox" />仅看可撤销</label>
               <span id="audit-count" class="result-count"></span>
@@ -1774,6 +1797,147 @@
                 <tbody id="audit-list"></tbody>
               </table>
               <p id="audit-empty" class="empty" hidden>暂无符合条件的操作记录</p>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==================== PLAYER ACTIVITY & FORENSICS VIEW ==================== -->
+        <section id="activity-view" hidden>
+          <div class="section-heading view-heading">
+            <div>
+              <h2>玩家行为日志与盗号溯源</h2>
+              <p class="muted">按玩家、IP、事件类型与日期检索磁盘历史日志（后台线程扫描不阻塞游戏）；查询具体玩家时自动分析常驻 IP、异地入侵设备与同 IP 关联账号。</p>
+            </div>
+            <div class="activity-mode-tabs" role="tablist" aria-label="日志视图模式">
+              <button id="act-mode-timeline" type="button" class="chip-btn active" aria-pressed="true">玩家行为与溯源</button>
+              <button id="act-mode-suspects" type="button" class="chip-btn danger" aria-pressed="false">全服可疑爆破 IP 榜</button>
+            </div>
+          </div>
+
+          <div id="act-timeline-panel">
+            <form id="act-filter-form" class="card act-filter-card">
+              <div class="act-filter-grid">
+                <input id="act-user" type="search" placeholder="玩家昵称或公开 ID（如 less，精确匹配自动触发盗号溯源）" aria-label="筛选玩家" />
+                <input id="act-ip" type="search" placeholder="按 IP 筛选（如 39.144.124）" aria-label="按 IP 筛选" />
+                <input id="act-q" type="search" placeholder="关键词（聊天内容 / 花瓣 / 命令）" aria-label="关键词搜索" />
+                <select id="act-date-from" aria-label="起始日期">
+                  <option value="">起始日期（默认近期）</option>
+                </select>
+                <select id="act-date-to" aria-label="结束日期">
+                  <option value="">结束日期（默认最新）</option>
+                </select>
+                <button id="act-search-btn" class="primary" type="submit">查询日志</button>
+              </div>
+              <div class="quick-chips act-event-chips" role="group" aria-label="事件类型筛选">
+                <span class="muted">事件：</span>
+                <button type="button" class="chip-btn active" data-act-events="">全部</button>
+                <button type="button" class="chip-btn" data-act-events="login,resume,disconnect,logout,register,account_login,account_login_failed,reset_password">登录与安全</button>
+                <button type="button" class="chip-btn" data-act-events="chat">聊天</button>
+                <button type="button" class="chip-btn" data-act-events="npc">水晶与 NPC</button>
+                <button type="button" class="chip-btn" data-act-events="craft,craft_agg">合卡</button>
+                <button type="button" class="chip-btn" data-act-events="shop_buy,shop_lock">商店</button>
+                <button type="button" class="chip-btn" data-act-events="pickup,pickup_agg">掉落拾取</button>
+                <button type="button" class="chip-btn" data-act-events="guild_merge,guild_unmerge,guild_squad_policy,admin_cmd,admin_api">公会与管理</button>
+              </div>
+              <div class="act-meta-bar">
+                <span id="act-meta-summary" class="muted">输入玩家名或直接点「查询日志」检索最近行为记录。</span>
+                <button id="act-clear-filters" class="chip-btn" type="button">清空条件</button>
+              </div>
+            </form>
+
+            <p id="act-status" class="message" role="status" hidden></p>
+
+            <section id="act-forensics-card" class="card act-forensics-card" hidden>
+              <div class="section-heading">
+                <div class="act-forensics-head">
+                  <h3 id="act-forensics-title">账号安全与常驻 IP 溯源</h3>
+                  <div id="act-forensics-badges" class="editor-badges"></div>
+                </div>
+                <div class="shop-actions-row">
+                  <button id="act-forensics-open-user" class="chip-btn accent" type="button">打开存档 / 改密与回档 &#8594;</button>
+                </div>
+              </div>
+              <p id="act-forensics-summary" class="muted act-forensics-summary"></p>
+              <div class="table-scroll">
+                <table class="act-forensics-table">
+                  <thead>
+                    <tr>
+                      <th>IP 地址</th>
+                      <th>设备 / 浏览器</th>
+                      <th>活跃时段</th>
+                      <th class="number">记录数</th>
+                      <th>主要行为</th>
+                      <th>同 IP 关联的其他账号（点击排查）</th>
+                    </tr>
+                  </thead>
+                  <tbody id="act-forensics-ips"></tbody>
+                </table>
+              </div>
+              <details id="act-forensics-auth-wrap" class="act-forensics-auth" hidden>
+                <summary>查看涉及这些 IP 的近期改密 / 密码登录 / 爆破失败记录（<span id="act-forensics-auth-count">0</span> 条）</summary>
+                <div id="act-forensics-auth-list" class="act-auth-list"></div>
+              </details>
+            </section>
+
+            <div class="card act-table-card">
+              <div class="table-scroll">
+                <table class="act-table">
+                  <thead>
+                    <tr>
+                      <th>时间 (UTC+8)</th>
+                      <th>玩家</th>
+                      <th>事件</th>
+                      <th>详情</th>
+                      <th>IP / 设备</th>
+                      <th>地图</th>
+                    </tr>
+                  </thead>
+                  <tbody id="act-list"></tbody>
+                </table>
+                <p id="act-empty" class="empty" hidden>没有符合条件的行为日志</p>
+              </div>
+              <div class="act-footer">
+                <span id="act-count" class="muted"></span>
+                <button id="act-load-more" class="chip-btn" type="button" hidden>加载更早记录</button>
+              </div>
+            </div>
+          </div>
+
+          <div id="act-suspects-panel" hidden>
+            <div class="card act-filter-card">
+              <div class="act-suspects-bar">
+                <div>
+                  <h3>全服可疑爆破与改密 IP 榜</h3>
+                  <p class="muted">统计活动日志中的登录失败（401 / 429 限流）与密码重设记录，自动反查同一 IP 曾登录过的账号，快速定位撞库者大号。</p>
+                </div>
+                <div class="shop-actions-row">
+                  <select id="act-suspects-from" aria-label="起始日期">
+                    <option value="">最近 3 天</option>
+                  </select>
+                  <button id="act-suspects-reload" class="primary" type="button">重新扫描</button>
+                </div>
+              </div>
+              <p id="act-suspects-meta" class="muted"></p>
+            </div>
+            <p id="act-suspects-status" class="message" role="status" hidden></p>
+            <div class="card act-table-card">
+              <div class="table-scroll">
+                <table class="act-table">
+                  <thead>
+                    <tr>
+                      <th>可疑 IP</th>
+                      <th class="number">登录失败</th>
+                      <th class="number">触发限流</th>
+                      <th class="number">改密次数</th>
+                      <th>尝试过的目标账号</th>
+                      <th>同 IP 登录过的全部账号</th>
+                      <th>最近活跃</th>
+                    </tr>
+                  </thead>
+                  <tbody id="act-suspects-list"></tbody>
+                </table>
+                <p id="act-suspects-empty" class="empty" hidden>选定日期内暂未检测到可疑登录失败或异常改密 IP</p>
+              </div>
             </div>
           </div>
         </section>
@@ -2526,6 +2690,42 @@
         <div class="save-row">
           <button id="mip-cancel" type="button">关闭</button>
           <button id="mip-submit" class="danger" type="button" disabled>确认批量封禁</button>
+        </div>
+      </div>
+    </dialog>
+
+    <dialog id="snapshot-restore-dialog" class="dialog snapshot-restore-dialog" aria-labelledby="snap-dialog-title">
+      <div class="dialog-header">
+        <div>
+          <h3 id="snap-dialog-title">快照对比与回档</h3>
+          <p id="snap-dialog-meta" class="muted"></p>
+        </div>
+        <button id="snap-dialog-close" class="icon" type="button" aria-label="关闭">&#10005;</button>
+      </div>
+      <div class="snap-dialog-body">
+        <div id="snap-diff-summary" class="snap-diff-summary"></div>
+        <div class="snap-restore-options" role="group" aria-label="选择回档范围">
+          <label class="checkbox"><input id="snap-opt-inventory" type="checkbox" checked />恢复花瓣背包与装备栏</label>
+          <label class="checkbox"><input id="snap-opt-stars" type="checkbox" checked />恢复 Stars</label>
+          <label class="checkbox"><input id="snap-opt-exp" type="checkbox" />恢复经验与等级</label>
+          <label class="checkbox"><input id="snap-opt-talents" type="checkbox" />恢复已点天赋</label>
+        </div>
+        <div class="snap-diff-toolbar">
+          <span id="snap-diff-count" class="muted"></span>
+          <div class="quick-chips" role="group" aria-label="筛选花瓣差异">
+            <button type="button" class="chip-btn active" data-snap-filter="all">全部变化</button>
+            <button type="button" class="chip-btn" data-snap-filter="high">仅 Super+ 高阶</button>
+            <button type="button" class="chip-btn" data-snap-filter="gain">仅补回 (+)</button>
+            <button type="button" class="chip-btn" data-snap-filter="loss">仅扣回 (-)</button>
+          </div>
+        </div>
+        <div id="snap-diff-grid" class="snap-diff-grid"></div>
+        <p id="snap-diff-empty" class="empty" hidden>所选筛选条件下无花瓣数量差异</p>
+        <input id="snap-restore-note" type="text" maxlength="120" placeholder="回档备注（可选，记入操作记录，如：恢复被盗号消耗的背包与 Stars）" aria-label="回档备注" />
+        <p id="snap-dialog-status" class="message" role="status" hidden></p>
+        <div class="save-row">
+          <button id="snap-dialog-cancel" type="button">取消</button>
+          <button id="snap-restore-submit" class="danger" type="button">确认回档（自动留底且可撤销）</button>
         </div>
       </div>
     </dialog>

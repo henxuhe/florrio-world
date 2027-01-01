@@ -165,7 +165,7 @@ void token_migration(const std::filesystem::path& path) {
     florr::store::Guests guests(path);
     require(guests.account_for_token(original) == original &&
                 guests.account_token("MigratePetal", "old-password").token == original &&
-                scalar(path, "PRAGMA user_version") == 55,
+                scalar(path, "PRAGMA user_version") == 56,
             "Schema 45 upgrade must preserve existing credentials");
     replacement = guests.reset_password(original, "new-password").token;
   }
@@ -331,7 +331,7 @@ void migration(const std::filesystem::path& path) {
                 guests.register_account("NewAccount", "example-password").success &&
                 guests.world_settings().allow_guests &&
                 guests.world_settings().base_drop_multiplier == 1 &&
-                scalar(path, "PRAGMA user_version") == 55 &&
+                scalar(path, "PRAGMA user_version") == 56 &&
                 scalar(path, "SELECT count(*) FROM schema_migrations WHERE version=15") == 1,
             "Schema 14 migration must preserve existing accounts without inventing passwords");
   }
@@ -403,7 +403,7 @@ void drop_settings_migration(const std::filesystem::path& path) {
     require(migrated.has_account(account) && migrated.is_admin(account) &&
                 migrated.world_settings().version == 1 && !migrated.world_settings().allow_guests &&
                 migrated.world_settings().base_drop_multiplier == 1 &&
-                scalar(path, "PRAGMA user_version") == 55 &&
+                scalar(path, "PRAGMA user_version") == 56 &&
                 scalar(path, "SELECT count(*) FROM schema_migrations WHERE version=18") == 1,
             "Schema 17 upgrades must default to 1x and preserve policy, version and accounts");
     require(migrated.admin_update_settings(account, 1, false, 4294967295LL).committed &&
@@ -634,7 +634,7 @@ void squad_settings_migration(const std::filesystem::path& path) {
             migrated.world_settings().squad_level_limit == 20 &&
             migrated.world_settings().version == 3 && !migrated.world_settings().allow_guests &&
             migrated.world_settings().base_drop_multiplier == 5 &&
-            scalar(path, "PRAGMA user_version") == 55 &&
+            scalar(path, "PRAGMA user_version") == 56 &&
             scalar(path, "SELECT count(*) FROM schema_migrations WHERE version=26") == 1 &&
             migrated.admin_update_settings(account, 3, false, 5, std::nullopt, 319).committed,
         "Schema 25 migration must seed the old limit and preserve policy, version and accounts");
@@ -1230,6 +1230,217 @@ void http_ban_rate_limit_and_public_id_index(const std::filesystem::path& path) 
       "203.0.113.99");
   require(cross_ip_throttled.status == 429,
           "15 failed attempts across IPs for same username must throttle distributed brute force");
+
+  // 10. Automatic profile snapshots, diff API, undoable rollback, and forensic activity query.
+  require(guests.admin_bulk_grant_user(
+              admin, member, std::nullopt, {{2, 7, 12}, {5, 3, 8}},
+              florr::store::BulkGrantMode::add, 80, 5000000)
+              .committed,
+          "Seed member with Super/Epic petals and Stars before snapshot test");
+  const auto snap_before = guests.capture_profile_snapshot(
+      member, "manual", "盗号前测试基线", 1700000000000LL, 0, true);
+  require(snap_before > 0, "Manual profile snapshot must succeed");
+  // Simulate theft: drain Super petals via failed high-rarity craft, then absorb Epic petals
+  // (at the incremented profile version so pre_absorb is captured without version-dedup).
+  const auto crafted = guests.craft(member, "snap-craft-1", 2, 7, 10, 12, [] {
+    return florr::store::CraftRoll{0.99, 4};
+  });
+  require(crafted.committed && crafted.consumed > 0, "High-rarity craft should consume Super petals");
+  const auto absorbed = guests.absorb(member, "snap-absorb-1", {{5, 3, 5}}, 1700000100.0);
+  require(absorbed.committed && absorbed.success, "Absorb should succeed and trigger pre_absorb snapshot");
+  require(guests.admin_merge_user(admin, member, {}, std::nullopt, 100000, std::nullopt).committed,
+          "Drain member stars to simulate shop spending");
+  const auto snap_list_res = florr::net::handle_admin_request(
+      "GET", "/world/admin/users/" + member_public_id + "/snapshots", bearer(admin),
+      "application/json", "", guests, sessions, catalog, [] { return "{}"; });
+  require(snap_list_res.status == 200, "GET user snapshots must succeed");
+  const auto snap_list_json = florr::core::parse_json(snap_list_res.body);
+  require(snap_list_json.at("snapshots").size() >= 3,
+          "Snapshots list must include manual, pre_absorb, and pre_admin_edit snapshots");
+  bool saw_pre_absorb = false;
+  for (const auto& s : snap_list_json.at("snapshots").items()) {
+    if (s.at("reason").as_string() == "pre_absorb") saw_pre_absorb = true;
+  }
+  require(saw_pre_absorb, "Automatic pre_absorb snapshot must be present");
+  const auto snap_diff_res = florr::net::handle_admin_request(
+      "GET",
+      "/world/admin/users/" + member_public_id + "/snapshots/" + std::to_string(snap_before),
+      bearer(admin), "application/json", "", guests, sessions, catalog, [] { return "{}"; });
+  require(snap_diff_res.status == 200, "GET snapshot diff must succeed");
+  const auto snap_diff_json = florr::core::parse_json(snap_diff_res.body);
+  require(snap_diff_json.at("diff").at("starsDelta").as_integer() == 4900000 &&
+              !snap_diff_json.at("diff").at("inventory").items().empty(),
+          "Snapshot diff must report exact stars delta and lost petals");
+  const auto restore_res = florr::net::handle_admin_request(
+      "POST",
+      "/world/admin/users/" + member_public_id + "/snapshots/" + std::to_string(snap_before) +
+          "/restore",
+      bearer(admin), "application/json",
+      R"({"restoreInventory":true,"restoreStars":true,"restoreExperience":false,"restoreTalents":false,"note":"recover theft"})",
+      guests, sessions, catalog, [] { return "{}"; });
+  require(restore_res.status == 200, "Snapshot restore must succeed");
+  const auto restore_json = florr::core::parse_json(restore_res.body);
+  const auto restore_audit_id = restore_json.at("auditId").as_integer();
+  require(restore_json.at("saved").as_bool() &&
+              restore_json.at("preRollbackSnapshotId").as_integer() > 0 && restore_audit_id > 0,
+          "Snapshot restore must return auditId and preRollbackSnapshotId");
+  require(guests.stars(member) == 5000000, "Snapshot restore must restore Stars");
+  const auto restored_inv = guests.administrative_inventory(member);
+  const auto found_super = std::find_if(restored_inv.begin(), restored_inv.end(), [](const auto& e) {
+    return e.type == 2 && e.rarity == 7;
+  });
+  require(found_super != restored_inv.end() && found_super->count == 12,
+          "Snapshot restore must restore lost Super petals");
+  // Undo the snapshot restore via standard audit undo!
+  const auto undo_restore = florr::net::handle_admin_request(
+      "POST", "/world/admin/audit/" + std::to_string(restore_audit_id) + "/undo", bearer(admin),
+      "application/json", "{}", guests, sessions, catalog, [] { return "{}"; });
+  require(undo_restore.status == 200 && guests.stars(member) == 100000,
+          "Audit undo must cleanly reverse snapshot restore");
+
+  // 10b. Verify incremental delta storage (keyframe + delta) and lossless keyframe promotion on >40 prune.
+  {
+    std::vector<florr::store::InventoryEntry> wide_inv;
+    for (std::uint32_t t = 2; t <= 41; ++t) wide_inv.push_back({t, 6, 100});
+    require(guests.admin_bulk_grant_user(admin, member, std::nullopt, wide_inv,
+                                         florr::store::BulkGrantMode::add, std::nullopt,
+                                         std::nullopt)
+                .committed,
+            "Seed 40 distinct stacks for delta storage test");
+    const auto kf_id = guests.capture_profile_snapshot(
+        member, "manual", "delta-base", 1700001000000LL, 0, true);
+    require(kf_id > 0, "Keyframe snapshot must succeed");
+    // Modify just 1 stack and capture 42 more snapshots to exercise delta chains + rolling prune (>40).
+    std::vector<std::pair<std::int64_t, std::int64_t>> expected_counts;
+    for (int step = 1; step <= 42; ++step) {
+      require(guests.admin_bulk_grant_user(admin, member, std::nullopt, {{2, 6, 1}},
+                                           florr::store::BulkGrantMode::add, std::nullopt,
+                                           std::nullopt)
+                  .committed,
+              "Increment single stack before delta snapshot");
+      const auto sid = guests.capture_profile_snapshot(
+          member, "periodic", "step-" + std::to_string(step), 1700001000000LL + step * 1000, 0,
+          true);
+      require(sid > 0, "Incremental snapshot must succeed");
+      expected_counts.push_back({sid, 100 + step});
+    }
+    const auto retained = guests.admin_profile_snapshots(member, 100);
+    require(retained.size() == 40, "Rolling retention must keep exactly 40 newest snapshots");
+    bool saw_delta = false;
+    bool saw_keyframe = false;
+    for (const auto& m : retained) {
+      if (m.is_delta) {
+        saw_delta = true;
+        require(m.stored_bytes < 64, "Single-stack delta snapshot must stay tiny (<64 bytes)");
+      } else {
+        saw_keyframe = true;
+      }
+    }
+    require(saw_delta && saw_keyframe, "Retained set must contain both keyframes and tiny deltas");
+    // Oldest surviving snapshot must have been promoted to a self-contained keyframe and reconstruct cleanly.
+    const auto oldest_kept_id = retained.back().id;
+    require(!retained.back().is_delta,
+            "Oldest surviving snapshot after prune must be promoted to a full keyframe");
+    const auto oldest_detail = guests.admin_profile_snapshot_detail(member, oldest_kept_id);
+    const auto newest_detail = guests.admin_profile_snapshot_detail(member, retained.front().id);
+    require(oldest_detail.has_value() && newest_detail.has_value(),
+            "Both oldest promoted keyframe and newest delta must reconstruct cleanly");
+    const auto find_t2 = [](const auto& inv) -> std::int64_t {
+      for (const auto& e : inv) {
+        if (e.type == 2 && e.rarity == 6) return e.count;
+      }
+      return 0;
+    };
+    const auto expected_oldest = expected_counts[expected_counts.size() - 40].second;
+    const auto expected_newest = expected_counts.back().second;
+    require(find_t2(oldest_detail->inventory) == expected_oldest &&
+                find_t2(newest_detail->inventory) == expected_newest &&
+                newest_detail->inventory.size() >= 40,
+            "Reconstructed promoted keyframe and delta snapshots must match exact stack counts");
+  }
+
+  // 11. Disk-backed activity log query + forensic IP/linked-account analysis + suspect brute-force IPs.
+  const auto log_dir = path.parent_path() / "activity-logs-test";
+  florr::core::ActivityLog::Config log_cfg;
+  log_cfg.directory = log_dir;
+  log_cfg.write_files = true;
+  log_cfg.aggregation_window_ms = 60000;
+  florr::core::ActivityLog activity_log(log_cfg);
+  const auto leader_pub = florr::store::public_account_id(leader);
+  const std::int64_t base_ts = 1798780800000LL;
+  for (int i = 0; i < 6; ++i) {
+    florr::core::ActivityLog::Event ev;
+    ev.ts_ms = base_ts + i * 1000;
+    ev.event = "enter_map";
+    ev.account = member_public_id;
+    ev.name = "SecMember";
+    ev.ip = "198.51.100.10";
+    ev.ua = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Safari/537.36";
+    ev.map = "garden";
+    ev.detail_json = "{}";
+    activity_log.record(std::move(ev));
+  }
+  {
+    florr::core::ActivityLog::Event thief_fail;
+    thief_fail.ts_ms = base_ts + 20000;
+    thief_fail.event = "account_login_failed";
+    thief_fail.account = member_public_id;
+    thief_fail.name = "SecMember";
+    thief_fail.ip = "203.0.113.77";
+    thief_fail.ua = "Mozilla/5.0 (Linux; Android 10) Chrome/120.0";
+    thief_fail.detail_json = R"({"path":"/world/accounts/token","status":401})";
+    activity_log.record(std::move(thief_fail));
+
+    florr::core::ActivityLog::Event thief_shop;
+    thief_shop.ts_ms = base_ts + 25000;
+    thief_shop.event = "shop_buy";
+    thief_shop.account = member_public_id;
+    thief_shop.name = "SecMember";
+    thief_shop.ip = "203.0.113.77";
+    thief_shop.ua = "Mozilla/5.0 (Linux; Android 10) Chrome/120.0";
+    thief_shop.map = "jungle";
+    thief_shop.detail_json = R"({"petalType":81,"rarity":7,"discount":3})";
+    activity_log.record(std::move(thief_shop));
+
+    florr::core::ActivityLog::Event thief_main;
+    thief_main.ts_ms = base_ts + 26000;
+    thief_main.event = "login";
+    thief_main.account = leader_pub;
+    thief_main.name = "SecLeader";
+    thief_main.ip = "203.0.113.77";
+    thief_main.ua = "Mozilla/5.0 (Linux; Android 10) Chrome/120.0";
+    thief_main.map = "garden";
+    thief_main.detail_json = R"({"resuming":false,"admin":false})";
+    activity_log.record(std::move(thief_main));
+  }
+  activity_log.flush(true);
+
+  const auto fore_res = florr::net::handle_admin_activity_request(
+      "/world/admin/activity?user=SecMember&limit=50", bearer(admin), guests, &activity_log);
+  require(fore_res.status == 200, "Admin activity forensic query must succeed");
+  const auto fore_json = florr::core::parse_json(fore_res.body);
+  require(fore_json.at("resolvedUser").at("name").as_string() == "SecMember" &&
+              fore_json.at("forensics").at("residentIp").as_string() == "198.51.100.10" &&
+              fore_json.at("entries").size() >= 8,
+          "Forensic query must identify resident IP and return matching events");
+  bool found_linked_thief = false;
+  for (const auto& dev : fore_json.at("forensics").at("ipDevices").items()) {
+    if (dev.at("ip").as_string() == "203.0.113.77" && dev.at("isSuspicious").as_bool()) {
+      for (const auto& linked : dev.at("linkedAccounts").items()) {
+        if (linked.at("name").as_string() == "SecLeader") found_linked_thief = true;
+      }
+    }
+  }
+  require(found_linked_thief,
+          "Forensic IP analysis must flag thief IP as suspicious and link thief main account");
+
+  const auto suspects_res = florr::net::handle_admin_activity_request(
+      "/world/admin/activity?mode=suspects", bearer(admin), guests, &activity_log);
+  require(suspects_res.status == 200, "Admin suspect IPs query must succeed");
+  const auto suspects_json = florr::core::parse_json(suspects_res.body);
+  require(!suspects_json.at("ips").items().empty() &&
+              suspects_json.at("ips").items().front().at("ip").as_string() == "203.0.113.77",
+          "Suspects mode must surface brute-force IP");
 }
 }  // namespace
 
