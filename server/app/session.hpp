@@ -161,6 +161,8 @@ struct LogicalSession {
   std::shared_ptr<const world::HelScoreboard> rift_scoreboard;
   // Projection/reconnect may run before the queued join's next simulation step.
   std::optional<std::uint64_t> join_requested_at;
+  std::uint64_t world_transition_tick{};
+  std::uint8_t world_transitions_in_tick{};
   core::AccountId account;
   std::uint64_t control_connection{};
   // The physical socket currently elected to publish this logical group's

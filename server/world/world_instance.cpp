@@ -8,6 +8,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <iostream>
 #include <limits>
 #include <stdexcept>
 #include <iomanip>
@@ -219,25 +220,104 @@ void WorldInstance::set_drop_epoch(std::string epoch) {
   drop_epoch_ = std::move(epoch);
 }
 
+void WorldInstance::note_queue_saturation(std::string_view queue_name, std::size_t size,
+                                          std::uint64_t subject_id) {
+  ++queue_overflows_;
+  if (queue_overflows_ == 1 || tick_ >= last_queue_warning_tick_ + 20) {
+    const auto suppressed = suppressed_queue_warnings_;
+    suppressed_queue_warnings_ = 0;
+    last_queue_warning_tick_ = tick_;
+    std::cerr << "{\"event\":\"world-queue-saturated\",\"map\":\""
+              << (map_ ? map_->map_id() : std::string{}) << "\",\"queue\":\"" << queue_name
+              << "\",\"size\":" << size << ",\"limit\":" << limits::maximum_queue_entries
+              << ",\"subject\":" << subject_id << ",\"tick\":" << tick_
+              << ",\"suppressed\":" << suppressed << "}\n";
+  } else {
+    ++suppressed_queue_warnings_;
+  }
+}
+
+bool WorldInstance::try_enqueue_join(core::AccountId account, core::ConnectionId connection) {
+  if (!account.valid() || !connection.valid()) {
+    return false;
+  }
+  // Coalesce per account within a tick so one account can occupy at most 1 slot.
+  if (const auto existing = join_queue_index_.find(account.value());
+      existing != join_queue_index_.end()) {
+    auto& entry = join_queue_[existing->second];
+    const auto previous_connection = entry.connection;
+    if (previous_connection != connection) {
+      if (const auto by_conn = join_queue_by_connection_.find(previous_connection.value());
+          by_conn != join_queue_by_connection_.end() && by_conn->second == account) {
+        join_queue_by_connection_.erase(by_conn);
+      }
+      // If the superseded pending connection is not attached in players_, any pending
+      // leave for it would be a guaranteed no-op; reclaim its leave slot immediately.
+      if (!players_.find_connection(previous_connection)) {
+        if (const auto leave_it = leave_queue_index_.find(previous_connection.value());
+            leave_it != leave_queue_index_.end()) {
+          leave_queue_[leave_it->second].connection = {};
+          leave_queue_index_.erase(leave_it);
+        }
+      }
+      entry.connection = connection;
+      join_queue_by_connection_[connection.value()] = account;
+    }
+    return true;
+  }
+  if (join_queue_index_.size() >= limits::maximum_queue_entries) {
+    note_queue_saturation("join", join_queue_index_.size(), account.value());
+    return false;
+  }
+  const auto idx = join_queue_.size();
+  join_queue_.push_back({account, connection});
+  join_queue_index_.emplace(account.value(), idx);
+  join_queue_by_connection_[connection.value()] = account;
+  return true;
+}
+
 void WorldInstance::enqueue_join(core::AccountId account, core::ConnectionId connection) {
-  if (!account.valid() || !connection.valid() ||
-      join_queue_.size() >= limits::maximum_queue_entries) {
+  if (!try_enqueue_join(account, connection)) {
     throw std::invalid_argument("Invalid or saturated world join");
   }
-  join_queue_.push_back({account, connection});
 }
 
 void WorldInstance::enqueue_leave(core::ConnectionId connection, sim::LeaveKind kind) {
-  if (connection.valid() && leave_queue_.size() < limits::maximum_queue_entries) {
-    leave_queue_.push_back({connection, kind});
+  if (!connection.valid()) {
+    return;
   }
+  // Coalesce per connection and preserve stronger body-removing kinds over disconnected.
+  if (const auto existing = leave_queue_index_.find(connection.value());
+      existing != leave_queue_index_.end()) {
+    auto& entry = leave_queue_[existing->second];
+    if (entry.kind == sim::LeaveKind::disconnected || kind != sim::LeaveKind::disconnected) {
+      entry.kind = kind;
+    }
+    return;
+  }
+  // A leave can only affect a connection currently attached to a player or queued to join
+  // in this tick; otherwise PlayerRegistry::leave() is a guaranteed no-op.
+  if (!players_.find_connection(connection) &&
+      !join_queue_by_connection_.contains(connection.value())) {
+    return;
+  }
+  if (leave_queue_index_.size() >= limits::maximum_queue_entries) {
+    note_queue_saturation("leave", leave_queue_index_.size(), connection.value());
+    return;
+  }
+  const auto idx = leave_queue_.size();
+  leave_queue_.push_back({connection, kind});
+  leave_queue_index_.emplace(connection.value(), idx);
 }
 
 bool WorldInstance::enqueue_input(core::ConnectionId connection, core::LifeId life,
                                   const sim::PlayerInput& input) {
-  if (!connection.valid() || !life.valid() || !input.finite() ||
-      (!input_queue_.contains(connection) &&
-       input_queue_.size() >= limits::maximum_queue_entries)) {
+  if (!connection.valid() || !life.valid() || !input.finite()) {
+    return false;
+  }
+  if (!input_queue_.contains(connection) &&
+      input_queue_.size() >= limits::maximum_queue_entries) {
+    note_queue_saturation("input", input_queue_.size(), connection.value());
     return false;
   }
   auto& slot = input_queue_[connection];
@@ -249,9 +329,15 @@ bool WorldInstance::enqueue_input(core::ConnectionId connection, core::LifeId li
 }
 
 void WorldInstance::enqueue_kill(core::LifeId life) {
-  if (life.valid() && kill_queue_.size() < limits::maximum_queue_entries) {
-    kill_queue_.push_back(life);
+  if (!life.valid() || kill_queue_seen_.contains(life.value())) {
+    return;
   }
+  if (kill_queue_.size() >= limits::maximum_queue_entries) {
+    note_queue_saturation("kill", kill_queue_.size(), life.value());
+    return;
+  }
+  kill_queue_seen_.insert(life.value());
+  kill_queue_.push_back(life);
 }
 
 void WorldInstance::enqueue_fixture(fixtures::Kind kind) {
@@ -267,25 +353,44 @@ void WorldInstance::enqueue_fixture(std::string_view name) {
 }
 
 void WorldInstance::enqueue_expire(core::AccountId account) {
-  if (account.valid() && expire_queue_.size() < limits::maximum_queue_entries) {
-    expire_queue_.push_back(account);
+  if (!account.valid() || expire_queue_seen_.contains(account.value())) {
+    return;
   }
+  if (expire_queue_.size() >= limits::maximum_queue_entries) {
+    note_queue_saturation("expire", expire_queue_.size(), account.value());
+    return;
+  }
+  expire_queue_seen_.insert(account.value());
+  expire_queue_.push_back(account);
 }
 
 void WorldInstance::enqueue_respawn(core::ConnectionId connection, core::LifeId life) {
-  if (connection.valid() && life.valid() &&
-      (respawn_queue_.contains(connection) ||
-       respawn_queue_.size() < limits::maximum_queue_entries)) {
-    respawn_queue_[connection] = life;
+  if (!connection.valid() || !life.valid()) {
+    return;
   }
+  if (!respawn_queue_.contains(connection) &&
+      respawn_queue_.size() >= limits::maximum_queue_entries) {
+    note_queue_saturation("respawn", respawn_queue_.size(), connection.value());
+    return;
+  }
+  respawn_queue_[connection] = life;
 }
 
 void WorldInstance::enqueue_rescue(core::ConnectionId rescuer, core::LifeId rescuer_life,
                                    core::LifeId target_life) {
-  if (rescuer.valid() && rescuer_life.valid() && target_life.valid() &&
-      rescue_queue_.size() < limits::maximum_queue_entries) {
-    rescue_queue_.push_back({rescuer, rescuer_life, target_life});
+  if (!rescuer.valid() || !rescuer_life.valid() || !target_life.valid()) {
+    return;
   }
+  if (std::ranges::any_of(rescue_queue_, [&](const RescueRequest& req) {
+        return req.rescuer_life == rescuer_life && req.target_life == target_life;
+      })) {
+    return;
+  }
+  if (rescue_queue_.size() >= limits::maximum_queue_entries) {
+    note_queue_saturation("rescue", rescue_queue_.size(), rescuer.value());
+    return;
+  }
+  rescue_queue_.push_back({rescuer, rescuer_life, target_life});
 }
 
 void WorldInstance::enqueue_name(core::AccountId account, std::string name) {
@@ -378,20 +483,32 @@ std::function<void()> WorldInstance::step_until_rewards(double dt, const TickTas
   pending_levels_.clear();
   apply_pending_talents();
   apply_pending_loadouts();
-  while (!join_queue_.empty()) {
-    const auto entry = join_queue_.front();
-    join_queue_.pop_front();
-    apply_join(entry);
+  {
+    const auto joins = std::move(join_queue_);
+    join_queue_.clear();
+    join_queue_index_.clear();
+    join_queue_by_connection_.clear();
+    for (const auto& entry : joins) {
+      if (!entry.account.valid() || !entry.connection.valid()) continue;
+      apply_join(entry);
+    }
   }
-  while (!leave_queue_.empty()) {
-    const auto entry = leave_queue_.front();
-    leave_queue_.pop_front();
-    apply_leave(entry);
+  {
+    const auto leaves = std::move(leave_queue_);
+    leave_queue_.clear();
+    leave_queue_index_.clear();
+    for (const auto& entry : leaves) {
+      if (!entry.connection.valid()) continue;
+      apply_leave(entry);
+    }
   }
-  while (!expire_queue_.empty()) {
-    const auto account = expire_queue_.front();
-    expire_queue_.pop_front();
-    expire_account(account);
+  {
+    const auto expires = std::move(expire_queue_);
+    expire_queue_.clear();
+    expire_queue_seen_.clear();
+    for (const auto account : expires) {
+      expire_account(account);
+    }
   }
   remove_orphans();
   if (fixture_requested_) {
@@ -399,10 +516,13 @@ std::function<void()> WorldInstance::step_until_rewards(double dt, const TickTas
     fixture_requested_.reset();
     apply_fixture(requested);
   }
-  while (!kill_queue_.empty()) {
-    const auto life = kill_queue_.front();
-    kill_queue_.pop_front();
-    apply_death(life);
+  {
+    const auto kills = std::move(kill_queue_);
+    kill_queue_.clear();
+    kill_queue_seen_.clear();
+    for (const auto life : kills) {
+      apply_death(life);
+    }
   }
   for (const auto& [connection, life] : respawn_queue_) {
     apply_respawn({connection, life});
