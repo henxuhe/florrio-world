@@ -752,13 +752,9 @@ double web_damage(double dt) {
   const auto point = center(*world) + core::Vec2{500, 0};
   const auto target = dummy(*world, point);
   const auto ground = [&](core::AccountId account, core::LifeId life, double damage) {
-    const auto id = world->spawn_entity(w::EntityKind::petal, "electric web", point, 100, 1,
-                                         account, life);
-    auto* value = world->profile(id);
-    value->petal = w::Petal::electric_web;
-    value->effect_radius = 100;
-    value->damage = damage;
-    value->lifetime = world->elapsed() + 2;
+    const auto id = world->spawn_ground_petal(w::Petal::electric_web, w::Rarity::common, point,
+                                              100, 2, damage, life);
+    world->profile(id)->owner = account;
   };
   ground(core::AccountId(1), player(*world).life, 40);
   ground(core::AccountId(1), player(*world).life, 60);
@@ -903,15 +899,8 @@ void web_radial_launch_break_and_slow_channels() {
   mob->status.slow_factor = .4;
   mob->status.slow_until = 100;
   const auto create_web = [&](w::Petal kind) {
-    const auto id = world->spawn_entity(w::EntityKind::petal, "web contact fixture", point,
-        200, 1, player(*world).account, player(*world).life);
-    auto* web = world->profile(id);
-    web->petal = kind;
-    web->rarity = w::Rarity::ultra;
-    web->native_web = true;
-    web->effect_radius = 200;
-    web->lifetime = world->elapsed() + 10;
-    return id;
+    return world->spawn_ground_petal(kind, w::Rarity::ultra, point, 200, 10, 0,
+                                     player(*world).life);
   };
   const auto first = create_web(w::Petal::web);
   const auto second = create_web(w::Petal::web);

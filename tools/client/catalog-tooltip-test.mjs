@@ -115,7 +115,6 @@ try {
           await page.mouse.move(label.x, label.y);
           await page.mouse.click(label.x, label.y, { delay: 80 });
         };
-        await clickLabel('Play as guest');
         await clickLabel('Ready');
         await until(() => readCombatScene(page), (s) => s.entities.some((e) => e.player), 'native flower');
         await page.mouse.click(33, 742, { delay: 80 });

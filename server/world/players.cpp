@@ -68,6 +68,26 @@ void WorldInstance::expire_account(core::AccountId account) {
   interest_index_state_ = InterestIndex::unavailable;
 }
 
+void WorldInstance::discard_pending_join(core::AccountId account) {
+  if (!account.valid()) return;
+  const auto it = join_queue_index_.find(account.value());
+  if (it == join_queue_index_.end()) return;
+  const auto connection = join_queue_[it->second].connection;
+  join_queue_[it->second] = {};
+  join_queue_index_.erase(it);
+  if (const auto by_conn = join_queue_by_connection_.find(connection.value());
+      by_conn != join_queue_by_connection_.end() && by_conn->second == account) {
+    join_queue_by_connection_.erase(by_conn);
+  }
+  input_queue_.erase(connection);
+  respawn_queue_.erase(connection);
+  if (const auto leave = leave_queue_index_.find(connection.value());
+      leave != leave_queue_index_.end()) {
+    leave_queue_[leave->second].connection = {};
+    leave_queue_index_.erase(leave);
+  }
+}
+
 EntityProfile WorldInstance::new_player_profile(core::AccountId account, core::LifeId life) const {
   EntityProfile profile_value;
   profile_value.kind = EntityKind::player;

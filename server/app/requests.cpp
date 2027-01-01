@@ -442,7 +442,8 @@ void Session::handle_request(const wire::ClientRequest& request, Feedback& feedb
       if (request.payload == Bytes{1} && !state_->playing) {
         auto& world = *state_->world;
         const auto current_tick = world.tick();
-        if (state_->world_transition_tick == current_tick &&
+        const auto transition = transition_clock();
+        if (state_->world_transition_tick == transition &&
             state_->world_transitions_in_tick >= 2) {
           feedback.reject("too-many-transitions");
           return;
@@ -476,8 +477,8 @@ void Session::handle_request(const wire::ClientRequest& request, Feedback& feedb
           feedback.reject("world-busy");
           return;
         }
-        if (state_->world_transition_tick != current_tick) {
-          state_->world_transition_tick = current_tick;
+        if (state_->world_transition_tick != transition) {
+          state_->world_transition_tick = transition;
           state_->world_transitions_in_tick = 1;
         } else {
           ++state_->world_transitions_in_tick;
@@ -535,10 +536,10 @@ void Session::handle_request(const wire::ClientRequest& request, Feedback& feedb
       break;
     case client_command::leave_run:
       if (state_->playing) {
-        if (auto* world = state_->world) {
-          const auto current_tick = world->tick();
-          if (state_->world_transition_tick != current_tick) {
-            state_->world_transition_tick = current_tick;
+        if (state_->world) {
+          const auto transition = transition_clock();
+          if (state_->world_transition_tick != transition) {
+            state_->world_transition_tick = transition;
             state_->world_transitions_in_tick = 1;
           } else if (state_->world_transitions_in_tick < 255) {
             ++state_->world_transitions_in_tick;

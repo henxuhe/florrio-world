@@ -461,6 +461,9 @@ class WorldInstance {
                       core::LifeId target_life);
   void enqueue_expire(core::AccountId account);
   void expire_account(core::AccountId account);
+  // Drop a queued join that a newer controller superseded or that a transfer
+  // migrated to another world, so it cannot resurrect this player here.
+  void discard_pending_join(core::AccountId account);
   [[nodiscard]] core::AccountId owner_account(core::AccountId account) const {
     if (split_part_owner_.empty()) return account;
     const auto found = split_part_owner_.find(account);
@@ -632,6 +635,8 @@ class WorldInstance {
   core::EntityId spawn_petal_from_catalog(core::LifeId owner_life, Petal kind, Rarity rarity,
                                           core::Vec2 position, double orbit_radius,
                                           double orbit_phase);
+  core::EntityId spawn_ground_petal(Petal kind, Rarity rarity, core::Vec2 position, double radius,
+                                    double lifetime, double damage, core::LifeId owner_life = {});
   core::EntityId spawn_drop(Petal kind, Rarity rarity, core::Vec2 position, core::AccountId owner = {},
                             std::uint64_t count = 1);
   void spread_drops(std::size_t first_drop, core::Vec2 center);
@@ -821,8 +826,6 @@ class WorldInstance {
                        core::Vec2 position, double damage, int bounces, double radius,
                        double shock_seconds, core::EntityId first_target = {});
   void apply_damage(const DamageEvent& event);
-  core::EntityId spawn_ground_petal(Petal kind, Rarity rarity, core::Vec2 position, double radius,
-                                    double lifetime, double damage, core::LifeId owner_life = {});
   core::EntityId spawn_effect_petal(Petal kind, Rarity rarity, std::string name,
                                     core::Vec2 position, double radius, core::Vec2 velocity,
                                     double lifetime, core::LifeId owner_life,
