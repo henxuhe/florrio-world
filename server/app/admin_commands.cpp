@@ -1,4 +1,5 @@
 #include "app/session.hpp"
+#include "app/session_profile.hpp"
 #include "app/world_router.hpp"
 #include "core/json.hpp"
 #include "world/rarity_radius.hpp"
@@ -1962,6 +1963,53 @@ bool Sessions::handle_native_admin_slash_command(LogicalSession& state, std::str
       reply("[ADMIN] 皮肤 ID 须为 0 ~ 255 的整数（0 表示恢复默认）。");
       return true;
     }
+    const auto skin = static_cast<std::uint8_t>(*parsed);
+    const auto clear_skin_everywhere = [&](core::AccountId account) {
+      if (router_) {
+        for (const auto& [route, instance] : router_->worlds()) {
+          (void)route;
+          if (instance) instance->set_custom_flower_skin(account, 0);
+        }
+      } else if (world_) {
+        world_->set_custom_flower_skin(account, 0);
+      }
+    };
+    if (skin == 0) {
+      bool all_maps = false;
+      bool current_map = false;
+      for (std::size_t i = 2; i < tokens.size(); ++i) {
+        const auto low = to_lower_ascii(tokens[i]);
+        if (low == "all" || low == "@all") all_maps = true;
+        else if (low == "map" || low == "@map") current_map = true;
+      }
+      if (all_maps) {
+        if (router_) {
+          for (const auto& [route, instance] : router_->worlds()) {
+            (void)route;
+            if (instance) instance->clear_all_custom_flower_skins();
+          }
+        } else if (world_) {
+          world_->clear_all_custom_flower_skins();
+        }
+        reply("[ADMIN] 已清除全服所有地图的花朵自定义皮肤（含离线及切图残留）。");
+        return true;
+      }
+      if (current_map && state.world) {
+        state.world->clear_all_custom_flower_skins();
+        reply("[ADMIN] 已清除当前地图所有花朵自定义皮肤。");
+        return true;
+      }
+      const auto targets = resolve_targets(2, true);
+      if (targets.empty()) {
+        reply("[ADMIN] 未找到目标玩家。");
+        return true;
+      }
+      for (const auto& id : targets) {
+        clear_skin_everywhere(account_from_token(id));
+      }
+      reply("[ADMIN] 已为目标玩家恢复默认花朵皮肤（已同步清理全部地图）。");
+      return true;
+    }
     const auto targets = resolve_targets(2, true);
     if (targets.empty()) {
       reply("[ADMIN] 未找到目标玩家。");
@@ -1970,7 +2018,8 @@ bool Sessions::handle_native_admin_slash_command(LogicalSession& state, std::str
     for (const auto& id : targets) {
       const auto sess = online(id);
       if (!sess || !sess->world) continue;
-      sess->world->set_custom_flower_skin(sess->account, static_cast<std::uint8_t>(*parsed));
+      clear_skin_everywhere(sess->account);
+      sess->world->set_custom_flower_skin(sess->account, skin);
     }
     reply("[ADMIN] 已设置花朵皮肤 ID 为 " + std::to_string(*parsed) + "。");
     return true;

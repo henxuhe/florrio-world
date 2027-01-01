@@ -34,6 +34,8 @@
 #include <string>
 #include <string_view>
 #include <type_traits>
+#include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -432,7 +434,11 @@ class WorldInstance {
   // deterministic constructor namespace so their replay digests are stable.
   void set_drop_epoch(std::string epoch);
 
+  [[nodiscard]] bool try_enqueue_join(core::AccountId account, core::ConnectionId connection);
   void enqueue_join(core::AccountId account, core::ConnectionId connection);
+  [[nodiscard]] std::uint64_t queue_overflows() const { return queue_overflows_; }
+  [[nodiscard]] std::size_t pending_join_count() const { return join_queue_index_.size(); }
+  [[nodiscard]] std::size_t pending_leave_count() const { return leave_queue_index_.size(); }
   // Display-only permanent nickname for one account. Applied at a tick
   // boundary, before joins, so a new player profile uses it immediately.
   void enqueue_name(core::AccountId account, std::string name);
@@ -522,6 +528,7 @@ class WorldInstance {
     if (skin == 0) custom_flower_skins_.erase(owner);
     else custom_flower_skins_[owner] = skin;
   }
+  void clear_all_custom_flower_skins() { custom_flower_skins_.clear(); }
   bool dispell_player(core::AccountId account);
   bool tap_player(core::AccountId account);
   std::size_t kill_wild_mobs_in_radius(core::Vec2 center, double radius, bool with_drops,
@@ -1093,12 +1100,22 @@ class WorldInstance {
   std::map<core::AccountId, SplitGroup> split_groups_;
   std::map<core::AccountId, core::AccountId> split_part_owner_;
   void prevent_revival(core::AccountId account, double duration);
+  void note_queue_saturation(std::string_view queue_name, std::size_t size,
+                             std::uint64_t subject_id);
   std::deque<JoinQueueEntry> join_queue_;
+  std::unordered_map<std::uint64_t, std::size_t> join_queue_index_;
+  std::unordered_map<std::uint64_t, core::AccountId> join_queue_by_connection_;
   std::deque<LeaveQueueEntry> leave_queue_;
+  std::unordered_map<std::uint64_t, std::size_t> leave_queue_index_;
   std::map<core::ConnectionId, InputQueueEntry> input_queue_;
   std::deque<core::LifeId> kill_queue_;
+  std::unordered_set<std::uint64_t> kill_queue_seen_;
   std::map<core::ConnectionId, core::LifeId> respawn_queue_;
   std::deque<core::AccountId> expire_queue_;
+  std::unordered_set<std::uint64_t> expire_queue_seen_;
+  std::uint64_t queue_overflows_{};
+  std::uint64_t last_queue_warning_tick_{};
+  std::uint64_t suppressed_queue_warnings_{};
   std::vector<DroppedItem> drops_;
   std::deque<WorldEvent> events_;
   std::optional<std::deque<WorldEvent>> trace_;

@@ -416,6 +416,13 @@ void Session::handle_request(const wire::ClientRequest& request, Feedback& feedb
       break;
     case client_command::ready:
       if (request.payload == Bytes{1} && !state_->playing) {
+        auto& world = *state_->world;
+        const auto current_tick = world.tick();
+        if (state_->world_transition_tick == current_tick &&
+            state_->world_transitions_in_tick >= 2) {
+          feedback.reject("too-many-transitions");
+          return;
+        }
         if (!sessions_.join_rift(*state_)) {
           feedback.reject("rift-match-unavailable");
           return;
@@ -424,9 +431,17 @@ void Session::handle_request(const wire::ClientRequest& request, Feedback& feedb
         // Entering the world is the authoritative session transition; it
         // is never inferred from a client-side gate or written into the
         // browser. The next publisher tick commits the spawn records.
-        auto& world = *state_->world;
-        world.enqueue_join(state_->account, core::ConnectionId(connection_));
-        state_->join_requested_at = world.tick();
+        if (!world.try_enqueue_join(state_->account, core::ConnectionId(connection_))) {
+          feedback.reject("world-busy");
+          return;
+        }
+        if (state_->world_transition_tick != current_tick) {
+          state_->world_transition_tick = current_tick;
+          state_->world_transitions_in_tick = 1;
+        } else {
+          ++state_->world_transitions_in_tick;
+        }
+        state_->join_requested_at = current_tick;
         // Effects before the Ready transition are not part of this view.
         state_->event_cursor = world.event_cursor();
         state_->playing = true;
@@ -479,6 +494,15 @@ void Session::handle_request(const wire::ClientRequest& request, Feedback& feedb
       break;
     case client_command::leave_run:
       if (state_->playing) {
+        if (auto* world = state_->world) {
+          const auto current_tick = world->tick();
+          if (state_->world_transition_tick != current_tick) {
+            state_->world_transition_tick = current_tick;
+            state_->world_transitions_in_tick = 1;
+          } else if (state_->world_transitions_in_tick < 255) {
+            ++state_->world_transitions_in_tick;
+          }
+        }
         sessions_.log_activity(*state_, "leave_run", "{}");
         leave_world();
       }

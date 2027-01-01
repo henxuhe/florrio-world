@@ -271,7 +271,8 @@ void Session::disconnect() {
           if (state_->playing && !state_->connections.empty() && !state_->access.revoked()) {
             if (state_->control_connection == connection) {
               state_->control_connection = most_recent_connection(*state_);
-              world->enqueue_join(state_->account, core::ConnectionId(state_->control_connection));
+              (void)world->try_enqueue_join(state_->account,
+                                            core::ConnectionId(state_->control_connection));
             }
           }
         }
@@ -678,7 +679,7 @@ Result Session::identify(const Bytes& frame) {
     state_->control_connection = connection_;
   }
   if (auto* world = state_->world; world != nullptr && state_->playing && state_->account.valid()) {
-    world->enqueue_join(state_->account, core::ConnectionId(connection_));
+    (void)world->try_enqueue_join(state_->account, core::ConnectionId(connection_));
   }
   identified_ = true;
   if (!resuming || was_disconnected) {

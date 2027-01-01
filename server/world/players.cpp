@@ -19,17 +19,25 @@ void WorldInstance::expire_account(core::AccountId account) {
   const auto clear_connection = [this](core::ConnectionId connection) {
     input_queue_.erase(connection);
     respawn_queue_.erase(connection);
-    std::erase_if(leave_queue_,
-                  [connection](const auto& entry) { return entry.connection == connection; });
-  };
-  std::erase_if(join_queue_, [account, &clear_connection](const auto& entry) {
-    if (entry.account != account) {
-      return false;
+    if (const auto it = leave_queue_index_.find(connection.value());
+        it != leave_queue_index_.end()) {
+      leave_queue_[it->second].connection = {};
+      leave_queue_index_.erase(it);
     }
-    clear_connection(entry.connection);
-    return true;
-  });
-  std::erase(expire_queue_, account);
+  };
+  if (const auto it = join_queue_index_.find(account.value()); it != join_queue_index_.end()) {
+    const auto conn = join_queue_[it->second].connection;
+    join_queue_[it->second] = {};
+    join_queue_index_.erase(it);
+    if (const auto by_conn = join_queue_by_connection_.find(conn.value());
+        by_conn != join_queue_by_connection_.end() && by_conn->second == account) {
+      join_queue_by_connection_.erase(by_conn);
+    }
+    clear_connection(conn);
+  }
+  if (expire_queue_seen_.erase(account.value()) > 0) {
+    std::erase(expire_queue_, account);
+  }
   pending_loadouts_.erase(account);
   pending_names_.erase(account);
   pending_talents_.erase(account);

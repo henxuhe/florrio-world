@@ -872,6 +872,65 @@ void split_sync_preserves_interest_visibility() {
   check(replacement != third && contains(interest(), replacement) && !contains(interest(), third),
         "split regrowth indexes the replacement generation without retaining the retired one");
 }
+
+void queue_dedup_prevents_single_account_dos_and_logs_saturation() {
+  w::WorldInstance world(core::WorldInstanceId(21), garden(), 91, content_catalog());
+  const core::AccountId attacker(10);
+  const core::AccountId innocent(20);
+  const core::ConnectionId innocent_conn(20);
+
+  // Single account spamming 5,000 alternating joins/leaves across fresh connections
+  // in one tick must coalesce to <=1 join and <=1 leave without saturating the map.
+  for (std::uint64_t i = 0; i < 5000; ++i) {
+    const core::ConnectionId conn(10000 + i);
+    check(world.try_enqueue_join(attacker, conn), "deduplicated join must never saturate");
+    world.enqueue_leave(conn, sim::LeaveKind::disconnected);
+  }
+  check(world.pending_join_count() == 1 && world.pending_leave_count() <= 1 &&
+            world.queue_overflows() == 0,
+        "single-account join/leave flood must coalesce to O(1) slots");
+  check(world.try_enqueue_join(innocent, innocent_conn),
+        "innocent player join must succeed in the same tick");
+  world.step(.05);
+  const auto* innocent_player = world.players().find_account(innocent);
+  check(innocent_player != nullptr && innocent_player->phase == sim::PlayerPhase::alive,
+        "innocent player must spawn cleanly after attacker flood");
+
+  // Unattached stale connections must not consume leave_queue_ slots.
+  for (std::uint64_t i = 0; i < 5000; ++i) {
+    world.enqueue_leave(core::ConnectionId(900000 + i), sim::LeaveKind::disconnected);
+  }
+  check(world.pending_leave_count() == 0 && world.queue_overflows() == 0,
+        "leaves for unattached connections must be ignored without consuming queue slots");
+
+  // Leaving an attached player upgrades disconnected -> voluntary in-place.
+  world.enqueue_leave(innocent_conn, sim::LeaveKind::disconnected);
+  world.enqueue_leave(innocent_conn, sim::LeaveKind::voluntary);
+  check(world.pending_leave_count() == 1, "repeated leaves for same connection must coalesce");
+  world.step(.05);
+  check(world.players().find_account(innocent)->phase == sim::PlayerPhase::departed,
+        "coalesced voluntary leave must not be downgraded by an earlier disconnected leave");
+
+  // True multi-account saturation beyond maximum_queue_entries fails closed without throwing
+  // via try_enqueue_join and records overflow telemetry.
+  w::WorldInstance saturated(core::WorldInstanceId(22), garden(), 92, content_catalog());
+  for (std::size_t i = 0; i < w::limits::maximum_queue_entries; ++i) {
+    check(saturated.try_enqueue_join(core::AccountId(1 + i), core::ConnectionId(1 + i)),
+          "distinct accounts up to maximum_queue_entries must be admitted");
+  }
+  check(!saturated.try_enqueue_join(core::AccountId(999999), core::ConnectionId(999999)),
+        "try_enqueue_join past maximum_queue_entries must return false without throwing");
+  check(saturated.queue_overflows() == 1, "queue saturation must increment overflow counter");
+
+  // Custom flower skin clear_all removes skins across all accounts (including offline/other maps).
+  saturated.set_custom_flower_skin(attacker, 1);
+  saturated.set_custom_flower_skin(innocent, 2);
+  check(saturated.flower_skin(attacker) == 1 && saturated.flower_skin(innocent) == 2,
+        "custom flower skins should apply per account");
+  saturated.clear_all_custom_flower_skins();
+  check(saturated.flower_skin(attacker) == 0 && saturated.flower_skin(innocent) == 0,
+        "clear_all_custom_flower_skins must reset every account on the map");
+}
 }  // namespace
 
 int main() {
@@ -893,6 +952,7 @@ int main() {
     held_input_moves_until_release();
     rotation_control_lifecycle();
     split_sync_preserves_interest_visibility();
+    queue_dedup_prevents_single_account_dos_and_logs_saturation();
   } catch (const std::exception& error) {
     std::cerr << "world test threw: " << error.what() << '\n';
     return 1;

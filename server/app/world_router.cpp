@@ -541,7 +541,7 @@ bool WorldRouter::rift_destination(core::AccountId account, core::ConnectionId c
   source->expire_account(account);
   target->expire_account(account);
   remember(account, *target);
-  target->enqueue_join(account, connection);
+  if (!target->try_enqueue_join(account, connection)) return false;
   return true;
 }
 world::WorldInstance* WorldRouter::find_world(std::string_view map) const {
