@@ -1,0 +1,11 @@
+/*
+  Access-Control-Allow-Origin: *
+  Access-Control-Expose-Headers: Content-Length, Content-Encoding
+  Cache-Control: public, max-age=0, must-revalidate
+  X-Content-Type-Options: nosniff
+/*.wasm
+  Content-Type: application/wasm
+/*.tmj
+  Content-Type: application/json
+/*.tsj
+  Content-Type: application/json
