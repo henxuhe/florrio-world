@@ -37,6 +37,10 @@ EconomyResult rejected(const char* error) {
   return result;
 }
 
+// Mana Orb's catalog item id. The store layer cannot include world headers;
+// 81 is the client id of Petal::orb in data/catalog/catalog.json.
+constexpr int mana_orb_type = 81;
+
 // A key and fingerprint identify one mutation from replay check through commit.
 // A failed roll or unavailable bonus can be a committed, replayable outcome.
 template <typename Result>
@@ -1205,8 +1209,11 @@ EconomyResult Guests::buy_shop_petal(const std::string& token, const std::string
   if (std::find(current.offers.begin(), current.offers.end(), offer) == current.offers.end()) {
     return rejected("stale-shop-offer");
   }
-  if (rules.at(offer.type).magic) {
-    Statement mana(db_, "SELECT 1 FROM inventory WHERE account=?1 AND type=81 AND count>0 LIMIT 1", token);
+  // Orb itself carries the magic flag but must be purchasable before the
+  // flower owns one; otherwise the first Orb can never be bought.
+  if (rules.at(offer.type).magic && offer.type != mana_orb_type) {
+    Statement mana(db_, "SELECT 1 FROM inventory WHERE account=?1 AND type=?2 AND count>0 LIMIT 1",
+                   token, mana_orb_type);
     if (mana.step() != SQLITE_ROW) return rejected("mana-orb-required");
   }
   const auto owned_count = owned(db_, token, offer.type, offer.rarity);

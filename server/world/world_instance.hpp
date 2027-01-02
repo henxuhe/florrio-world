@@ -175,6 +175,9 @@ struct TransferPlayer {
   double undead_remaining{}, undead_duration{}, undead_unrevivable{};
   std::optional<std::size_t> undead_slot;
   double unrevivable_remaining{}, unrevivable_duration{};
+  // Sponge debts are carried with the flower across maps; they resume when the
+  // equipped Sponge petals materialize in the destination instance.
+  std::vector<SpongeDamage> sponge_damage;
   // Restore a refused transfer in its source instance without carrying the
   // completed Hel run's score into another map or a later return.
   core::WorldInstanceId hel_score_instance;
@@ -733,6 +736,8 @@ class WorldInstance {
     int charges{};
     core::EntityId placed{};
     std::vector<core::EntityId> summons;
+    // Transfer-restored Sponge debt waiting for this slot to materialize.
+    std::vector<SpongeDamage> pending_sponge_damage;
     // New petals and returning Egg shells cannot displace an existing phase anchor.
     bool entering_orbit{};
     bool disabled{};
@@ -1238,6 +1243,9 @@ class WorldInstance {
   // Loot credit can include resisted damage and credit inherited from another mob.
   std::map<core::EntityId, std::map<core::AccountId, double>> super_damage_;
   std::map<core::EntityId, DamageEvent> last_damage_;
+  // Projectiles are erased before queued damage is applied; remember their
+  // source for the same tick's kill attribution.
+  std::map<core::EntityId, core::EntityId> spent_projectile_sources_;
   DefeatBatch defeat_batch_;
   PickupBatch pickup_batch_;
   PickupHandler pickup_handler_;

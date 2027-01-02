@@ -142,7 +142,8 @@ struct Client {
   std::optional<wire::ShopOffers> locked_shop;
   std::uint16_t visited_main_maps{};
   wire::PlayerSettings settings;
-  wire::TalentBits profile_talents{};
+  using ProfileTalents = std::array<std::uint8_t, wire::GuestProfile::profile_talent_bytes>;
+  ProfileTalents profile_talents{};
   std::uint64_t profiles{};
   std::vector<std::array<std::uint32_t, 3>> pickup_notices;
   std::vector<std::array<std::uint32_t, 5>> craft_results;
@@ -638,7 +639,7 @@ struct Client {
     gallery.clear();
     require(profile.varuint() ==
                     (wire::protocol::profile::talents ^ wire::protocol::profile::tag_xor) &&
-                profile.varuint() == 14,
+                profile.varuint() == wire::GuestProfile::profile_talent_bytes,
             "Profile must supply the native talent bitset");
     const auto talents = profile.take(profile_talents.size());
     std::copy(talents.begin(), talents.end(), profile_talents.begin());

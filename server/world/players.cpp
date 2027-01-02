@@ -903,10 +903,8 @@ void WorldInstance::update_knockback(double dt, const TickTasks& tasks) {
           value.knockback = value.knockback * retention;
         }
       } else {
-        body->position = ground_uranium
-                             ? before + travel
-                         : value.kind == EntityKind::mob || value.petal == Petal::moon ||
-                                   value.petal == Petal::wax
+        body->position = value.kind == EntityKind::mob || value.petal == Petal::moon ||
+                                 value.petal == Petal::wax
                              ? map_->resolve_mob_move(before, travel, value.radius)
                              : map_->resolve_move(before, travel, value.radius);
         value.knockback = value.knockback * retention;

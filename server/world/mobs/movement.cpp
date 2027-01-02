@@ -419,10 +419,6 @@ bool WorldInstance::MobMotion::burrow() {
   }
   if (mob.mob == Mob::centipede_desert ||
       (mob.mob == Mob::centipede_desert_body && !brain.leader.valid())) {
-    if (!brain.underground && (brain.aggro || brain.provoked || brain.target.valid())) {
-      brain.burrow_until = 0;
-      return false;
-    }
     if (brain.burrow_until <= 0) {
       brain.burrow_until = world.elapsed_ + behavior.mechanic("surfaceMinSeconds", 7.2);
     }
@@ -509,6 +505,14 @@ void WorldInstance::MobMotion::wander_summoned_storm() {
 }
 
 void WorldInstance::MobMotion::idle() {
+  if (behavior.pursuit != MobPursuit::none &&
+      !(mob.mob == Mob::sandstorm && mob.owner.valid()) &&
+      world.elapsed_ + 1e-9 < brain.damage_flee_until &&
+      brain.damage_flee_direction.squared_length() > 1e-9) {
+    approach(brain.damage_flee_direction, behavior.mechanic("pursuitTurnRate", 0),
+             std::numeric_limits<double>::infinity());
+    return;
+  }
   if (mob.mob == Mob::sandstorm && mob.owner.valid()) {
     wander_summoned_storm();
     return;

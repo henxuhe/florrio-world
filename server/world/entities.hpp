@@ -254,6 +254,10 @@ struct MobBrain {
   core::Vec2 constrained_carrier_facing;
   core::Vec2 constrained_carried_pos;
   double flee_until{};
+  // LOCAL: wiki says attacked mobs with no target flee from the last hit.
+  // The wiki gives no duration; keep the retreat alive briefly after each hit.
+  core::Vec2 damage_flee_direction{};
+  double damage_flee_until{};
   core::EntityId attached;
   std::uint64_t attachment_tick{};
   double attach_angle{};

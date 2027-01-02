@@ -277,8 +277,7 @@ const sim::Body* WorldInstance::select_mob_target(MobTargets& candidates, core::
                                                   sim::Body* body, double mob_dt) {
   const auto& value = *brain.behavior;
   if ((mob.mob == Mob::centipede_desert || mob.mob == Mob::centipede_desert_body) &&
-      brain.underground) {
-    brain.target = {};
+      brain.underground && !brain.target.valid()) {
     return nullptr;
   }
   auto& targets = candidates.targets;

@@ -421,6 +421,11 @@ if(BUILD_TESTING)
   target_compile_definitions(world_gameplay_fixes_test PRIVATE WORLD_SOURCE_ROOT="${CMAKE_CURRENT_SOURCE_DIR}")
   add_test(NAME world_gameplay_fixes COMMAND world_gameplay_fixes_test)
 
+  add_executable(world_main_mode_audit_test tests/native/main_mode_audit_test.cpp)
+  target_link_libraries(world_main_mode_audit_test PRIVATE world_core)
+  target_compile_definitions(world_main_mode_audit_test PRIVATE WORLD_SOURCE_ROOT="${CMAKE_CURRENT_SOURCE_DIR}")
+  add_test(NAME world_main_mode_audit COMMAND world_main_mode_audit_test)
+
   add_executable(world_fixes_audit_stress_test tests/native/fixes_audit_stress_test.cpp)
   target_link_libraries(world_fixes_audit_stress_test PRIVATE world_server)
   target_compile_definitions(

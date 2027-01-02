@@ -348,7 +348,7 @@ PETAL_PARAMS = {
                       "aimCone": 0.85, "damageMultiplier": 0.2},
     # MEASURED: .004 units/ms^2 thrust with .992/ms retention yields 500
     # units/s at a fixed step. Initial launch impulses remain rounded fits.
-    "mecha_missile": {"count": 1, "speed": 500, "lifetime": 3, "homingRange": 520,
+    "mecha_missile": {"count": 1, "speed": 500, "lifetime": 3, "homingRange": 1000,
                       "launchImpulse": 1000, "acceleration": 4000, "damageMultiplier": 0.2},
     "pollen": {"groundLifetime": 5},
     "peas": {"count": 4, "speed": 440, "lifetime": 1.4},

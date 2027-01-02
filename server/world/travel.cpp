@@ -244,6 +244,14 @@ std::optional<TransferPlayer> WorldInstance::transfer_snapshot_impl(
   if (const auto mana = mana_.find(player->life); mana != mana_.end()) {
     result.mana = mana->second;
   }
+  for (const auto index : petal_indices(player->life)) {
+    const auto& slot = petal_slots_[index];
+    if (slot.kind != Petal::sponge) continue;
+    if (const auto* petal = profile(slot.entity)) {
+      result.sponge_damage.insert(result.sponge_damage.end(),
+                                  petal->sponge_damage.begin(), petal->sponge_damage.end());
+    }
+  }
   if (const auto ready = second_chance_ready_.find(account); ready != second_chance_ready_.end()) {
     result.second_chance_remaining = std::max(0.0, ready->second - elapsed_);
   }
@@ -410,6 +418,10 @@ bool WorldInstance::accept_transfer(const TransferPlayer& incoming, core::Vec2 p
       !valid_timer(incoming.unrevivable_remaining, incoming.unrevivable_duration) ||
       !std::isfinite(incoming.undead_unrevivable) || incoming.undead_unrevivable < 0 ||
       (incoming.undead_slot && *incoming.undead_slot >= active_loadout_slots) ||
+      std::ranges::any_of(incoming.sponge_damage, [](const SpongeDamage& debt) {
+        return !std::isfinite(debt.remaining) || !std::isfinite(debt.per_second) ||
+               debt.remaining < 0 || debt.per_second < 0;
+      }) ||
       !can_receive_transfer(incoming.account, position, allow_overlap)) {
     return false;
   }
@@ -489,6 +501,14 @@ bool WorldInstance::accept_transfer(const TransferPlayer& incoming, core::Vec2 p
     equip_initial_petals(result.life);
     recompute_player_stats(result.life);
     recharge_petals(result.life);
+    if (!incoming.sponge_damage.empty()) {
+      for (auto& slot : petal_slots_) {
+        if (slot.owner_life == result.life && slot.kind == Petal::sponge) {
+          slot.pending_sponge_damage = incoming.sponge_damage;
+          break;
+        }
+      }
+    }
     mana_[result.life] = std::clamp(mana_[result.life], 0.0, player_stats(result.life).max_mana);
   }
   input_queue_.erase(incoming.connection);

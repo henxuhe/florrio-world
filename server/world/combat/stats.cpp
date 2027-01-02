@@ -11,6 +11,9 @@ namespace florr::world {
 namespace {
 constexpr double poison_tick_floor = 1e-6;
 constexpr double local_soil_speed_multiplier = 0.9;
+// LOCAL: the wiki confirms that Heavy slows its owner's petal rotation but
+// neither the client export nor the wiki states the exact coefficient.
+constexpr double local_heavy_orbit_speed_multiplier = 0.8;
 }  // namespace
 
 const MobBehavior& WorldInstance::behavior(Mob kind) const {
@@ -145,6 +148,7 @@ WorldInstance::DerivedStats WorldInstance::derive_player_stats(core::LifeId life
   double powder_speed = 0;
   double clover_luck = 0;
   double poo_reduction = 0;
+  unsigned heavy_count = 0;
   double health_multiplier = 1;
   result.heal_multiplier = talent.medic;
   result.reload_multiplier = talent.reload;
@@ -206,6 +210,9 @@ WorldInstance::DerivedStats WorldInstance::derive_player_stats(core::LifeId life
         break;
       case Petal::faster:
         result.orbit_speed_multiplier += rarity_attribute(rules, "rotation_speed", 0);
+        break;
+      case Petal::heavy:
+        ++heavy_count;
         break;
       case Petal::third_eye:
         // Client AttackRange is an additive distance, shared with Reach only
@@ -277,7 +284,11 @@ WorldInstance::DerivedStats WorldInstance::derive_player_stats(core::LifeId life
         break;
       case Petal::magic_leaf:
         result.max_mana += rarity_attribute(rules, "base_max_mana", 0);
-        if (const auto* active = profile(slot.entity); active && active->health > 0) {
+        // Like Leaf's healing, Magic Leaf keeps regenerating while Shovel
+        // suppresses it (a disabled slot retains healing_ready), but a broken
+        // leaf still pauses regeneration.
+        if ((profile(slot.entity) && profile(slot.entity)->health > 0) ||
+            (slot.disabled && slot.healing_ready)) {
           result.mana_regen += rarity_attribute(rules, "mana_per_second", 0);
         }
         break;
@@ -307,6 +318,10 @@ WorldInstance::DerivedStats WorldInstance::derive_player_stats(core::LifeId life
       default:
         break;
     }
+  }
+  if (heavy_count > 0) {
+    result.orbit_speed_multiplier *=
+        std::pow(local_heavy_orbit_speed_multiplier, static_cast<double>(heavy_count));
   }
   result.speed_multiplier *= (1 + powder_speed) * talent.speed_multiplier;
   result.luck += clover_luck;
@@ -466,7 +481,9 @@ void WorldInstance::provoke_mobs(core::EntityId source, core::AccountId owner, c
     if (gated && !force) {
       continue;
     }
-    if (!brain.target.valid() && !pyramid_illuminated(body->position, mob->radius)) {
+    // Stationary mobs (Cactus, Rock) have no pursuit behaviour and cannot be
+    // provoked into a chase. Neutral dash mobs such as Shell still can.
+    if (brain.behavior->pursuit == MobPursuit::none) {
       continue;
     }
     if (!provoke_target(brain, entity, player->body)) continue;

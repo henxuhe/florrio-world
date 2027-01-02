@@ -1023,7 +1023,8 @@
     }
    ],
    "defenses": [
-    "shield"
+    "shield",
+    "immune_web"
    ],
    "family": "shell",
    "summary": "Neutral ocean mob that sits still until provoked, then chases in repeated split-second dashes while laying pearls, and carries a shield equal to its own health.",
@@ -4545,7 +4546,7 @@
     "count": 1,
     "speed": 500,
     "lifetime": 3,
-    "homingRange": 520,
+    "homingRange": 1000,
     "launchImpulse": 1000,
     "acceleration": 4000,
     "damageMultiplier": 0.2

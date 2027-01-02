@@ -7,6 +7,12 @@
 
 namespace florr::world {
 
+namespace {
+// LOCAL: wiki states attacked mobs without a target flee from the last hit
+// direction, but does not state how long the retreat lasts.
+constexpr double local_damage_flee_seconds = 2.5;
+}  // namespace
+
 void WorldInstance::HealthPass::provoke_mob(Hit hit, bool digger_attack) {
   auto [change, body, victim] = hit;
   if (victim.mob == Mob::barrel) {
@@ -38,8 +44,32 @@ void WorldInstance::HealthPass::provoke_mob(Hit hit, bool digger_attack) {
   if (!found || !found->behavior) {
     return;
   }
-  if (!found->target.valid() && !world.pyramid_illuminated(body.position, victim.radius)) {
-    return;
+  if (!found->target.valid()) {
+    // Attacked mobs with no target retreat from the last hit direction.
+    core::Vec2 source = body.position;
+    bool have_source = false;
+    if (const auto* source_body = world.store_.find(change.attacker)) {
+      source = source_body->position;
+      have_source = true;
+    }
+    if (!have_source && change.owner.valid()) {
+      const auto* owner = world.players_.find_account(change.owner);
+      const auto* owner_body = owner ? world.store_.find(owner->body) : nullptr;
+      if (owner_body) {
+        source = owner_body->position;
+        have_source = true;
+      }
+    }
+    if (have_source) {
+      const auto away = body.position - source;
+      if (away.squared_length() > 1e-9) {
+        found->damage_flee_direction = core::normalized_or(away, {}, 1e-9);
+        found->damage_flee_until = world.elapsed_ + local_damage_flee_seconds;
+      }
+    }
+    if (!world.pyramid_illuminated(body.position, victim.radius)) {
+      return;
+    }
   }
   auto& brain = *found;
   const bool firefly_radiation =
@@ -268,7 +298,9 @@ void WorldInstance::HealthPass::commit_damage(Hit hit, double amount, bool digge
                    body.id, body.life, body.position);
     }
   }
-  if (victim.kind == EntityKind::player && amount >= before) {
+  const bool player_undead =
+      victim.kind == EntityKind::player && victim.status.undead(world.elapsed_);
+  if (victim.kind == EntityKind::player && amount >= before && !player_undead) {
     const auto talent = world.talent_stats(victim.owner);
     if (talent.second_chance_seconds > 0 &&
         world.second_chance_ready_[victim.owner] <= world.elapsed_ + 1e-9) {
@@ -311,6 +343,11 @@ void WorldInstance::HealthPass::commit_damage(Hit hit, double amount, bool digge
       }
     }
   }
+  if (player_undead) {
+    // Bandage defers death until the undead timer expires; incoming hits still
+    // resolve (Battery, Powder, last damage) but cannot drop health below 1.
+    amount = std::min(amount, std::max(0.0, before - 1.0));
+  }
   victim.health = std::clamp(before - amount, 0.0, victim.max_health);
   const auto applied = victim.health - before;
   const event::Hit recorded_hit{{change.attacker, change.owner, change.attacker_life},
@@ -331,10 +368,28 @@ void WorldInstance::HealthPass::commit_damage(Hit hit, double amount, bool digge
   if (victim.health == 0 && victim.kind == EntityKind::player) {
     victim.killer_mob.reset();
     victim.poison_death = change.kind == DamageKind::poison;
-    if (const auto* attacker = world.profile(change.attacker); !victim.poison_death && attacker) {
-      if (attacker->kind == EntityKind::petal && attacker->hostile &&
-          attacker->projectile_source.valid()) {
-        attacker = world.profile(attacker->projectile_source);
+    if (!victim.poison_death) {
+      const EntityProfile* attacker = world.profile(change.attacker);
+      if (!attacker) {
+        const auto spent = world.spent_projectile_sources_.find(change.attacker);
+        if (spent != world.spent_projectile_sources_.end()) {
+          attacker = world.profile(spent->second);
+        }
+      }
+      for (int depth = 0; attacker && depth < 8 &&
+                          (attacker->kind == EntityKind::petal ||
+                           attacker->kind == EntityKind::projectile) &&
+                          attacker->projectile_source.valid();
+           ++depth) {
+        const auto* next = world.profile(attacker->projectile_source);
+        if (!next) {
+          const auto spent = world.spent_projectile_sources_.find(attacker->projectile_source);
+          next = spent == world.spent_projectile_sources_.end()
+                     ? nullptr
+                     : world.profile(spent->second);
+        }
+        if (!next) break;
+        attacker = next;
       }
       if (attacker && attacker->kind == EntityKind::mob && attacker->mob != Mob::none) {
         victim.killer_mob.emplace(attacker->mob, attacker->rarity);

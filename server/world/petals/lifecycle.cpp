@@ -83,6 +83,12 @@ core::EntityId WorldInstance::materialize_petal(PetalSlot& slot) {
                                     {position, slot.radius, health, slot.damage,
                                      credited->life, credited->account});
   const auto entity = slot.entity;
+  if (!slot.pending_sponge_damage.empty()) {
+    value.sponge_damage = std::move(slot.pending_sponge_damage);
+    slot.pending_sponge_damage.clear();
+    value.petal_counter = 0;
+    for (const auto& debt : value.sponge_damage) value.petal_counter += debt.remaining;
+  }
   value.orbit_radius = value.orbit ? combat_rules_.neutral_radius : 0;
   value.orbit_phase = slot.phase;
   if (slot.behavior == nullptr) {
@@ -303,11 +309,17 @@ void WorldInstance::break_petal(core::EntityId entity, PetalBreakCause cause) {
       const auto found = rules->attributes.find(key);
       return found == rules->attributes.end() ? fallback : found->second;
     };
-    const auto ground =
-        spawn_ground_petal(kind, rarity, position, attr("radius", 60), attr("duration", 10),
-                           attr("damage_per_second_lightning", 0), life);
-    if (auto* deployed = profile(ground)) {
-      deployed->owner = owner;
+    // Keep the ground web away from walls and map edges; its larger radius
+    // must fit even when the flying petal landed on the boundary.
+    const auto ground_radius = attr("radius", 60);
+    const core::QuadTree terrain_only(map_->bounds());
+    if (const auto placed = free_near(position, ground_radius, {}, &terrain_only, false)) {
+      const auto ground =
+          spawn_ground_petal(kind, rarity, *placed, ground_radius, attr("duration", 10),
+                             attr("damage_per_second_lightning", 0), life);
+      if (auto* deployed = profile(ground)) {
+        deployed->owner = owner;
+      }
     }
   }
   if (value->health <= 0 && ability.defined && ability.ability == PetalAbility::explode_on_break) {

@@ -1580,23 +1580,33 @@ void garden_neutral_rarity_and_motion() {
       check(((instance->view(mob)->mob_state & 1) != 0) == retaliates,
             "Bee/Ladybug retaliate at Rare+, Garden Centipede at Epic+");
       double peak = 0;
+      const auto flee_start = instance->bodies().find(mob)->position;
+      const auto away = core::normalized_or(
+          flee_start - instance->bodies().find(flower)->position, {}, 1e-9);
       for (int tick = 0; tick < 8; ++tick) {
         const auto before = instance->bodies().find(mob)->position;
         const auto target_direction =
             core::normalized_or(instance->bodies().find(flower)->position - before, {}, 1e-9);
         step(*instance, 1);
-        peak = std::max(peak, (instance->bodies().find(mob)->position - before).length() / .05);
+        const auto displacement = instance->bodies().find(mob)->position - before;
+        peak = std::max(peak, displacement.length() / .05);
         if (retaliates && kind != w::Mob::bee) {
           check(instance->bodies().find(mob)->facing.dot(target_direction) > .999999,
                 "direct retaliation faces the current flower before moving");
         }
       }
+      const auto away_dot =
+          (instance->bodies().find(mob)->position - flee_start).dot(away);
       if (retaliates) {
         check(kind == w::Mob::bee ? peak > 350 && peak <= 500 : std::abs(peak - 300) < .1,
               "provoked Bee uses the500 drive; Ladybug and Garden Centipede sustain300");
       } else {
         const double idle = kind == w::Mob::bee ? 125 : kind == w::Mob::ladybug ? 120 : 25;
-        check(peak <= idle + .1, "low-rarity ordinary damage does not enable chase speed");
+        check(peak > idle + .1 && away_dot > 0,
+              "low-rarity ordinary damage retreats from the attacker without chasing: " +
+                  std::string(w::mob_sid(kind)) + " rarity=" + std::to_string(int(rarity)) +
+                  " peak=" + std::to_string(peak) + " idle=" + std::to_string(idle) +
+                  " away_dot=" + std::to_string(away_dot));
       }
     }
   }
@@ -2502,12 +2512,19 @@ void desert_centipede_targeting_and_combat_burrow() {
     step(*fighting, 1);
     check(fighting->view(target)->mob_state & 1,
           "a surfaced Desert head or promoted body retaliates against damage");
+    bool buried = false;
+    bool resurfaced = false;
     for (int tick = 0; tick < 240; ++tick) {
       fighting->bodies().find(target)->position = {3500, 3000};
       step(*fighting, 1);
-      check(!(fighting->view(target)->effect_flags & 8),
-            "a provoked Desert head or promoted body stays above ground throughout combat");
+      if (fighting->view(target)->effect_flags & 8) {
+        buried = true;
+      } else if (buried) {
+        resurfaced = true;
+      }
     }
+    check(buried && resurfaced,
+          "a provoked Desert head or promoted body burrows and resurfaces in combat");
   }
 }
 
@@ -2698,7 +2715,7 @@ void pursuit_arrival_and_wall_reversal() {
   auto wall = calibration_world();
   wall->enqueue_loadout(player(*wall).account, {});
   step(*wall, 1);
-  const auto head = wall->spawn_mob(w::Mob::centipede_desert, {3000, 3000}, 18, 1e9);
+  const auto head = wall->spawn_mob(w::Mob::centipede_desert, {3500, 3000}, 18, 1e9);
   step(*wall, 1);
   auto* head_body = wall->bodies().find(head);
   const auto heading = head_body->facing;
@@ -2711,7 +2728,9 @@ void pursuit_arrival_and_wall_reversal() {
                                           : core::Vec2{3000, boundary};
   head_body->position = on_wall;
   wall->bodies().find(player(*wall).body)->position = on_wall + normal * 400;
-  for (int tick = 0; tick < 30; ++tick) step(*wall, 1);
+  for (int tick = 0; tick < 30; ++tick) {
+    step(*wall, 1);
+  }
   check((wall->bodies().find(head)->position - on_wall).dot(normal) > 100,
         "an inertial wandering Centipede reverses once and leaves the wall: " +
             std::to_string((wall->bodies().find(head)->position - on_wall).dot(normal)));

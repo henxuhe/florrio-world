@@ -296,8 +296,9 @@ InteractionRules::damage_contact(Source role, const sim::Body& body, const Entit
               (priority(source) == priority(target) && other.id < body.id))) {
     return {};
   }
-  if (orbiting(source) && source.petal == Petal::lightning && target.kind != EntityKind::mob &&
-      target.kind != EntityKind::player &&
+  if (orbiting(source) &&
+      (source.petal == Petal::lightning || source.petal == Petal::mjolnir) &&
+      target.kind != EntityKind::mob && target.kind != EntityKind::player &&
       !(target.kind == EntityKind::petal &&
         (target.petal == Petal::moon || target.petal == Petal::wax))) {
     return {};

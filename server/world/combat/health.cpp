@@ -135,8 +135,7 @@ void WorldInstance::HealthPass::resolve_hit(Hit hit) {
   if (victim.kind == EntityKind::npc) return;
   // Death is settled after all hits, including queued healing and lifesteal.
   // Only a rescue or respawn may restore a flower after a lethal hit.
-  if (victim.kind == EntityKind::player &&
-      (victim.health <= 0 || victim.status.undead(world.elapsed_))) {
+  if (victim.kind == EntityKind::player && victim.health <= 0) {
     return;
   }
   if (victim.kind == EntityKind::player && change.amount < 0 &&
@@ -373,6 +372,10 @@ void WorldInstance::apply_vampirism_heal(core::LifeId life, double raw_heal,
 
 void WorldInstance::HealthPass::heal(Hit hit) {
   auto [change, body, victim] = hit;
+  // Bandage's undead state prevents all healing.
+  if (victim.kind == EntityKind::player && victim.status.undead(world.elapsed_)) {
+    return;
+  }
   const double heal = change.amount * std::clamp(1.0 - victim.status.heal_reduction, 0.0, 1.0);
   const double before = victim.health;
   victim.health = std::clamp(before + heal, 0.0, victim.max_health);

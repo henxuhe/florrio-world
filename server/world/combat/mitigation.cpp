@@ -212,8 +212,11 @@ double WorldInstance::HealthPass::mitigate_player_hit(Hit hit, double amount) {
     world.apply_petal_on_hit(body.life);
   }
   // Salt reflects a share of incoming enemy damage before mitigation.
+  // Bandage's undead state delays all damage, so Salt does not reflect then.
   const auto equipped = world.petal_indices(body.life);
+  const bool bandage_undead = victim.kind == EntityKind::player && victim.status.undead(world.elapsed_);
   for (const auto i : equipped) {
+    if (bandage_undead) break;
     const auto& slot = world.petal_slots_[i];
     if (slot.kind != Petal::salt || !world.petal_enabled(slot)) {
       continue;
@@ -250,6 +253,7 @@ double WorldInstance::HealthPass::mitigate_player_hit(Hit hit, double amount) {
     reflect.amount = -amount * fraction;
     reflect.armor_pierce = 1.0;
     reflect.cause = DamageCause::salt_reflect;
+    reflect.kind = change.kind;
     followups.push_back(reflect);
     world.record(event::DamageReflected{amount * fraction,
                    {change.attacker, change.owner, change.attacker_life}},
@@ -269,7 +273,8 @@ double WorldInstance::HealthPass::mitigate_player_hit(Hit hit, double amount) {
     if (!petal_body || !petal_profile_value || petal_profile_value->health <= 0) {
       continue;
     }
-    if (sponge_repayment || change.kind == DamageKind::poison || change.cause == DamageCause::salt_reflect) {
+    if (sponge_repayment || change.kind == DamageKind::poison ||
+        change.cause == DamageCause::salt_reflect || change.psionic_shared) {
       continue;
     }
     const auto* rules = world.definition_for_rarity(slot.kind, slot.rarity);

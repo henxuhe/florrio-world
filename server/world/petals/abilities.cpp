@@ -61,10 +61,17 @@ void WorldInstance::apply_ability(PetalAction& action) {
       // anchor while retaining its orbit velocity; defending drops it gently
       // in place with only retained orbit inertia instead of flinging it away.
       // LOCAL-FIT: 2200 is the radial impulse fit, not a decoded constant.
+      // The orbit point can extend past a wall or the map edge. Start the
+      // flight from the owner's valid position and keep it on the same side.
+      const auto desired = body->position;
+      core::Vec2 outward{std::cos(slot.phase), std::sin(slot.phase)};
+      if (action.anchor_body) {
+        const auto anchor = action.anchor_body->position;
+        body->position = map_->resolve_move(anchor, desired - anchor, value->radius);
+        outward = core::normalized_or(desired - anchor, outward, 1e-9);
+      }
       value->velocity = value->orbit_velocity * 1000;
       if (player->attack) {
-        const auto outward = core::normalized_or(body->position - action.anchor_body->position,
-                                                 {std::cos(slot.phase), std::sin(slot.phase)}, 1e-9);
         value->velocity += outward * behavior_value.param("launchImpulse", 2200);
       }
       value->web_flight = true;

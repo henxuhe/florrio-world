@@ -288,9 +288,13 @@ void prices_and_atomic_purchase(const std::filesystem::path& path, const world::
           "Inventory overflow must be rejected before Stars are charged");
 
   store::ShopOffer magic;
+  const auto orb_type = world::client_petal(world::Petal::orb);
   for (const auto& petal : catalog.petals()) {
     const store::ShopOffer candidate{world::client_petal(petal.kind), 4, 0};
-    if (petal.magic && store::shop_price(candidate, rules)) { magic = candidate; break; }
+    if (petal.magic && candidate.type != orb_type && store::shop_price(candidate, rules)) {
+      magic = candidate;
+      break;
+    }
   }
   require(magic.type != 0, "The authoritative catalog must expose a shoppable magic petal");
   set_offer(fixture, magic);
@@ -299,9 +303,17 @@ void prices_and_atomic_purchase(const std::filesystem::path& path, const world::
   require(guests.buy_shop_petal(account, "no-mana", magic, rules, 1000).error == "mana-orb-required" &&
               guests.stars(account) == balance,
           "Magic petals require a Mana Orb without charging an ineligible account");
-  require(guests.pickup(account, "mana-orb", 81, 0, 1).committed &&
-              guests.buy_shop_petal(account, "with-mana", magic, rules, 1000).success &&
-              guests.stars(account) == balance - store::shop_price(magic, rules),
+  const store::ShopOffer orb_offer{orb_type, 0, 0};
+  set_offer(fixture, orb_offer);
+  require(store::shop_price(orb_offer, rules) > 0 &&
+              guests.buy_shop_petal(account, "first-orb", orb_offer, rules, 1000).success &&
+              count(guests, account, orb_offer) == 1 &&
+              guests.stars(account) == balance - store::shop_price(orb_offer, rules),
+          "The first Mana Orb must be purchasable without already owning one");
+  set_offer(fixture, magic);
+  require(guests.buy_shop_petal(account, "with-mana", magic, rules, 1000).success &&
+              guests.stars(account) ==
+                  balance - store::shop_price(orb_offer, rules) - store::shop_price(magic, rules),
           "Owning a Mana Orb must permit a magic-petal purchase");
   store::Guests reopened(path);
   require(reopened.stars(account) == guests.stars(account) &&

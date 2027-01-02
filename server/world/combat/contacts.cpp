@@ -11,6 +11,7 @@
 namespace florr::world {
 
 void WorldInstance::resolve_contacts(double dt, const TickTasks& tasks) {
+  spent_projectile_sources_.clear();
   std::optional<EntityQuery> lightning_targets(std::in_place, *this);
   InteractionRules interactions(*this);
   using Role = InteractionRules::Source;
@@ -291,6 +292,11 @@ void WorldInstance::resolve_contacts(double dt, const TickTasks& tasks) {
       hit.slow_seconds = first_profile->slow_seconds;
       hit.slow_electric = first_profile->slow_electric;
       hit.slow_rarity = first_profile->rarity;
+      if (first_profile->petal == Petal::pincer && hit.slow_seconds > 0) {
+        const int gap = static_cast<int>(client_rarity(second_profile->rarity)) -
+                        static_cast<int>(client_rarity(first_profile->rarity));
+        hit.slow_factor = gap <= -1 ? 0.1 : (gap == 0 ? 0.2 : 0.575);
+      }
       hit.armor_debuff = first_profile->armor_debuff_on_hit;
       hit.armor_debuff_seconds = first_profile->armor_debuff_seconds;
       hit.armor_debuff_stacks = first_profile->armor_debuff_stacks;
@@ -381,6 +387,11 @@ void WorldInstance::resolve_contacts(double dt, const TickTasks& tasks) {
             retaliation.slow_seconds = second_profile->slow_seconds;
             retaliation.slow_electric = second_profile->slow_electric;
             retaliation.slow_rarity = second_profile->rarity;
+            if (second_profile->petal == Petal::pincer && retaliation.slow_seconds > 0) {
+              const int gap = static_cast<int>(client_rarity(first_profile->rarity)) -
+                              static_cast<int>(client_rarity(second_profile->rarity));
+              retaliation.slow_factor = gap <= -1 ? 0.1 : (gap == 0 ? 0.2 : 0.575);
+            }
             retaliation.armor_debuff = second_profile->armor_debuff_on_hit;
             retaliation.armor_debuff_seconds = second_profile->armor_debuff_seconds;
             retaliation.armor_debuff_stacks = second_profile->armor_debuff_stacks;
@@ -484,6 +495,9 @@ void WorldInstance::resolve_contacts(double dt, const TickTasks& tasks) {
         // Chain lightning travels from the impact.
         // The hit target already queued its own damage above.
       }
+    }
+    if (value && value->projectile_source.valid()) {
+      spent_projectile_sources_[entity] = value->projectile_source;
     }
     erase_entity(entity);
   }

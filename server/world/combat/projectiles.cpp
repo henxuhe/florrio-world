@@ -89,6 +89,10 @@ void WorldInstance::update_projectiles(double dt, const TickTasks& tasks) {
       if (!other_profile || other_profile->health <= 0 || mob_underground(other->id)) {
         return false;
       }
+      if (other_profile->kind == EntityKind::mob &&
+          behavior(other_profile->mob).mechanic("invulnerable", 0) != 0) {
+        return false;
+      }
       if (!interactions.can_target(source, *other_profile, Attack::direct)) {
         return false;
       }
@@ -128,7 +132,10 @@ void WorldInstance::update_projectiles(double dt, const TickTasks& tasks) {
                petal_enabled(antenna) && !petals_disabled(antenna.owner_life, antenna.kind);
       });
     }
-    if (!value->homing || !value->owner_life.valid() || needs_live_positions(*value)) continue;
+    if (!value->homing || !value->owner_life.valid() || value->petal == Petal::mecha_missile ||
+        needs_live_positions(*value)) {
+      continue;
+    }
     const auto* owner = players_.find_life(value->owner_life);
     const auto* owner_body =
         owner && owner->phase == sim::PlayerPhase::alive ? store_.find(owner->body) : nullptr;
@@ -164,7 +171,10 @@ void WorldInstance::update_projectiles(double dt, const TickTasks& tasks) {
         flight.end = End::landed;
       } else {
         value.previous_position = body->position;
-        body->position += value.velocity * damped_travel;
+        // The flying petal keeps its own collision radius; the larger ground
+        // web radius is applied when it settles.
+        body->position =
+            map_->resolve_move(body->position, value.velocity * damped_travel, value.radius);
         value.velocity = next_velocity;
       }
       return;
@@ -237,7 +247,10 @@ void WorldInstance::update_projectiles(double dt, const TickTasks& tasks) {
       const auto* owner_body =
           owner && owner->phase == sim::PlayerPhase::alive ? store_.find(owner->body) : nullptr;
       const auto anchor = owner_body && owner_body->alive ? owner_body->position : body->position;
-      if (can_use_cache && owner_body && owner_body->alive) {
+      if (value.petal == Petal::mecha_missile) {
+        // Mecha Missiles home on the nearest enemy to the missile itself.
+        best = search_homing_at(value, body->id, body->position, body->position, search_range);
+      } else if (can_use_cache && owner_body && owner_body->alive) {
         const HomingCacheKey key{value.owner_life,
                                  static_cast<std::int64_t>(std::llround(search_range * 100.0))};
         if (const auto it = anchor_homing_cache.find(key); it != anchor_homing_cache.end()) {
@@ -246,7 +259,8 @@ void WorldInstance::update_projectiles(double dt, const TickTasks& tasks) {
       } else {
         best = search_homing_at(value, body->id, anchor, anchor, search_range);
       }
-      if (!best && (anchor - body->position).squared_length() > 1.0) {
+      if (value.petal != Petal::mecha_missile && !best &&
+          (anchor - body->position).squared_length() > 1.0) {
         best = search_homing_at(value, body->id, body->position, anchor, search_range);
       }
       if (best) {
