@@ -534,7 +534,7 @@
       i32.lt_u
       br_if $init_ctrls
     end
-    ;; Initialize 7 native UiControl instances (+18432..+22911) for Credits Server Guide link buttons
+    ;; Initialize 8 native UiControl instances (+18432..+23551) for Credits Server Guide + GitHub buttons
     i32.const 0
     local.set $i
     loop $init_guide_ctrls
@@ -550,7 +550,7 @@
       i32.const 1
       i32.add
       local.tee $i
-      i32.const 7
+      i32.const 8
       i32.lt_u
       br_if $init_guide_ctrls
     end
@@ -5645,11 +5645,14 @@
     local.get $reader
     local.get $pos
     i32.store offset=8)
-  ;; Draw native scrollable "服务器指引" section inside Settings -> Credits right below the GitHub button.
-  ;; Uses 7 native UiControls (+18432..+22911) and 16 native StyledTexts (+22912..+23935) in $g_world_ui_bridge_ptr.
+  ;; Draw native scrollable multi-language Server Guide (+ GitHub at bottom) as the sole Settings -> Credits content.
+  ;; Uses 8 native UiControls (+18432..+23551) and 18 native StyledTexts (+24064..+25215) in $g_world_ui_bridge_ptr.
+  ;; Static pointer tables in 20_data.wat: urls=11829096 (8*u32), locales=11829128 (7*10*u32).
   (func $f_world_draw_credits_server_guide (type $t32) (param $ctx i32) (param $start_y f32) (param $col_w f32) (param $clip_min_y f32) (param $clip_max_y f32)
     (local $bridge i32) (local $frame i32) (local $i i32) (local $ctrl i32) (local $st i32)
-    (local $url_ptr i32) (local $ctx_alpha f64)
+    (local $url_ptr i32) (local $locale i32) (local $lptr i32) (local $llen i32) (local $flag i32)
+    (local $c0 i32) (local $c1 i32) (local $c3 i32) (local $c4 i32) (local $ltab i32)
+    (local $ctx_alpha f64)
     (local $saved0 i64) (local $saved8 i64) (local $saved16 i64)
     (local $btn_w f32) (local $btn_x f32) (local $btn_y f32) (local $hit_top f32) (local $hit_bot f32)
     (local $tw f32)
@@ -5663,38 +5666,219 @@
     end
     call $f_world_ui_bridge_ptr
     local.set $bridge
-    ;; One-time lazy init of the 16 StyledTexts for title, open-source note, and 7 link label+url pairs
+    ;; Detect active client locale (0=en, 1=ja, 2=pt, 3=ru, 4=vi, 5=zh_CN, 6=zh_TW) from 5989556/5989568
+    i32.const 0
+    local.set $locale
+    i32.const 5989568
+    i32.load8_u
+    if $lang_ready
+      i32.const 5989567
+      i32.load8_s
+      local.tee $flag
+      i32.const 0
+      i32.lt_s
+      if $long_lang
+        i32.const 5989556
+        i32.load
+        local.set $lptr
+        i32.const 5989560
+        i32.load
+        local.set $llen
+      else
+        i32.const 5989556
+        local.set $lptr
+        local.get $flag
+        local.set $llen
+      end
+      local.get $llen
+      i32.const 2
+      i32.ge_u
+      local.get $lptr
+      i32.const 0
+      i32.ne
+      i32.and
+      if $chk_lang
+        local.get $lptr
+        i32.load8_u offset=0
+        i32.const 32
+        i32.or
+        local.set $c0
+        local.get $lptr
+        i32.load8_u offset=1
+        i32.const 32
+        i32.or
+        local.set $c1
+        local.get $c0
+        i32.const 106 ;; 'j'
+        i32.eq
+        local.get $c1
+        i32.const 97 ;; 'a'
+        i32.eq
+        i32.and
+        if $is_ja
+          i32.const 1
+          local.set $locale
+        else
+          local.get $c0
+          i32.const 112 ;; 'p'
+          i32.eq
+          local.get $c1
+          i32.const 116 ;; 't'
+          i32.eq
+          i32.and
+          if $is_pt
+            i32.const 2
+            local.set $locale
+          else
+            local.get $c0
+            i32.const 114 ;; 'r'
+            i32.eq
+            local.get $c1
+            i32.const 117 ;; 'u'
+            i32.eq
+            i32.and
+            if $is_ru
+              i32.const 3
+              local.set $locale
+            else
+              local.get $c0
+              i32.const 118 ;; 'v'
+              i32.eq
+              local.get $c1
+              i32.const 105 ;; 'i'
+              i32.eq
+              i32.and
+              if $is_vi
+                i32.const 4
+                local.set $locale
+              else
+                local.get $c0
+                i32.const 122 ;; 'z'
+                i32.eq
+                local.get $c1
+                i32.const 104 ;; 'h'
+                i32.eq
+                i32.and
+                if $is_zh
+                  i32.const 5
+                  local.set $locale
+                  local.get $llen
+                  i32.const 5
+                  i32.ge_u
+                  if $chk_zh_region
+                    local.get $lptr
+                    i32.load8_u offset=3
+                    i32.const 32
+                    i32.or
+                    local.set $c3
+                    local.get $lptr
+                    i32.load8_u offset=4
+                    i32.const 32
+                    i32.or
+                    local.set $c4
+                    local.get $c3
+                    i32.const 116 ;; 't'
+                    i32.eq
+                    local.get $c4
+                    i32.const 119 ;; 'w'
+                    i32.eq
+                    i32.and
+                    local.get $c3
+                    i32.const 104 ;; 'h'
+                    i32.eq
+                    local.get $c4
+                    i32.const 107 ;; 'k'
+                    i32.eq
+                    i32.and
+                    i32.or
+                    if $is_zh_tw_hk
+                      i32.const 6
+                      local.set $locale
+                    else
+                      local.get $llen
+                      i32.const 7
+                      i32.ge_u
+                      if $chk_zh_hant
+                        local.get $c3
+                        i32.const 104 ;; 'h'
+                        i32.eq
+                        local.get $c4
+                        i32.const 97 ;; 'a'
+                        i32.eq
+                        i32.and
+                        local.get $lptr
+                        i32.load8_u offset=5
+                        i32.const 32
+                        i32.or
+                        i32.const 110 ;; 'n'
+                        i32.eq
+                        i32.and
+                        local.get $lptr
+                        i32.load8_u offset=6
+                        i32.const 32
+                        i32.or
+                        i32.const 116 ;; 't'
+                        i32.eq
+                        i32.and
+                        if $is_zh_hant
+                          i32.const 6
+                          local.set $locale
+                        end
+                      end
+                    end
+                  end
+                end
+              end
+            end
+          end
+        end
+      end
+    end
+    ;; Lazy init / re-init StyledTexts whenever locale changes (stored as locale + 1 at bridge+18244)
     local.get $bridge
     i32.load8_u offset=18244
-    i32.eqz
+    local.get $locale
+    i32.const 1
+    i32.add
+    i32.ne
     if $init_texts
-      local.get $bridge
-      i32.const 22912
+      i32.const 11829128
+      local.get $locale
+      i32.const 40
+      i32.mul
       i32.add
-      i32.const 11827404 ;; "服务器指引"
+      local.set $ltab
+      local.get $bridge
+      i32.const 24064
+      i32.add
+      local.get $ltab
+      i32.load offset=0
       i32.const 16777215 ;; #ffffff
       f32.const 18.0
       call $f_world_ui_set_styled_text
       local.get $bridge
-      i32.const 22976
+      i32.const 24128
       i32.add
-      i32.const 11827420 ;; "本游戏为 florr.io 复刻，完全开源于 GitHub"
+      local.get $ltab
+      i32.load offset=4
       i32.const 15395562 ;; #eaeaea
-      f32.const 12.5
+      f32.const 12.0
       call $f_world_ui_set_styled_text
       i32.const 0
       local.set $i
       loop $init_link_st
         local.get $bridge
-        i32.const 23040
+        i32.const 24192
         i32.add
         local.get $i
         i32.const 64
         i32.mul
         i32.add
-        i32.const 11827808
+        local.get $ltab
+        i32.const 8
+        i32.add
         local.get $i
-        i32.const 3
+        i32.const 2
         i32.shl
         i32.add
         i32.load
@@ -5702,31 +5886,33 @@
         f32.const 14.0
         call $f_world_ui_set_styled_text
         local.get $bridge
-        i32.const 23488
+        i32.const 24704
         i32.add
         local.get $i
         i32.const 64
         i32.mul
         i32.add
-        i32.const 11827812
+        i32.const 11829096
         local.get $i
-        i32.const 3
+        i32.const 2
         i32.shl
         i32.add
         i32.load
-        i32.const 16772828 ;; #dceeff (little-endian RGB: dc ee ff -> 0xffeecd? wait: R=220,G=238,B=255 -> 220 + 238*256 + 255*65536 = 16772828)
+        i32.const 16772828 ;; #dceeff
         f32.const 11.0
         call $f_world_ui_set_styled_text
         local.get $i
         i32.const 1
         i32.add
         local.tee $i
-        i32.const 7
+        i32.const 8
         i32.lt_u
         br_if $init_link_st
       end
       local.get $bridge
+      local.get $locale
       i32.const 1
+      i32.add
       i32.store8 offset=18244
     end
     ;; Save transform and allocate scratch stack frame (512B)
@@ -5748,21 +5934,21 @@
     local.get $frame
     i32.const 11184810
     i32.store offset=464
-    ;; Draw section title "服务器指引" at start_y + 10.0
+    ;; Draw localized section title at start_y + 8.0
     local.get $start_y
-    f32.const 36.0
+    f32.const 34.0
     f32.add
     local.get $clip_min_y
     f32.gt
     local.get $start_y
-    f32.const 10.0
+    f32.const 8.0
     f32.add
     local.get $clip_max_y
     f32.lt
     i32.and
     if $draw_title
       local.get $bridge
-      i32.const 22912
+      i32.const 24064
       i32.add
       local.tee $st
       call $f0389_measureTextWidthCached
@@ -5776,7 +5962,7 @@
       f32.const 0.5
       f32.mul
       local.get $start_y
-      f32.const 10.0
+      f32.const 8.0
       f32.add
       call $f_world_ui_translate_ctx
       local.get $st
@@ -5799,7 +5985,7 @@
     f32.mul
     local.set $btn_x
     drop
-    ;; Draw 7 clickable native link buttons
+    ;; Draw 8 clickable native link buttons (7 Server Guide links + GitHub at bottom)
     i32.const 0
     local.set $i
     loop $link_loop
@@ -5830,9 +6016,9 @@
         i32.or
         i32.eqz
         br_if $no_click
-        i32.const 11827812
+        i32.const 11829096
         local.get $i
-        i32.const 3
+        i32.const 2
         i32.shl
         i32.add
         i32.load
@@ -5849,11 +6035,11 @@
         drop
       end
       local.get $start_y
-      f32.const 40.0
+      f32.const 38.0
       f32.add
       local.get $i
       f32.convert_i32_u
-      f32.const 52.0
+      f32.const 50.0
       f32.mul
       f32.add
       local.tee $btn_y
@@ -5919,7 +6105,7 @@
         end
         ;; Draw centered link label (14px #ffffff)
         local.get $bridge
-        i32.const 23040
+        i32.const 24192
         i32.add
         local.get $i
         i32.const 64
@@ -5956,7 +6142,7 @@
         call $f0401_drawStyledText
         ;; Draw centered URL subtitle (11px #dceeff)
         local.get $bridge
-        i32.const 23488
+        i32.const 24704
         i32.add
         local.get $i
         i32.const 64
@@ -5996,25 +6182,25 @@
       i32.const 1
       i32.add
       local.tee $i
-      i32.const 7
+      i32.const 8
       i32.lt_u
       br_if $link_loop
     end
-    ;; Draw open-source footer note at start_y + 408.0
+    ;; Draw localized open-source footer note at start_y + 442.0
     local.get $start_y
-    f32.const 430.0
+    f32.const 464.0
     f32.add
     local.get $clip_min_y
     f32.gt
     local.get $start_y
-    f32.const 408.0
+    f32.const 442.0
     f32.add
     local.get $clip_max_y
     f32.lt
     i32.and
     if $draw_note
       local.get $bridge
-      i32.const 22976
+      i32.const 24128
       i32.add
       local.tee $st
       call $f0389_measureTextWidthCached
@@ -6037,7 +6223,7 @@
       f32.const 0.5
       f32.mul
       local.get $start_y
-      f32.const 408.0
+      f32.const 442.0
       f32.add
       call $f_world_ui_translate_ctx
       local.get $st

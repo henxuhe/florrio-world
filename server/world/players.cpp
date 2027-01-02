@@ -887,13 +887,17 @@ void WorldInstance::update_knockback(double dt, const TickTasks& tasks) {
       }
     } else {
       const auto travel = value.knockback * ((drag_scale - retention * drag_scale) / 1000);
-      if (value.bubble_bounce && !ground_uranium && travel.squared_length() > 1e-12) {
+      const double wall_bounce = tick_tuning_.bubble_wall_bounce;
+      if (value.bubble_bounce && wall_bounce > 1e-9 && !ground_uranium &&
+          travel.squared_length() > 1e-12) {
         const bool mob_walls = value.kind == EntityKind::mob || value.petal == Petal::moon ||
                                value.petal == Petal::wax;
-        const auto bounce = map_->resolve_bounce(before, travel, value.radius, mob_walls);
+        const auto bounce =
+            map_->resolve_bounce(before, travel, value.radius, mob_walls, wall_bounce);
         body->position = bounce.position;
         if (bounce.bounced) {
-          value.knockback = bounce.direction * (value.knockback.length() * retention * 0.85);
+          value.knockback =
+              bounce.direction * (value.knockback.length() * retention * bounce.speed_scale);
         } else {
           value.knockback = value.knockback * retention;
         }

@@ -215,6 +215,7 @@ test(
           playerRestitution: 0.2,
           playerBaseKick: 60,
           playerPlayerKick: 0,
+          bubbleWallBounce: 0.5,
           petalAttractionScale: 1,
           petalMaxAttractionFactor: 7.5,
           petalMassMultiplier: 3,

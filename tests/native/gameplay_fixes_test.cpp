@@ -2770,47 +2770,71 @@ void recent_gameplay_fixes_coverage() {
           "Unequipping Dead Leaf must restore live petals' base max health");
   }
 
-  // 2. Bubble bounces off walls with restitution and Eternal Bubble pops faster than Super at 55ms tick.
+  // 2. Bubble bounces off walls with configurable restitution (default 0.5) and Eternal Bubble pops faster than Super at 55ms tick.
   {
-    auto wall_map = w::GardenMap::load_from_text(R"({
-      "schema":"world.compiled-map/1","mapId":"bubble_wall","source":{"sha256":"test"},
+    const auto run_bubble_wall_bounce = [&](double restitution) {
+      auto wall_map = w::GardenMap::load_from_text(R"({
+        "schema":"world.compiled-map/1","mapId":"bubble_wall","source":{"sha256":"test"},
+        "grid":{"width":64,"height":64,"tileWidth":64},
+        "bounds":{"minX":0,"minY":0,"maxX":4096,"maxY":4096},
+        "playableRegion":{"minX":0,"minY":0,"maxX":4096,"maxY":4096},
+        "spawn":[3980,2048],"collision":[],"spawnAreas":[],"checkpoints":[],"warps":[],"respawnAreas":[]
+      })");
+      w::WorldInstance wall_world(core::WorldInstanceId(94), std::move(wall_map), 7, catalog());
+      auto tuning = wall_world.gameplay_tuning();
+      tuning.bubble_wall_bounce = restitution;
+      wall_world.set_gameplay_tuning(tuning);
+      w::Loadout loadout{};
+      loadout[0] = {w::Petal::bubble, w::Rarity::super};
+      wall_world.enqueue_loadout(core::AccountId(1), loadout);
+      wall_world.enqueue_join(core::AccountId(1), core::ConnectionId(1));
+      wall_world.enqueue_fixture("empty");
+      wall_world.step(.05);
+      const auto* wall_player = wall_world.players().find_account(core::AccountId(1));
+      check(wall_player != nullptr, "Bubble wall fixture player must join");
+      const auto flower = wall_player->body;
+      // Place bubble on the left of the flower so defending propels the flower right into x=4096 wall.
+      const auto slot_petal = wall_world.petal_slot_status(wall_player->life)[0].petals[0];
+      check(slot_petal.valid() && wall_world.bodies().find(slot_petal) != nullptr &&
+                wall_world.profile(slot_petal) != nullptr,
+            "Bubble petal must materialize before wall bounce check");
+      wall_world.bodies().find(slot_petal)->position = {3915, 2048};
+      wall_world.profile(slot_petal)->previous_position = {3915, 2048};
+      wall_world.profile(flower)->previous_position = {3980, 2048};
+      std::uint32_t seq = 1;
+      double min_vx = 0.0;
+      for (int i = 0; i < 12; ++i) {
+        const auto buttons = static_cast<std::uint8_t>(
+            sim::input_baseline_bit | (i == 0 ? sim::input_defend_bit : 0));
+        wall_world.enqueue_input(core::ConnectionId(1), wall_player->life,
+                                 {seq++, buttons, 0, 0, 255, 1});
+        wall_world.step(.05);
+        min_vx = std::min(min_vx, wall_world.profile(flower)->knockback.x);
+      }
+      return min_vx;
+    };
+    const double default_vx = run_bubble_wall_bounce(0.5);
+    const double full_vx = run_bubble_wall_bounce(1.0);
+    const double disabled_vx = run_bubble_wall_bounce(0.0);
+    check(default_vx < -100.0, "Default 0.5 Bubble wall bounce must still reflect velocity");
+    check(full_vx < default_vx * 1.6 && default_vx > full_vx * 0.65,
+          "Default 0.5 Bubble wall bounce must be roughly half of 1.0 elastic bounce");
+    check(disabled_vx >= -1e-6,
+          "Setting bubble_wall_bounce=0 must disable wall reflection");
+
+    // Verify oblique resolve_bounce preserves tangential speed and scales normal speed by restitution.
+    auto oblique_map = w::GardenMap::load_from_text(R"({
+      "schema":"world.compiled-map/1","mapId":"oblique_bounce","source":{"sha256":"test"},
       "grid":{"width":64,"height":64,"tileWidth":64},
       "bounds":{"minX":0,"minY":0,"maxX":4096,"maxY":4096},
       "playableRegion":{"minX":0,"minY":0,"maxX":4096,"maxY":4096},
-      "spawn":[3980,2048],"collision":[],"spawnAreas":[],"checkpoints":[],"warps":[],"respawnAreas":[]
+      "spawn":[2048,2048],"collision":[],"spawnAreas":[],"checkpoints":[],"warps":[],"respawnAreas":[]
     })");
-    w::WorldInstance wall_world(core::WorldInstanceId(94), std::move(wall_map), 7, catalog());
-    w::Loadout loadout{};
-    loadout[0] = {w::Petal::bubble, w::Rarity::super};
-    wall_world.enqueue_loadout(core::AccountId(1), loadout);
-    wall_world.enqueue_join(core::AccountId(1), core::ConnectionId(1));
-    wall_world.enqueue_fixture("empty");
-    wall_world.step(.05);
-    const auto* wall_player = wall_world.players().find_account(core::AccountId(1));
-    check(wall_player != nullptr, "Bubble wall fixture player must join");
-    const auto flower = wall_player->body;
-    // Place bubble on the left of the flower so defending propels the flower right into x=4096 wall.
-    const auto slot_petal = wall_world.petal_slot_status(wall_player->life)[0].petals[0];
-    check(slot_petal.valid() && wall_world.bodies().find(slot_petal) != nullptr &&
-              wall_world.profile(slot_petal) != nullptr,
-          "Bubble petal must materialize before wall bounce check");
-    wall_world.bodies().find(slot_petal)->position = {3915, 2048};
-    wall_world.profile(slot_petal)->previous_position = {3915, 2048};
-    wall_world.profile(flower)->previous_position = {3980, 2048};
-    std::uint32_t seq = 1;
-    bool bounced_left = false;
-    for (int i = 0; i < 12; ++i) {
-      wall_world.enqueue_input(
-          core::ConnectionId(1), wall_player->life,
-          {seq++, static_cast<std::uint8_t>(sim::input_baseline_bit | sim::input_defend_bit),
-           0, 0, 255, 1});
-      wall_world.step(.05);
-      if (wall_world.profile(flower)->knockback.x < -100.0) {
-        bounced_left = true;
-        break;
-      }
-    }
-    check(bounced_left, "Bubble propulsion hitting a map wall must bounce with reversed velocity");
+    const auto oblique = oblique_map.resolve_bounce({4050, 2000}, {100, 100}, 25, false, 0.5);
+    const auto reflected_vec = oblique.direction * (std::hypot(100.0, 100.0) * oblique.speed_scale);
+    check(oblique.bounced && std::abs(reflected_vec.x - (-50.0)) < 1e-3 &&
+              std::abs(reflected_vec.y - 100.0) < 1e-3,
+          "Oblique wall bounce must scale normal velocity by restitution and preserve tangent");
 
     const auto count_pops = [](w::Rarity rarity) {
       w::Loadout eq{};

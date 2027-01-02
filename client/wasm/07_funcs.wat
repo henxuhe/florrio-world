@@ -23683,46 +23683,22 @@
       local.tee $v14
       f32.store offset=20
       local.get $address4
-      local.get $address4
-      f32.load
-      f32.const 0x1.2cp+8 (;=300;)
-      f32.max
+      f32.const 330.0
       f32.store
       local.get $address4
-      local.get $address4
-      f32.load offset=16
-      f32.const 0x1.2cp+8 (;=300;)
-      f32.max
+      f32.const 330.0
       f32.store offset=16
       local.get $address4
-      local.get $address4
-      f32.load offset=8
-      f32.const 0x1.2cp+8 (;=300;)
-      f32.max
+      f32.const 330.0
       f32.store offset=8
       local.get $address4
-      local.get $v14
-      local.get $address4
-      f32.load offset=4
-      f32.add
-      f32.const 440.0
-      f32.add
+      f32.const 470.0
       f32.store offset=4
       local.get $address4
-      local.get $v12
-      local.get $address4
-      f32.load offset=20
-      f32.add
-      f32.const 440.0
-      f32.add
+      f32.const 470.0
       f32.store offset=20
       local.get $address4
-      local.get $v13
-      local.get $address4
-      f32.load offset=12
-      f32.add
-      f32.const 440.0
-      f32.add
+      f32.const 470.0
       f32.store offset=12
       local.get $address5
       local.get $address5

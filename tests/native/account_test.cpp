@@ -497,6 +497,7 @@ void spawn_area_settings_migration(const std::filesystem::path& path) {
   auto tuning = reopened.world_settings(false).gameplay_tuning;
   tuning.crown_summon_rarity = 7;
   tuning.player_restitution = 0.15;
+  tuning.bubble_wall_bounce = 0.35;
   tuning.spawn_zone_overrides["rock-area"] = {std::nullopt, 9u, 12.0, 5.0};
   require(reopened.admin_update_settings(
               admin, reopened.world_settings(false).version, true, 3, std::nullopt, std::nullopt,
@@ -513,6 +514,7 @@ void spawn_area_settings_migration(const std::filesystem::path& path) {
   const auto loaded_gt = reloaded.world_settings(false).gameplay_tuning;
   require(loaded_gt.crown_summon_rarity == 7 &&
               std::abs(loaded_gt.player_restitution - 0.15) < 1e-9 &&
+              std::abs(loaded_gt.bubble_wall_bounce - 0.35) < 1e-9 &&
               loaded_gt.spawn_zone_overrides.contains("rock-area") &&
               loaded_gt.spawn_zone_overrides.at("rock-area").capacity_override == 9u &&
               loaded_gt.spawn_zone_overrides.at("rock-area").extra_spawn_delay == 12.0 &&

@@ -1152,15 +1152,17 @@ core::Vec2 GardenMap::resolve_movement(core::Vec2 from, core::Vec2 delta, double
 }
 
 GardenMap::BounceResult GardenMap::resolve_bounce(core::Vec2 from, core::Vec2 delta,
-                                                  double radius, bool mob_walls) const {
+                                                  double radius, bool mob_walls,
+                                                  double restitution) const {
   const auto initial_direction = core::normalized_or(delta, {1, 0}, 1e-9);
+  const double bounce_e = std::isfinite(restitution) ? std::clamp(restitution, 0.0, 1.5) : 1.0;
   if (delta == core::Vec2{} || !std::isfinite(radius) || radius < 0) {
-    return {from, initial_direction, false};
+    return {from, initial_direction, 1.0, false};
   }
   const double total_length = delta.length();
   const auto target = from + delta;
   if (!(total_length > 0) || !std::isfinite(total_length) || !target.finite()) {
-    return {from, initial_direction, false};
+    return {from, initial_direction, 1.0, false};
   }
   const auto extra_wall_hits = [&](const std::vector<CollisionShape>& shapes, core::Vec2 start,
                                    core::Vec2 end, bool swept) {
@@ -1194,7 +1196,7 @@ GardenMap::BounceResult GardenMap::resolve_bounce(core::Vec2 from, core::Vec2 de
       }) &&
       !extra_wall_hits(shortcuts_, from, target, true) &&
       !extra_wall_hits(disabled_petals_, from, target, true)) {
-    return {target, initial_direction, false};
+    return {target, initial_direction, 1.0, false};
   }
   const auto opposing_normal = [&](core::Vec2 pos, double tolerance, core::Vec2 dir) {
     core::Vec2 sum{};
@@ -1245,7 +1247,8 @@ GardenMap::BounceResult GardenMap::resolve_bounce(core::Vec2 from, core::Vec2 de
 
   core::Vec2 position = from;
   auto current_dir = initial_direction;
-  double remaining = total_length;
+  double remaining_time = 1.0;
+  double speed_scale = 1.0;
   bool bounced = false;
   const bool starts_blocked = blocked(from, radius) ||
                               extra_wall_hits(shortcuts_, from, from, false) ||
@@ -1255,14 +1258,24 @@ GardenMap::BounceResult GardenMap::resolve_bounce(core::Vec2 from, core::Vec2 de
     if (normal.squared_length() > 1e-12) {
       const double inward = current_dir.dot(normal);
       if (inward < 0) {
-        current_dir = core::normalized_or(current_dir - normal * (2.0 * inward), normal, 1e-9);
+        const auto reflected = current_dir - normal * ((1.0 + bounce_e) * inward);
+        const double next_scale = reflected.length();
         bounced = true;
+        if (next_scale > 1e-9) {
+          speed_scale = next_scale;
+          current_dir = reflected * (1.0 / next_scale);
+        } else {
+          speed_scale = 0.0;
+          current_dir = normal;
+        }
       }
     }
-    return {from + current_dir * remaining, current_dir, bounced};
+    return {from + current_dir * (total_length * speed_scale), current_dir, speed_scale, bounced};
   }
-  for (int bounce = 0; bounce < 4 && remaining > 1e-6; ++bounce) {
-    const auto step_delta = current_dir * remaining;
+  for (int bounce = 0; bounce < 4 && remaining_time > 1e-6 && speed_scale > 1e-6; ++bounce) {
+    const double step_length = total_length * speed_scale * remaining_time;
+    if (!(step_length > 1e-6)) break;
+    const auto step_delta = current_dir * step_length;
     if (!path_blocked(position, position + step_delta)) {
       position += step_delta;
       break;
@@ -1277,23 +1290,33 @@ GardenMap::BounceResult GardenMap::resolve_bounce(core::Vec2 from, core::Vec2 de
         low = mid;
       }
     }
-    const double safe_low = std::max(0.0, low - 1e-5 / remaining);
+    const double safe_low = std::max(0.0, low - 1e-5 / step_length);
     position += step_delta * safe_low;
-    remaining *= (1.0 - safe_low);
-    const double probe = std::max(1e-3, remaining * (high - safe_low) + 1e-3);
+    remaining_time *= (1.0 - safe_low);
+    const double probe = std::max(1e-3, step_length * (high - safe_low) + 1e-3);
     auto normal = opposing_normal(position, probe, current_dir);
     if (normal.squared_length() <= 1e-12) {
       normal = current_dir * -1;
     }
-    const double inward = current_dir.dot(normal);
+    const auto velocity_unit = current_dir * speed_scale;
+    const double inward = velocity_unit.dot(normal);
     if (inward < 0) {
-      current_dir = core::normalized_or(current_dir - normal * (2.0 * inward), normal, 1e-9);
+      const auto reflected = velocity_unit - normal * ((1.0 + bounce_e) * inward);
+      const double next_scale = reflected.length();
       bounced = true;
+      if (next_scale > 1e-9) {
+        speed_scale = next_scale;
+        current_dir = reflected * (1.0 / next_scale);
+      } else {
+        speed_scale = 0.0;
+        current_dir = normal;
+        break;
+      }
     } else {
       break;
     }
   }
-  return {position, current_dir, bounced};
+  return {position, current_dir, speed_scale, bounced};
 }
 
 }  // namespace florr::world

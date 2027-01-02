@@ -157,12 +157,15 @@ class GardenMap {
   struct BounceResult {
     core::Vec2 position;
     core::Vec2 direction;
+    double speed_scale{1.0};
     bool bounced{};
   };
   // Advances `from` by `delta`, reflecting cleanly off solid map bounds and
   // collision shapes (used by bouncing projectiles such as Carrot and Bubble recoil).
+  // `restitution` scales only the normal velocity component on impact (1 = elastic).
   [[nodiscard]] BounceResult resolve_bounce(core::Vec2 from, core::Vec2 delta, double radius,
-                                            bool mob_walls = false) const;
+                                            bool mob_walls = false,
+                                            double restitution = 1.0) const;
 
  private:
   GardenMap() = default;
