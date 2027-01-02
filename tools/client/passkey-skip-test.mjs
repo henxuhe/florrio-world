@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { launchBrowser, observedPage } from './browser.mjs';
-import { observeNativeUi, readNativeUi, skipNativePasskey } from './native-ui.mjs';
+import { observeNativeUi, readNativeUi } from './native-ui.mjs';
 import { runtimeLayout } from './runtime-layout.mjs';
 import { startWorldHost } from './serve.mjs';
 
@@ -29,11 +29,8 @@ try {
   observed = await observedPage(browser, host.url);
   const { page } = observed;
   await observeNativeUi(page);
-  const guest = () => page.evaluate(() =>
-    performance.now() - (window.__worldProbe.labelLastSeen['Play as guest'] ?? -Infinity) < 500);
-  await until(guest, Boolean, 'native guest button');
-  await page.mouse.click(640, 397);
-  await skipNativePasskey(page);
+  await until(() => readNativeUi(page), labels =>
+    labels.some(label => label.text === 'Ready'), 'native title');
   const token = await page.evaluate(() => localStorage.cp6_player_id);
   assert.match(token, /^[0-9a-f]{64}$/);
   execFileSync('python3', ['-c',
@@ -49,9 +46,7 @@ try {
   const stages = [];
   for (let reload = 0; reload < 2; reload++) {
     await page.reload();
-    await until(guest, Boolean, 'guest button after high-level profile reload');
     const started = Date.now();
-    await page.mouse.click(640, 397);
     await until(() => readNativeUi(page), labels =>
       labels.some(label => label.text === 'Ready'), 'high-level guest reaches Ready');
     const elapsedMs = Date.now() - started;
@@ -67,8 +62,12 @@ try {
   }
   await page.mouse.click(72, 26);
   const account = await until(() => readNativeUi(page), labels =>
-    labels.some(label => label.text === 'Add a Passkey'), 'manual Passkey enrollment stays available');
-  await page.screenshot({ path: path.join(output, 'manual-enrollment.png') });
+    labels.some(label => label.text === 'Logout'), 'native account menu opens');
+  assert.ok(account.some(label => label.text === 'Account ID:'), 'account menu shows the linked ID');
+  assert.ok(!account.some(label =>
+    label.text === 'Add a Passkey' || label.text === 'Sign in with Passkey'),
+  'the current startup flow hides the Passkey controls in the account menu');
+  await page.screenshot({ path: path.join(output, 'account-menu.png') });
   let previous;
   let stable = 0;
   const logout = await until(
@@ -84,8 +83,6 @@ try {
   await page.evaluate(() => new Promise(resolve =>
     requestAnimationFrame(() => requestAnimationFrame(resolve))));
   await page.mouse.click(logout.x, logout.y, { delay: 80 });
-  await until(guest, Boolean, 'native login after account reset');
-  await page.mouse.click(640, 397);
   await until(() => readNativeUi(page), labels =>
     labels.some(label => label.text === 'Ready'), 'Ready after native account reset');
   const resetFlags = await readFlags();

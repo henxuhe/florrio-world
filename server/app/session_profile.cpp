@@ -1251,6 +1251,12 @@ bool Session::update_ban() {
   return true;
 }
 
+std::uint64_t Session::transition_clock() const {
+  const std::uint64_t world_tick = state_->world ? state_->world->tick() : 0;
+  if (sessions_.router_) return std::max(world_tick, sessions_.router_->step_count());
+  return world_tick;
+}
+
 std::string Session::select_start_map(std::uint32_t selector) {
   if (state_->playing) {
     return "map-selection-requires-home";
@@ -1267,6 +1273,20 @@ std::string Session::select_start_map(std::uint32_t selector) {
   if (!selectable_main_map(sessions_.router_, state_->world, map) ||
       !sessions_.router_->select_start_map(state_->account, map)) {
     return "map-unavailable";
+  }
+  // The router expired every queued join/leave this account had in its previous
+  // world, so the per-tick transition budget checked by Ready starts over here.
+  // Otherwise a Ready that is replaced by a home switch (Ready, leave, home,
+  // Ready in one request batch) would be rejected as "too-many-transitions".
+  // Refill the budget at most once per router step so that a select_map cannot
+  // repeatedly clear it and bypass the per-tick transition limit.
+  const auto transition = transition_clock();
+  const bool reset_used = state_->start_map_transition_reset &&
+                          state_->start_map_transition_tick == transition;
+  if (state_->world_transitions_in_tick >= 2 && !reset_used) {
+    state_->world_transitions_in_tick = 0;
+    state_->start_map_transition_tick = transition;
+    state_->start_map_transition_reset = true;
   }
   if (state_->restart_recovery_pending || state_->restart_recovery_squad_key != 0) {
     sessions_.clear_restart_recovery(state_->identity);
