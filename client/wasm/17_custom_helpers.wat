@@ -5930,15 +5930,13 @@
     i32.sub
     local.tee $frame
     global.set $g0
-    ;; Draw localized section title at start_y + 8.0
+    ;; Draw localized section title at start_y + 0.0
     local.get $start_y
-    f32.const 34.0
+    f32.const 26.0
     f32.add
     local.get $clip_min_y
     f32.gt
     local.get $start_y
-    f32.const 8.0
-    f32.add
     local.get $clip_max_y
     f32.lt
     i32.and
@@ -5958,8 +5956,6 @@
       f32.const 0.5
       f32.mul
       local.get $start_y
-      f32.const 8.0
-      f32.add
       call $f_world_ui_translate_ctx
       local.get $st
       local.get $ctx
@@ -6031,7 +6027,7 @@
         drop
       end
       local.get $start_y
-      f32.const 38.0
+      f32.const 28.0
       f32.add
       local.get $i
       f32.convert_i32_u
@@ -6186,14 +6182,14 @@
       i32.lt_u
       br_if $link_loop
     end
-    ;; Draw localized open-source footer note at start_y + 442.0
+    ;; Draw localized open-source footer note at start_y + 432.0
     local.get $start_y
-    f32.const 464.0
+    f32.const 454.0
     f32.add
     local.get $clip_min_y
     f32.gt
     local.get $start_y
-    f32.const 442.0
+    f32.const 432.0
     f32.add
     local.get $clip_max_y
     f32.lt
@@ -6223,7 +6219,7 @@
       f32.const 0.5
       f32.mul
       local.get $start_y
-      f32.const 442.0
+      f32.const 432.0
       f32.add
       call $f_world_ui_translate_ctx
       local.get $st
