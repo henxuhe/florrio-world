@@ -378,7 +378,9 @@ void WorldInstance::break_petal(core::EntityId entity, PetalBreakCause cause) {
           minion.damage = damage->second;
         }
       }
-      minion.max_health *= talent_stats(owner).summoner;
+      const auto owner_talents = talent_stats(owner);
+      minion.max_health *= owner_talents.summoner * owner_talents.summon_health_multiplier;
+      minion.damage *= owner_talents.summon_damage_multiplier;
       minion.health = minion.max_health;
       record(event::PetalSummon{summon_kind}, summoned, life, position);
     }

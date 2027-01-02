@@ -47,11 +47,16 @@ void steps(w::WorldInstance& value, unsigned count) {
   }
 }
 void definitions_and_effects() {
-  check(w::talent_definitions().size() == 111, "all 96 native and 15 custom nodes are available");
+  check(w::talent_definitions().size() == 112, "all 96 native and 16 custom nodes are available");
   check(!w::talent_definition(0), "sentinel zero slot stays absent");
-  for (std::uint32_t id : {1u, 2u, 3u, 4u, 5u, 6u, 20u, 21u, 41u, 42u, 43u, 44u, 45u, 46u, 89u}) {
-    check(w::talent_definition(id) != nullptr, "all 15 custom talent IDs are defined");
+  for (std::uint32_t id :
+       {1u, 2u, 3u, 4u, 5u, 6u, 20u, 21u, 41u, 42u, 43u, 44u, 45u, 46u, 89u, 112u}) {
+    check(w::talent_definition(id) != nullptr, "all 16 custom talent IDs are defined");
   }
+  const auto* frenzied = w::talent_definition(112);
+  check(frenzied && frenzied->sid == "frenzied_summons" && frenzied->cost == 40 &&
+            frenzied->deps == std::vector<std::uint32_t>{62},
+        "frenzied_summons sits at id=112, costs 40 TP, and requires Ultra Summoner (62)");
   w::TalentSet all;
   for (const auto& node : w::talent_definitions()) {
     check(all.insert(node.id).second, "talent IDs are unique");
@@ -78,6 +83,8 @@ void definitions_and_effects() {
         "immovable tier 3 grants 80x mob mass and 85% knockback resistance");
   check(near(effect.xp_multiplier, 2.0), "wisdom tier 4 doubles mob kill XP");
   check(near(effect.craft_save_chance, 0.50), "craftsmanship tier 2 grants 50% save chance");
+  check(near(effect.summon_health_multiplier, 0.5) && near(effect.summon_damage_multiplier, 2.0),
+        "frenzied_summons halves summon HP and doubles summon damage");
   check(near(effect.vampirism_ratio, 0.006) && near(effect.vampirism_cap_per_sec, 0.18) &&
             near(effect.vampirism_kill_heal, 0.05) && near(effect.vampirism_shield_cap, 0.20),
         "vampirism tier 2 sets lifesteal, cap, kill siphon, and overheal shield cap");
@@ -451,6 +458,117 @@ void custom_talents_gameplay() {
     v2->step(.05);
     check(v2->profile(b2)->status.shield > max_hp2 * 0.38,
           "vampirism2 overheal shield never shrinks a larger existing shield");
+  }
+  // 5. Frenzied Summons (id=112): -50% summon HP, +100% summon damage (invariant total damage)
+  {
+    const w::TalentSet ultra_summoner{27, 28, 29, 30, 31, 61, 62};
+    w::TalentSet frenzied = ultra_summoner;
+    frenzied.insert(112);
+
+    // 5a. Beetle Egg hatch (lifecycle.cpp)
+    auto hatch_stats = [&](const w::TalentSet& talents) {
+      w::Loadout loadout{};
+      loadout[0] = {w::Petal::beetle_egg, w::Rarity::ultra};
+      auto world = make_world(talents, loadout);
+      const auto life = player(*world).life;
+      const auto egg = world->petal_states()[0].entity;
+      world->profile(egg)->health = 0;
+      world->enqueue_input(core::ConnectionId(1), life,
+                           {1, sim::input_baseline_bit | sim::input_attack_bit, 0, 0, 255, 1});
+      steps(*world, 2);
+      for (const auto& entity : world->visible_entities()) {
+        if (entity.kind == w::EntityKind::mob && entity.owner == core::AccountId(1)) {
+          return std::pair{entity.max_health, world->profile(entity.id)->damage};
+        }
+      }
+      throw std::runtime_error("frenzied_summons egg did not hatch");
+    };
+    const auto [base_egg_hp, base_egg_dmg] = hatch_stats(ultra_summoner);
+    const auto [frenz_egg_hp, frenz_egg_dmg] = hatch_stats(frenzied);
+    check(near(frenz_egg_hp, base_egg_hp * 0.5) && near(frenz_egg_dmg, base_egg_dmg * 2.0) &&
+              near(frenz_egg_hp * frenz_egg_dmg, base_egg_hp * base_egg_dmg),
+          "frenzied_summons halves Egg summon HP and doubles damage while preserving total damage");
+
+    // 5b. Stick Sandstorm summon (launch.cpp)
+    auto stick_stats = [&](const w::TalentSet& talents) {
+      w::Loadout loadout{};
+      loadout[0] = {w::Petal::stick, w::Rarity::ultra};
+      auto world = make_world(talents, loadout);
+      steps(*world, 120);
+      for (const auto& entity : world->visible_entities()) {
+        if (entity.kind == w::EntityKind::mob && entity.owner == core::AccountId(1) &&
+            entity.mob == w::Mob::sandstorm) {
+          return std::pair{entity.max_health, world->profile(entity.id)->damage};
+        }
+      }
+      throw std::runtime_error("frenzied_summons stick did not summon sandstorm");
+    };
+    const auto [base_storm_hp, base_storm_dmg] = stick_stats(ultra_summoner);
+    const auto [frenz_storm_hp, frenz_storm_dmg] = stick_stats(frenzied);
+    check(near(frenz_storm_hp, base_storm_hp * 0.5) && near(frenz_storm_dmg, base_storm_dmg * 2.0),
+          "frenzied_summons halves Stick Sandstorm HP and doubles damage");
+
+    // 5c. Pharaoh Crown Mummy Beetle (launch.cpp: undead duration halved, damage doubled)
+    auto crown_stats = [&](const w::TalentSet& talents) {
+      w::Loadout loadout{};
+      loadout[0] = {w::Petal::pharaoh_crown, w::Rarity::unique};
+      auto world = make_world(talents, loadout);
+      steps(*world, 120);
+      for (const auto& entity : world->visible_entities()) {
+        if (entity.kind == w::EntityKind::mob && entity.owner == core::AccountId(1) &&
+            entity.mob == w::Mob::beetle_mummy) {
+          const auto* prof = world->profile(entity.id);
+          return std::pair{prof->status.undead_duration, prof->damage};
+        }
+      }
+      throw std::runtime_error("frenzied_summons pharaoh_crown did not summon mummy beetle");
+    };
+    const auto [base_mummy_dur, base_mummy_dmg] = crown_stats(ultra_summoner);
+    const auto [frenz_mummy_dur, frenz_mummy_dmg] = crown_stats(frenzied);
+    check(base_mummy_dur > 0.0 && near(frenz_mummy_dur, base_mummy_dur * 0.5) &&
+              near(frenz_mummy_dmg, base_mummy_dmg * 2.0),
+          "frenzied_summons halves Pharaoh Crown Mummy Beetle undead duration and doubles damage");
+  }
+  // 6. Totem & Vampirism must NOT stack or heal when players' summons attack/kill each other
+  {
+    w::Loadout p1_loadout{};
+    p1_loadout[0] = {w::Petal::totem, w::Rarity::ultra};
+    auto world = make_world({40, 46, 89}, p1_loadout);
+    world->enqueue_join(core::AccountId(2), core::ConnectionId(2));
+    world->step(.05);
+    const auto p1 = *world->players().find_account(core::AccountId(1));
+    const auto p2 = *world->players().find_account(core::AccountId(2));
+    const auto p1_pos = world->bodies().find(p1.body)->position;
+    const auto p1_max_hp = world->profile(p1.body)->max_health;
+    world->profile(p1.body)->health = p1_max_hp * 0.5;
+    const auto totem_entity = world->petal_states()[0].entity;
+    check(totem_entity.valid() && world->profile(totem_entity)->petal_counter == 0,
+          "Totem starts at zero stacks");
+
+    // Player 1 summon collides with and kills Player 2 summon (non-squad cooperative map)
+    const auto s1 = world->spawn_mob(w::Mob::beetle, p1_pos + core::Vec2{260, 0}, 25, 10000);
+    world->profile(s1)->owner = core::AccountId(1);
+    world->profile(s1)->owner_life = p1.life;
+    world->profile(s1)->damage = 5000;
+    const auto s2 = world->spawn_mob(w::Mob::ant_soldier, p1_pos + core::Vec2{270, 0}, 20, 10);
+    world->profile(s2)->owner = core::AccountId(2);
+    world->profile(s2)->owner_life = p2.life;
+    world->profile(s2)->damage = 0;
+    steps(*world, 2);
+    check(!world->profile(s2), "Player 1 summon kills Player 2 summon");
+    check(world->profile(totem_entity)->petal_counter == 0,
+          "Totem must NOT gain stacks when a player's summon kills another player's summon");
+    check(near(world->profile(p1.body)->health, p1_max_hp * 0.5) &&
+              near(world->profile(p1.body)->status.shield, 0.0),
+          "Vampirism must NOT heal or shield when a player's summon damages/kills another player's summon");
+
+    // Sanity check: the same summon killing a WILD mob DOES still grant a Totem stack
+    const auto s1_pos = world->bodies().find(s1)->position;
+    const auto wild = world->spawn_mob(w::Mob::ladybug, s1_pos + core::Vec2{8, 0}, 20, 10);
+    world->profile(wild)->damage = 0;
+    steps(*world, 2);
+    check(!world->profile(wild) && world->profile(totem_entity)->petal_counter == 1,
+          "Totem still gains a stack when a player's summon kills a wild mob");
   }
 }
 }

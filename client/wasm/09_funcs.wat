@@ -26668,7 +26668,7 @@
                                                                                   end
                                                                                   local.get $address8
                                                                                   i64.const 0
-                                                                                  i64.store offset=5182 align=2
+                                                                                  i64.store offset=5184 align=2
                                                                                   local.get $address8
                                                                                   i64.const 0
                                                                                   i64.store offset=5176
@@ -26677,7 +26677,7 @@
                                                                                     local.get $inputAddress2
                                                                                     i32.sub
                                                                                     local.tee $inputAddress1
-                                                                                    i32.const 13
+                                                                                    i32.const 15
                                                                                     i32.le_u
                                                                                     if $I1589
                                                                                       local.get $address8
@@ -26687,7 +26687,7 @@
                                                                                       local.get $inputAddress1
                                                                                       i32.add
                                                                                       i32.const 0
-                                                                                      i32.const 14
+                                                                                      i32.const 16
                                                                                       local.get $inputAddress1
                                                                                       i32.sub
                                                                                       call $f0396_memset
@@ -26710,18 +26710,18 @@
                                                                                     i64.store offset=5176
                                                                                     local.get $address8
                                                                                     local.get $inputAddress0
-                                                                                    i64.load offset=6 align=1
-                                                                                    i64.store offset=5182 align=2
-                                                                                    i32.const 14
+                                                                                    i64.load offset=8 align=1
+                                                                                    i64.store offset=5184 align=2
+                                                                                    i32.const 16
                                                                                     local.set $inputAddress1
                                                                                   end
                                                                                   i32.const 5655584
                                                                                   local.get $address8
                                                                                   i64.load offset=5176
                                                                                   i64.store
-                                                                                  i32.const 5655590
+                                                                                  i32.const 5655592
                                                                                   local.get $address8
-                                                                                  i64.load offset=5182 align=2
+                                                                                  i64.load offset=5184 align=2
                                                                                   i64.store align=2
                                                                                   local.get $address8
                                                                                   local.get $inputAddress1
@@ -38459,12 +38459,12 @@
                                                               i32.const 0
                                                               local.get $inputAddress0
                                                               local.get $inputAddress0
-                                                              i32.const 111
+                                                              i32.const 127
                                                               i32.gt_u
                                                               select
                                                               i32.const 56
                                                               i32.mul
-                                                              i32.const 5709376
+                                                              i32.const 11862028
                                                               i32.add
                                                               i32.load8_u
                                                               i32.eqz

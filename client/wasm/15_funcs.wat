@@ -35496,7 +35496,7 @@
                     i32.const 56
                     i32.mul
                     local.tee $address9
-                    i32.const 5709376
+                    i32.const 11862028
                     i32.add
                     i32.load8_u
                     i32.eqz
@@ -35572,7 +35572,7 @@
                     call $f0420_releaseJsonValue
                     drop
                     local.get $address9
-                    i32.const 5709364
+                    i32.const 11862016
                     i32.add
                     local.tee $address20
                     i32.load
@@ -35694,7 +35694,7 @@
                     drop
                     local.get $address1
                     local.get $address9
-                    i32.const 5709380
+                    i32.const 11862032
                     i32.add
                     i64.load32_u
                     i64.store offset=56
@@ -35756,7 +35756,7 @@
                     drop
                     block $B16 (result i32)
                       local.get $address9
-                      i32.const 5709397
+                      i32.const 11862049
                       i32.add
                       i32.load8_u
                       local.tee $address0
@@ -36024,14 +36024,14 @@
                     drop
                     block $B26
                       local.get $address9
-                      i32.const 5709392
+                      i32.const 11862044
                       i32.add
                       i32.load8_u
                       local.tee $address0
                       i32.eqz
                       br_if $B26
                       local.get $address9
-                      i32.const 5709393
+                      i32.const 11862045
                       i32.add
                       local.tee $address13
                       local.get $address0
@@ -36059,14 +36059,14 @@
                         i32.const 0
                         local.get $address0
                         local.get $address0
-                        i32.const 111
+                        i32.const 127
                         i32.gt_u
                         select
                         i32.const 255
                         i32.and
                         i32.const 56
                         i32.mul
-                        i32.const 5709364
+                        i32.const 11862016
                         i32.add
                         i32.load
                         local.tee $address3
@@ -36833,14 +36833,14 @@
                       call $f0362_free
                     end
                     local.get $address9
-                    i32.const 5709372
+                    i32.const 11862024
                     i32.add
                     local.tee $address0
                     i32.load
                     if $I71
                       local.get $address1
                       i64.const 0
-                      i64.store offset=38 align=2
+                      i64.store offset=40 align=2
                       local.get $address1
                       i64.const 0
                       i64.store offset=32
@@ -36852,8 +36852,8 @@
                       call $f1572_collectTalentDependencies
                       local.get $address1
                       local.get $address1
-                      i64.load offset=38 align=2
-                      i64.store offset=22 align=2
+                      i64.load offset=40 align=2
+                      i64.store offset=24 align=2
                       local.get $address1
                       local.get $address1
                       i64.load offset=32
@@ -37769,7 +37769,7 @@
                   i64.const 1
                   i64.add
                   local.tee $v23
-                  i64.const 112
+                  i64.const 128
                   i64.eq
                   br_if $B4
                   br $L6
@@ -110406,7 +110406,7 @@
     i32.store16)
   (func $f7134_release_static_buffers56 (type $t1) (param $inputAddress0 i32)  ;; #7134  三版·语义推断 · 倒序检查56字节静态记录中的有效标志，释放关联动态数组
     (local $address1 i32) (local $address2 i32)
-    i32.const 5715636
+    i32.const 11869184
     local.set $inputAddress0
     loop $L0
       local.get $inputAddress0
@@ -110452,7 +110452,7 @@
       i32.store8
       local.get $address1
       local.tee $inputAddress0
-      i32.const 5709364
+      i32.const 11862016
       i32.ne
       br_if $L0
     end)
@@ -120530,6 +120530,9 @@
     i32.and
     select
     f64.mul
+    local.get $inputAddress1
+    call $f_world_frenzied_hp_scale
+    f64.mul
     f32.demote_f64
     f32.store offset=72
     local.get $p0
@@ -120584,6 +120587,9 @@
       i32.store8
     end
     local.get $inputAddress1
+    call $f_world_frenzied_dmg_scale
+    local.set $v9
+    local.get $inputAddress1
     i32.load8_u offset=5
     local.set $v4
     local.get $inputAddress1
@@ -120615,6 +120621,8 @@
     i32.add
     f64.load
     f64.const 0x1.cp+2 (;=7;)
+    f64.mul
+    local.get $v9
     f64.mul
     f32.demote_f64
     f32.store offset=72
@@ -146841,6 +146849,9 @@
     i32.and
     select
     f64.mul
+    local.get $inputAddress1
+    call $f_world_frenzied_hp_scale
+    f64.mul
     f32.demote_f64
     f32.store offset=104
     local.get $p0
@@ -146895,6 +146906,9 @@
       i32.store8
     end
     local.get $inputAddress1
+    call $f_world_frenzied_dmg_scale
+    local.set $v9
+    local.get $inputAddress1
     i32.load8_u offset=5
     local.set $v4
     local.get $inputAddress1
@@ -146926,6 +146940,8 @@
     i32.add
     f64.load
     f64.const 0x1.ep+4 (;=30;)
+    f64.mul
+    local.get $v9
     f64.mul
     f32.demote_f64
     f32.store offset=104
@@ -153501,6 +153517,9 @@
     i32.and
     select
     f64.mul
+    local.get $inputAddress1
+    call $f_world_frenzied_hp_scale
+    f64.mul
     f32.demote_f64
     f32.store offset=72
     local.get $p0
@@ -153555,6 +153574,9 @@
       i32.store8
     end
     local.get $inputAddress1
+    call $f_world_frenzied_dmg_scale
+    local.set $v9
+    local.get $inputAddress1
     i32.load8_u offset=5
     local.set $v4
     local.get $inputAddress1
@@ -153586,6 +153608,8 @@
     i32.add
     f64.load
     f64.const 0x1.8p+2 (;=6;)
+    f64.mul
+    local.get $v9
     f64.mul
     f32.demote_f64
     f32.store offset=72

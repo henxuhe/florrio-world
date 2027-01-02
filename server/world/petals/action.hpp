@@ -139,7 +139,7 @@ struct WorldInstance::PetalAction {
   EntityProfile* value;
   const PlayerStats& life_stats;
   struct {
-    double medic, reach, summoner;
+    double medic, reach, summoner, summon_health_multiplier, summon_damage_multiplier;
   } talents;
   core::Vec2 orbit_target;
   double dt;

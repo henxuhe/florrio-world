@@ -474,9 +474,15 @@ void WorldInstance::summon_from_petal(PetalAction& action) {
           rarity_attribute(action.rules, "mob_health", summoned_profile.max_health);
       summoned_profile.damage =
           rarity_attribute(action.rules, "mob_damage", summoned_profile.damage);
-      summoned_profile.max_health *= action.talents.summoner;
+      summoned_profile.max_health *=
+          action.talents.summoner * action.talents.summon_health_multiplier;
+      summoned_profile.damage *= action.talents.summon_damage_multiplier;
       summoned_profile.health = summoned_profile.max_health;
-      if (const double duration = rarity_attribute(action.rules, "duration", 0); duration > 0) {
+      if (const double raw_duration = rarity_attribute(action.rules, "duration", 0);
+          raw_duration > 0) {
+        const double duration = slot.kind == Petal::pharaoh_crown
+                                    ? raw_duration * action.talents.summon_health_multiplier
+                                    : raw_duration;
         summoned_profile.lifetime = elapsed_ + duration;
         if (slot.kind == Petal::pharaoh_crown) {
           // The English Crown wiki specifies born-Undead Mummy Beetles. Reuse

@@ -293,6 +293,7 @@ void WorldInstance::HealthPass::resolve_hit(Hit hit) {
   if (hit_damage > 0 && change.attacker_life.valid() &&
       !is_npc(victim.map_object) &&
       (victim.kind == EntityKind::mob || victim.kind == EntityKind::player) &&
+      !(victim.kind == EntityKind::mob && victim.owner.valid()) &&
       body.life != change.attacker_life &&
       (!change.owner.valid() || change.owner != victim.owner) &&
       !change.psionic_shared &&

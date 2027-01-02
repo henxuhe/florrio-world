@@ -50260,7 +50260,7 @@
     end
     local.get $frame
     i32.const 5655584
-    i32.const 6490601
+    i32.const 11869184
     local.get $v1
     select
     local.get $v2
@@ -53403,7 +53403,7 @@
     i32.const 3
     i32.shr_u
     i32.const 5655584
-    i32.const 6490601
+    i32.const 11869184
     i32.const 5662544
     i32.load8_u
     select
@@ -53428,18 +53428,18 @@
       i32.const 0
       local.get $inputAddress0
       local.get $inputAddress0
-      i32.const 111
+      i32.const 127
       i32.gt_u
       select
       i32.const 56
       i32.mul
       local.tee $address2
-      i32.const 5709404
+      i32.const 11862056
       i32.add
       local.set $address5
       block $B4
         local.get $address2
-        i32.const 5709416
+        i32.const 11862068
         i32.add
         local.tee $address1
         i32.load8_u
@@ -53456,7 +53456,7 @@
         i32.const 0
         i32.store
         local.get $address2
-        i32.const 5709408
+        i32.const 11862060
         i32.add
         local.tee $address10
         i64.const 0
@@ -53465,11 +53465,11 @@
         i32.const 1
         i32.store8
         local.get $address2
-        i32.const 5709368
+        i32.const 11862020
         i32.add
         local.set $address11
         local.get $address2
-        i32.const 5709412
+        i32.const 11862064
         i32.add
         local.set $address12
         i32.const 0
@@ -53480,7 +53480,7 @@
             i32.const 56
             i32.mul
             local.tee $address1
-            i32.const 5709392
+            i32.const 11862044
             i32.add
             i32.load8_u
             local.tee $address4
@@ -53488,7 +53488,7 @@
             br_if $B7
             local.get $address4
             local.get $address1
-            i32.const 5709393
+            i32.const 11862045
             i32.add
             local.tee $address1
             i32.add
@@ -53569,7 +53569,7 @@
           i32.const 1
           i32.add
           local.tee $v8
-          i32.const 112
+          i32.const 128
           i32.ne
           br_if $L6
         end
@@ -53866,7 +53866,7 @@
     i32.const 3
     i32.shr_u
     i32.const 5655584
-    i32.const 6490601
+    i32.const 11869184
     i32.const 5662544
     i32.load8_u
     select
@@ -53892,19 +53892,19 @@
       i32.const 0
       local.get $inputAddress0
       local.get $inputAddress0
-      i32.const 111
+      i32.const 127
       i32.gt_u
       select
       i32.const 56
       i32.mul
       local.tee $address1
-      i32.const 5709392
+      i32.const 11862044
       i32.add
       i32.load8_u
       local.tee $address2
       if $I4
         local.get $address1
-        i32.const 5709393
+        i32.const 11862045
         i32.add
         local.tee $address1
         local.get $address2
@@ -54677,7 +54677,7 @@
         i32.const 0
         local.get $address2
         local.get $address2
-        i32.const 111
+        i32.const 127
         i32.gt_u
         select
         i32.const 255
@@ -54709,7 +54709,7 @@
         end
         local.set $address5
         local.get $address2
-        i32.const 5709364
+        i32.const 11862016
         i32.add
         local.set $address9
         local.get $frame
@@ -54946,7 +54946,7 @@
         local.get $address6
         i32.const 56
         i32.mul
-        i32.const 5709397
+        i32.const 11862049
         i32.add
         local.tee $address3
         i32.load8_u
@@ -55248,14 +55248,14 @@
           local.get $address6
           i32.const 56
           i32.mul
-          i32.const 5709372
+          i32.const 11862024
           i32.add
           local.tee $address2
           i32.load
           if $I40
             local.get $frame
             i64.const 0
-            i64.store offset=94 align=2
+            i64.store offset=96 align=2
             local.get $frame
             i64.const 0
             i64.store offset=88
@@ -55267,8 +55267,8 @@
             call $f1572_collectTalentDependencies
             local.get $frame
             local.get $frame
-            i64.load offset=94 align=2
-            i64.store offset=134 align=2
+            i64.load offset=96 align=2
+            i64.store offset=136 align=2
             local.get $frame
             local.get $frame
             i64.load offset=88
@@ -55280,7 +55280,7 @@
             local.get $address6
             i32.const 56
             i32.mul
-            i32.const 5709368
+            i32.const 11862020
             i32.add
             i32.load8_u
             local.tee $address6

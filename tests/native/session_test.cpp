@@ -463,7 +463,7 @@ wire::GuestProfile reliable_profile(const Bytes& logical) {
       wire::Reader extension(body.take(body.varuint()));
       if (tag == wire::protocol::profile::talents) {
         require(extension.remaining() == result.talents.size(),
-                "Talent extension must clear and replace all 112 bits");
+                "Talent extension must clear and replace all 128 bits");
         const auto bits = extension.take(result.talents.size());
         std::copy(bits.begin(), bits.end(), result.talents.begin());
         got_talents = true;
@@ -524,8 +524,9 @@ void talent_session(florr::app::Sessions& sessions, florr::store::Guests& guests
             "Talent operation must deliver an original profile update");
     return reliable_profile(client.consume(result).front());
   };
+  using ProfileTalents = std::array<std::uint8_t, wire::GuestProfile::profile_talent_bytes>;
   const auto rejected = reply(1, client_command::buy_talent, {52});
-  require(rejected.talents == std::array<std::uint8_t, 14>{} && guests.talents(token).empty(),
+  require(rejected.talents == ProfileTalents{} && guests.talents(token).empty(),
           "A level-one guest purchased a talent without points");
   // Current f1705: 225 cumulative XP reaches level 3 and grants exactly 2 TP.
   guests.record_mob_defeat(token, "talent-session-xp", 7, 1, 225);
@@ -543,7 +544,7 @@ void talent_session(florr::app::Sessions& sessions, florr::store::Guests& guests
   require(unavailable.talents == purchased.talents && guests.talents(token).size() == 1,
           "A dependent talent bypassed the remaining point budget");
   const auto refunded = reply(4, client_command::refund_talent, {32});
-  require(refunded.talents == std::array<std::uint8_t, 14>{} && guests.talents(token).empty(),
+  require(refunded.talents == ProfileTalents{} && guests.talents(token).empty(),
           "Individual refund must clear original client bits and restore spent points");
   const auto repurchased = reply(5, client_command::buy_talent, {12});
   require(repurchased.talents[1] == 16 && guests.talents(token) == florr::world::TalentSet{12},
@@ -560,14 +561,14 @@ void talent_session(florr::app::Sessions& sessions, florr::store::Guests& guests
   const auto reset = restored.send(batch(0, {{1, client_command::reset_talents, {}}}));
   require(!reset.close && reset.frames.size() == 1, "Reset request lacked profile feedback");
   const auto cleared = reliable_profile(restored.consume(reset).front());
-  require(cleared.talents == std::array<std::uint8_t, 14>{} &&
+  require(cleared.talents == ProfileTalents{} &&
               cleared.mob_defeats == purchased.mob_defeats && guests.talents(token).empty(),
           "Reset must clear all selected talents without erasing Gallery progression");
   Client after_reset(sessions);
   const auto reset_reconnect = after_reset.send(hello(token));
   require(!reset_reconnect.close &&
               reliable_profile(after_reset.consume(reset_reconnect).front()).talents ==
-                  std::array<std::uint8_t, 14>{},
+                  ProfileTalents{},
           "Reset talent state did not survive a fresh Session");
 }
 void nickname_session(florr::app::Sessions& sessions, florr::store::Guests& guests) {

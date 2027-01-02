@@ -6245,7 +6245,7 @@
     global.set $g0)
 
   ;; ============================================================================
-  ;; Custom Native Talents (5 branches, 15 nodes in slots 1..6, 20..21, 41..46, 89)
+  ;; Custom Native Talents (6 branches, 16 nodes; 128-slot expanded talent table)
   ;; ============================================================================
   (func $f_world_draw_cached_talent_svg (type $t6) (param $inputAddress0 i32) (param $svg_ptr i32) (param $cache_base i32) (param $path_base i32)
     (local $frame i32) (local $address2 i32) (local $address3 i32) (local $address4 i32) (local $address5 i32) (local $address6 i32) (local $v7 i32) (local $address8 i32) (local $v9 i32) (local $v10 f32) (local $v11 f32) (local $v12 f32) (local $v13 f32) (local $v14 f32) (local $v15 f32) (local $v16 f32) (local $v17 f32) (local $v18 f32) (local $v19 f32) (local $v20 f32) (local $v21 f32) (local $v22 f32) (local $v23 f32) (local $v24 f32) (local $v25 f64) (local $v26 f64)
@@ -8379,34 +8379,56 @@
     unreachable)
   (func $f_world_draw_talent_swiftness (type $t1) (param $ctx i32)
     local.get $ctx
-    i32.const 11833313
-    i32.const 11830592
-    i32.const 11830656
+    i32.const 11833874
+    i32.const 11830624
+    i32.const 11830688
     call $f_world_draw_cached_talent_svg)
   (func $f_world_draw_talent_immovable (type $t1) (param $ctx i32)
     local.get $ctx
-    i32.const 11833531
-    i32.const 11831104
-    i32.const 11831168
+    i32.const 11834092
+    i32.const 11831136
+    i32.const 11831200
     call $f_world_draw_cached_talent_svg)
   (func $f_world_draw_talent_wisdom (type $t1) (param $ctx i32)
     local.get $ctx
-    i32.const 11834043
-    i32.const 11831616
-    i32.const 11831680
+    i32.const 11834604
+    i32.const 11831648
+    i32.const 11831712
     call $f_world_draw_cached_talent_svg)
   (func $f_world_draw_talent_craftsmanship (type $t1) (param $ctx i32)
     local.get $ctx
-    i32.const 11834529
-    i32.const 11832128
-    i32.const 11832192
+    i32.const 11835090
+    i32.const 11832160
+    i32.const 11832224
     call $f_world_draw_cached_talent_svg)
   (func $f_world_draw_talent_vampirism (type $t1) (param $ctx i32)
     local.get $ctx
-    i32.const 11834965
-    i32.const 11832640
-    i32.const 11832704
+    i32.const 11835526
+    i32.const 11832672
+    i32.const 11832736
     call $f_world_draw_cached_talent_svg)
+  (func $f_world_draw_talent_frenzied_summons (type $t1) (param $ctx i32)
+    local.get $ctx
+    i32.const 11837346
+    i32.const 11833184
+    i32.const 11833248
+    call $f_world_draw_cached_talent_svg)
+  (func $f_world_frenzied_hp_scale (type $t75) (param $petal i32) (result f64)
+    f64.const 0x1p-1 (;=0.5;)
+    f64.const 0x1p+0 (;=1;)
+    local.get $petal
+    i32.load8_u offset=6
+    i32.const 1
+    i32.and
+    select)
+  (func $f_world_frenzied_dmg_scale (type $t75) (param $petal i32) (result f64)
+    f64.const 0x1p+1 (;=2;)
+    f64.const 0x1p+0 (;=1;)
+    local.get $petal
+    i32.load8_u offset=6
+    i32.const 1
+    i32.and
+    select)
   (func $f_world_patch_custom_talents_i18n (type $t11)
     (local $idx i32) (local $desc i32) (local $entry i32)
     (local $old_ptr i32) (local $old_len i32) (local $app_ptr i32) (local $app_len i32)
@@ -8488,8 +8510,19 @@
     end)
   (func $f_world_init_custom_talents (type $t11)
     (local $i i32) (local $slot i32) (local $desc i32) (local $dep i32) (local $gx f32)
+    ;; 0) Copy 112 native talent slots from 5709364 into relocated 128-slot table at 11862016,
+    ;;    and zero slots 112..127 (11868288..11869184).
+    i32.const 11862016
+    i32.const 5709364
+    i32.const 6272
+    call $f0365_memcpy
+    drop
+    i32.const 11868288
+    i32.const 0
+    i32.const 896
+    call $f0396_memset
+    drop
     ;; 1) Shift all currently enabled native talents right by +2.0 (and Poison x>=27 by +3.0 total)
-    ;;    so Swiftness sits cleanly at x=0..1 (preserving min_x=0.0) and Craftsmanship sits in open col 29 next to Luck.
     i32.const 1
     local.set $i
     block $shift_done
@@ -8501,7 +8534,7 @@
         local.get $i
         i32.const 56
         i32.mul
-        i32.const 5709364
+        i32.const 11862016
         i32.add
         local.tee $slot
         i32.load8_u offset=12
@@ -8532,13 +8565,13 @@
         br $shift_loop
       end
     end
-    ;; 2) Populate all 15 custom talent slots from static table at 11830112
+    ;; 2) Populate all 16 custom talent slots from static table at 11830112
     i32.const 0
     local.set $i
     block $init_done
       loop $init_loop
         local.get $i
-        i32.const 15
+        i32.const 16
         i32.ge_u
         br_if $init_done
         i32.const 11830112
@@ -8550,7 +8583,7 @@
         i32.load offset=0
         i32.const 56
         i32.mul
-        i32.const 5709364
+        i32.const 11862016
         i32.add
         local.set $slot
         ;; +0 sid_ptr
@@ -8563,7 +8596,7 @@
         local.get $desc
         i32.load offset=0
         i32.store8 offset=4
-        ;; +8 tooltip formatter = NULL (renders Talents/<sid>/Description directly)
+        ;; +8 tooltip formatter = NULL
         local.get $slot
         i32.const 0
         i32.store offset=8
@@ -8585,7 +8618,7 @@
         local.get $desc
         f32.load offset=16
         f32.store offset=24
-        ;; +28..+32 deps (clear 4 bytes, then set dep_count & dep_id if dep > 0)
+        ;; +28..+32 deps
         local.get $slot
         i32.const 0
         i32.store offset=28

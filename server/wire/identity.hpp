@@ -68,7 +68,8 @@ struct GuestProfile {
   std::int64_t stars{};
   std::array<std::uint32_t, protocol::profile::inventory_count> inventory{};
   std::array<std::uint8_t, protocol::profile::progress_bytes> progress{};
-  std::array<std::uint8_t, protocol::profile::talent_bytes> talents{};
+  static constexpr std::size_t profile_talent_bytes = 16U;
+  std::array<std::uint8_t, profile_talent_bytes> talents{};
   std::array<std::uint32_t, gallery_species * gallery_rarities> mob_defeats{};
   std::uint16_t visited_main_maps{};
   std::uint8_t selected_main_map{};
@@ -120,7 +121,7 @@ inline std::vector<std::uint8_t> profile_command(const GuestProfile& profile) {
   body.varuint(0);  // consumed but not used by this client build.
 
   // f2594 accumulates setting tags by (wire varuint XOR tags::xor_mask). Talents are
-  // 112 talent bits. Always send all 14 bytes so Reset clears existing bits.
+  // 128 talent bits (16 bytes). Always send all 16 bytes so Reset clears existing bits.
   body.varuint(protocol::profile::talents ^ protocol::tags::xor_mask)
       .varuint(static_cast<std::uint32_t>(profile.talents.size()))
       .append(profile.talents);

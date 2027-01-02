@@ -158,7 +158,9 @@ wire::GuestProfile load_profile(store::Guests& guests, const LogicalSession& sta
     }
   }
   for (const auto id : guests.talents(state.identity)) {
-    result.talents.at(id / 8) |= static_cast<std::uint8_t>(1u << (id % 8));
+    if (id / 8 < result.talents.size()) {
+      result.talents[id / 8] |= static_cast<std::uint8_t>(1u << (id % 8));
+    }
   }
   for (const auto& entry : guests.inventory(state.identity)) {
     if (entry.count < 0 ||
@@ -269,7 +271,9 @@ wire::GuestProfile stored_profile(store::Guests& guests, const LogicalSession& s
     if (state.active_split_part > 0 && state.active_split_part < state.split_parts.size()) {
       result.talents.fill(0);
       for (const auto id : state.split_parts[state.active_split_part].talents) {
-        result.talents.at(id / 8) |= static_cast<std::uint8_t>(1u << (id % 8));
+        if (id / 8 < result.talents.size()) {
+          result.talents[id / 8] |= static_cast<std::uint8_t>(1u << (id % 8));
+        }
       }
     }
     // Native client.wasm f721 displays bag count = profile.inventory - f581(type, rarity).

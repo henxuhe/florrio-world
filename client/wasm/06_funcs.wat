@@ -820,14 +820,14 @@
           i32.const 0
           local.get $address2
           local.get $address2
-          i32.const 111
+          i32.const 127
           i32.gt_u
           select
           i32.const 255
           i32.and
           i32.const 56
           i32.mul
-          i32.const 5709364
+          i32.const 11862016
           i32.add
           local.get $p1
           call $f1572_collectTalentDependencies
@@ -8775,9 +8775,9 @@
       i32.load8_u
       i32.eqz
       br_if $B4
-      i32.const 5328449
+      i32.const 11869200
       i32.const 5655584
-      i32.const 14
+      i32.const 16
       call $f0378_memcmp
       i32.eqz
       br_if $B4
@@ -8791,7 +8791,7 @@
         i32.const 5708036
         i32.load
         local.tee $address0
-        i32.const 14
+        i32.const 16
         i32.ge_u
         if $I6
           i32.const 5708040
@@ -8813,7 +8813,7 @@
           i32.shl
           local.set $address0
           local.get $address1
-          i32.const 14
+          i32.const 16
           i32.lt_u
           br_if $L7
         end
@@ -8833,16 +8833,26 @@
         i32.store
       end
       local.get $address0
-      i32.const 5328455
+      i32.const 11869208
       i64.load align=1
-      i64.store offset=6 align=1
+      i64.store offset=8 align=1
       local.get $address0
-      i32.const 5328449
+      i32.const 11869200
       i64.load align=1
       i64.store align=1
       i32.const 5708032
-      i32.const 14
+      i32.const 16
       i32.store
+      i32.const 11869200
+      i32.const 5655584
+      i64.load
+      i64.store align=1
+      i32.const 11869208
+      i32.const 5655592
+      i64.load align=2
+      i64.store align=1
+      ;; Mirror bytes 0..13 into the lobby dummy component (5328416+33 = 5328449)
+      ;; and mirror Frenzied Summons (bit 112, 5655598 & 1) into unused bit 0.
       i32.const 5328449
       i32.const 5655584
       i64.load
@@ -8851,6 +8861,17 @@
       i32.const 5655590
       i64.load align=2
       i64.store align=1
+      i32.const 5328449
+      i32.const 5328449
+      i32.load8_u
+      i32.const 254
+      i32.and
+      i32.const 5655598
+      i32.load8_u
+      i32.const 1
+      i32.and
+      i32.or
+      i32.store8
       i32.const 5708044
       i32.load
       if $I8
@@ -8865,7 +8886,7 @@
         i32.const 5708048
         i32.load
         local.tee $address3
-        i32.const 14
+        i32.const 16
         i32.add
         local.tee $v2
         i32.ge_u
@@ -8916,13 +8937,13 @@
       local.get $address3
       i32.add
       local.tee $address0
-      i32.const 5328449
+      i32.const 11869200
       i64.load align=1
       i64.store align=1
       local.get $address0
-      i32.const 5328455
+      i32.const 11869208
       i64.load align=1
-      i64.store offset=6 align=1
+      i64.store offset=8 align=1
       i32.const 5708048
       local.get $v2
       i32.store

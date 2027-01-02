@@ -339,7 +339,14 @@ wire::TalentBits projected_talents(const LogicalSession& state,
                                    const world::WorldEntityView& entity) {
   wire::TalentBits result{};
   for (const auto id : published_world(state)->player_talents(entity.owner)) {
-    result.at(id / 8) |= static_cast<std::uint8_t>(1u << (id % 8));
+    if (id / 8 < result.size()) {
+      result[id / 8] |= static_cast<std::uint8_t>(1u << (id % 8));
+    } else if (id == 112) {
+      // Mirror Frenzied Summons (extended slot 112) into the unused bit 0 of
+      // the 14-byte entity talent field so native petal tooltips and caches
+      // stay synchronized in-game without changing the wire field width.
+      result[0] |= 1u;
+    }
   }
   // Refunded slots remain usable through the triggered Bandage's position.
   for (std::size_t slot = 5; slot < published_world(state)->talent_stats(entity.owner).slots; ++slot) {

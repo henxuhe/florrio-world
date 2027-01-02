@@ -124721,7 +124721,7 @@
           local.get $v1
           i32.const 56
           i32.mul
-          i32.const 5709380
+          i32.const 11862032
           i32.add
           i32.load
           local.get $v3
@@ -124732,7 +124732,7 @@
         i32.const 1
         i32.add
         local.tee $v1
-        i32.const 112
+        i32.const 128
         i32.ne
         br_if $L3
       end
@@ -146443,7 +146443,7 @@
       i32.const 3
       i32.shr_u
       i32.const 5655584
-      i32.const 6490601
+      i32.const 11869184
       i32.const 5662544
       i32.load8_u
       select
@@ -146468,25 +146468,25 @@
       i32.const 0
       local.get $inputAddress0
       local.get $inputAddress0
-      i32.const 111
+      i32.const 127
       i32.gt_u
       select
       i32.const 56
       i32.mul
       local.tee $inputAddress0
-      i32.const 5709380
+      i32.const 11862032
       i32.add
       i32.load
       local.set $v1
       local.get $inputAddress0
-      i32.const 5709392
+      i32.const 11862044
       i32.add
       i32.load8_u
       local.tee $v2
       i32.eqz
       br_if $B2
       local.get $inputAddress0
-      i32.const 5709393
+      i32.const 11862045
       i32.add
       local.tee $inputAddress0
       local.get $v2

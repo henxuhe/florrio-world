@@ -38832,7 +38832,7 @@
             i32.const 5655584
             i64.const 0
             i64.store
-            i32.const 5655591
+            i32.const 5655592
             i64.const 0
             i64.store align=1
             i32.const 5655600
@@ -40994,7 +40994,7 @@
       end
       local.get $frame
       i64.const 0
-      i64.store offset=7 align=1
+      i64.store offset=8 align=1
       local.get $frame
       i64.const 0
       i64.store
@@ -42628,7 +42628,7 @@
                                           i32.store offset=8
                                           local.get $frame
                                           i64.const 0
-                                          i64.store offset=6782 align=2
+                                          i64.store offset=6784 align=2
                                           local.get $frame
                                           i64.const 0
                                           i64.store offset=6776
@@ -42638,7 +42638,7 @@
                                           local.set $address1
                                           block $B168
                                             local.get $inputAddress0
-                                            i32.const 13
+                                            i32.const 15
                                             i32.le_u
                                             if $I169
                                               local.get $frame
@@ -42648,7 +42648,7 @@
                                               local.get $inputAddress0
                                               i32.add
                                               i32.const 0
-                                              i32.const 14
+                                              i32.const 16
                                               local.get $inputAddress0
                                               i32.sub
                                               call $f0396_memset
@@ -42666,13 +42666,13 @@
                                             i64.store offset=6776
                                             local.get $frame
                                             local.get $address1
-                                            i64.load offset=6 align=1
-                                            i64.store offset=6782 align=2
+                                            i64.load offset=8 align=1
+                                            i64.store offset=6784 align=2
                                           end
                                           local.get $frame
                                           local.get $frame
-                                          i64.load offset=6782 align=2
-                                          i64.store offset=6 align=2
+                                          i64.load offset=6784 align=2
+                                          i64.store offset=8 align=2
                                           local.get $frame
                                           local.get $frame
                                           i64.load offset=6776
@@ -80575,6 +80575,9 @@
     i32.and
     select
     f64.mul
+    local.get $inputAddress1
+    call $f_world_frenzied_hp_scale
+    f64.mul
     f32.demote_f64
     f32.store offset=120
     local.get $p0
@@ -80629,6 +80632,9 @@
       i32.store8
     end
     local.get $inputAddress1
+    call $f_world_frenzied_dmg_scale
+    local.set $v9
+    local.get $inputAddress1
     i32.load8_u offset=5
     local.set $v4
     local.get $inputAddress1
@@ -80660,6 +80666,8 @@
     i32.add
     f64.load
     f64.const 0x1.ep+4 (;=30;)
+    f64.mul
+    local.get $v9
     f64.mul
     f32.demote_f64
     f32.store offset=120
@@ -104042,12 +104050,15 @@
     global.set $g0)
   ;; #2749  三版·语义复核 · pharaoh_crown 的方法，收集花瓣提示属性，相关键为 Spawn、Duration
   (func $f2749_appendAttributesPharaohCrownPetal (type $t0) (param $p0 i32) (param $inputAddress1 i32)
-    (local $frame i32) (local $address3 i32) (local $v4 i32) (local $v5 i32) (local $v6 i64)
+    (local $frame i32) (local $address3 i32) (local $v4 i32) (local $v5 i32) (local $v6 i64) (local $v7 f64)
     global.get $g0
     i32.const 112
     i32.sub
     local.tee $frame
     global.set $g0
+    local.get $inputAddress1
+    call $f_world_frenzied_hp_scale
+    local.set $v7
     local.get $p0
     local.get $inputAddress1
     call $f0558_appendPetalOverview
@@ -104332,8 +104343,10 @@
     i32.const 10
     i32.store8 offset=72
     local.get $frame
-    i64.const 4618441417868443648
-    i64.store offset=64
+    f64.const 0x1.8p+2 (;=6;)
+    local.get $v7
+    f64.mul
+    f64.store offset=64
     local.get $frame
     local.get $frame
     i32.const -64

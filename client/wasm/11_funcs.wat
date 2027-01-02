@@ -76153,7 +76153,7 @@
             local.get $inputAddress0
             i32.load offset=12
             i32.load
-            i32.const 5713600
+            i32.const 11866252
             i32.load
             call_indirect $yg (type $t1)
             return
@@ -76422,14 +76422,14 @@
     i32.const 0
     local.get $inputAddress1
     local.get $inputAddress1
-    i32.const 111
+    i32.const 127
     i32.gt_u
     select
     i32.const 255
     i32.and
     i32.const 56
     i32.mul
-    i32.const 5709400
+    i32.const 11862052
     i32.add
     i32.load
     call_indirect $yg (type $t1))

@@ -381,7 +381,10 @@ void WorldInstance::update_petals(double dt, const TickTasks& tasks) {
     }
     PetalAction action{slot, behavior_value, rules ? &*rules : nullptr, player, owner, owner_profile,
                        moon ? moon : owner, moon_profile ? moon_profile : owner_profile, body, value,
-                       life_stats, {talents.medic, talents.reach, talents.summoner}, orbit_target,
+                       life_stats,
+                       {talents.medic, talents.reach, talents.summoner,
+                        talents.summon_health_multiplier, talents.summon_damage_multiplier},
+                       orbit_target,
                        dt, activation_satisfied(behavior_value.activation, *player), pass,
                        tick_tuning_.petal_attraction_scale,
                        tick_tuning_.petal_max_attraction_factor};

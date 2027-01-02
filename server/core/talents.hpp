@@ -154,6 +154,8 @@ inline const std::vector<TalentDefinition>& talent_definitions() {
       {109, "summoner9", 26, {63}, {0.9865348731688468, 3.0590228625390607, 4.0455577357079076}},
       {110, "medic9", 26, {64}, {0.9865348731688468, 3.0590228625390607, 4.0455577357079076}},
       {111, "poison9", 3, {76}, {0.0625}},
+      // Extended custom slots (112..127, 16-byte account talent bitset).
+      {112, "frenzied_summons", 40, {62}, {0.5, 2.0}},
   };
   return values;
 }
@@ -175,6 +177,7 @@ struct TalentEffects {
   double speed_multiplier{1}, mob_mass_multiplier{1}, knockback_resistance{};
   double xp_multiplier{1}, craft_save_chance{};
   double vampirism_ratio{}, vampirism_cap_per_sec{}, vampirism_kill_heal{}, vampirism_shield_cap{};
+  double summon_health_multiplier{1}, summon_damage_multiplier{1};
 };
 inline TalentEffects talent_effects(const TalentSet& talents) {
   TalentEffects result;
@@ -243,6 +246,9 @@ inline TalentEffects talent_effects(const TalentSet& talents) {
         result.vampirism_kill_heal = std::max(result.vampirism_kill_heal, t[2]);
         result.vampirism_shield_cap = std::max(result.vampirism_shield_cap, t[3]);
       }
+    } else if (sid == "frenzied_summons") {
+      result.summon_health_multiplier *= t[0];
+      result.summon_damage_multiplier *= t[1];
     }
   }
   result.speed_multiplier = (1.0 + swiftness_bonus) * std::max(0.1, 1.0 - immovable_speed_penalty);

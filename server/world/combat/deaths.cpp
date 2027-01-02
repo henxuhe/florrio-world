@@ -228,8 +228,8 @@ void WorldInstance::settle_deaths(const TickTasks& tasks) {
         killer && killer->phase == sim::PlayerPhase::alive && killer_body && killer_body->alive &&
         killer_profile && killer_profile->health > 0 &&
         (!detail.attacker_life.valid() || detail.attacker_life == killer->life);
-    if (living_killer && value->mob != Mob::beetle_mummy && value->owner != killer->account &&
-        !petals_disabled(killer->life)) {
+    if (living_killer && value->mob != Mob::beetle_mummy && !value->owner.valid() &&
+        value->map_object == MapObjectKind::none && !petals_disabled(killer->life)) {
       for (const auto i : petal_indices(killer->life)) {
         const auto& slot = petal_slots_[i];
         if (slot.kind != Petal::totem || !petal_enabled(slot)) {
@@ -465,7 +465,7 @@ void WorldInstance::settle_deaths(const TickTasks& tasks) {
             experience, std::numeric_limits<std::uint64_t>::max() - flower->hel_score);
       }
     }
-    if (!queen_laid_egg && value->map_object == MapObjectKind::none) {
+    if (!queen_laid_egg && !value->owner.valid() && value->map_object == MapObjectKind::none) {
       const double kill_scale = value->segment ? 0.2 : 1.0;
       for (const auto& [account, contribution] : contributions) {
         if (contribution <= 0.0 || !account.valid()) continue;

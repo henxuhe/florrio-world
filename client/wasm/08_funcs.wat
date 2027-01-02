@@ -82496,12 +82496,12 @@
                       i32.const 0
                       local.get $address3
                       local.get $address3
-                      i32.const 111
+                      i32.const 127
                       i32.gt_u
                       select
                       i32.const 56
                       i32.mul
-                      i32.const 5709376
+                      i32.const 11862028
                       i32.add
                       i32.load8_u
                       i32.eqz
@@ -82796,7 +82796,7 @@
           local.get $v8
           i32.const 56
           i32.mul
-          i32.const 5709364
+          i32.const 11862016
           i32.add
           local.tee $address11
           i32.load
@@ -83167,7 +83167,7 @@
         i32.const 1
         i32.add
         local.tee $v8
-        i32.const 112
+        i32.const 128
         i32.ne
         br_if $L1
       end
@@ -88138,9 +88138,9 @@
       i32.const 64
       call $f0369_malloc
       local.tee $address6
-      i32.const 5655590
+      i32.const 5655592
       i64.load align=2
-      i64.store offset=6 align=1
+      i64.store offset=8 align=1
       local.get $address6
       i32.const 5655584
       i64.load
@@ -88207,7 +88207,7 @@
       local.get $address1
       local.get $address4
       i32.add
-      i32.const 14
+      i32.const 16
       i32.store8
       local.get $frame
       local.get $v7
@@ -88224,7 +88224,7 @@
         i32.load offset=40
         local.tee $address2
         local.get $address5
-        i32.const 17
+        i32.const 19
         i32.add
         local.tee $v8
         i32.ge_u
@@ -88280,13 +88280,13 @@
       i64.store align=1
       local.get $address1
       local.get $address6
-      i64.load offset=6 align=1
-      i64.store offset=6 align=1
+      i64.load offset=8 align=1
+      i64.store offset=8 align=1
       local.get $address6
       call $f0362_free
       block $B131
         local.get $address5
-        i32.const 18
+        i32.const 20
         i32.add
         local.tee $address5
         local.get $address2
