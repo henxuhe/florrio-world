@@ -5930,10 +5930,6 @@
     i32.sub
     local.tee $frame
     global.set $g0
-    ;; Button fill color #aaaaaa at frame+464
-    local.get $frame
-    i32.const 11184810
-    i32.store offset=464
     ;; Draw localized section title at start_y + 8.0
     local.get $start_y
     f32.const 34.0
@@ -6070,6 +6066,10 @@
         local.get $btn_x
         local.get $btn_y
         call $f_world_ui_translate_ctx
+        ;; Reset button fill color #aaaaaa at frame+464 ($f0470 mutates RGB in-place on hover/press)
+        local.get $frame
+        i32.const 11184810
+        i32.store offset=464
         ;; Draw native rounded button (without unclipped hit registration)
         local.get $ctx
         local.get $ctrl
