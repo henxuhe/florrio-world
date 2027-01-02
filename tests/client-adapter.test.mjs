@@ -2007,7 +2007,7 @@ test('custom native talents (16 nodes, 6 icons, 128-slot expansion, 7-language i
   const meta = readFileSync(new URL('../client/wasm/18_meta.wat', import.meta.url), 'utf8');
   const data20 = readFileSync(new URL('../client/wasm/20_data.wat', import.meta.url), 'utf8');
   assert.ok(f01.includes('call $f_world_init_custom_talents'), 'initTalentTable must register custom talents');
-  assert.ok(f06.includes('call $f_world_patch_custom_talents_i18n'), 'ctors must patch 7-language talents.txt');
+  assert.ok(f06.includes('call $f_world_patch_custom_talents_i18n'), 'ctors must patch 7-language ui.txt');
   assert.ok(f17.includes('(func $f_world_draw_cached_talent_svg'), 'custom SVG talent renderer must exist');
   assert.match(meta, /\(table \$yg 18308 18308 funcref\)/, 'function table must include all 6 custom icon callbacks');
   for (const fn of [
@@ -2020,7 +2020,32 @@ test('custom native talents (16 nodes, 6 icons, 128-slot expansion, 7-language i
   ]) {
     assert.ok(meta.includes(fn), `elem table must include ${fn}`);
   }
-  assert.ok(data20.includes('(data $d_world_talents (i32.const 11830016)'), 'custom talent data segment must exist');
+  const talentSegMatch = data20.match(/\(data \$d_world_talents \(i32\.const 11830016\) "([^"]*)"\)/);
+  assert.ok(talentSegMatch, 'custom talent data segment must exist');
+  // Append custom keys to each language's final i18n file (ui.txt: indices 15,29,43,57,71,85,99)
+  // so f0902 sequential numeric key IDs (e.g. 1749 = UI/Squad/Invited2) never shift.
+  const rawDesc = talentSegMatch[1];
+  const descBytes = [];
+  for (let i = 0; i < rawDesc.length && descBytes.length < 84; i++) {
+    if (rawDesc[i] === '\\') {
+      const c = rawDesc[i + 1];
+      if (c === 'n') { descBytes.push(10); i++; }
+      else if (c === 'r') { descBytes.push(13); i++; }
+      else if (c === 't') { descBytes.push(9); i++; }
+      else if (c === '"') { descBytes.push(34); i++; }
+      else if (c === '\\') { descBytes.push(92); i++; }
+      else { descBytes.push(parseInt(rawDesc.slice(i + 1, i + 3), 16)); i += 2; }
+    } else {
+      descBytes.push(rawDesc.charCodeAt(i));
+    }
+  }
+  const descBuf = Buffer.from(descBytes);
+  const targetIndices = Array.from({ length: 7 }, (_, i) => descBuf.readUInt32LE(i * 12));
+  assert.deepEqual(
+    targetIndices,
+    [15, 29, 43, 57, 71, 85, 99],
+    'custom talent i18n must append to each language ui.txt (last file) so native numeric chat/UI key IDs never shift',
+  );
   assert.ok(data20.includes('(data $d5668 (i32.const 4612504) "\\08aF\\00\\00\\00\\b8")'), 'heap break must sit safely past expanded 128-slot talent tables');
   const wasmBuf = readFileSync(new URL('../build/client/client.wasm', import.meta.url));
   for (const sid of [
