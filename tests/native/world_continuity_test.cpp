@@ -327,7 +327,7 @@ void npc_equipment_and_allied_effects() {
   check(trader_view.npc_equipment && titan_view.npc_equipment && titan_view.attack &&
             trader_view.orbit_speed > 0 && titan_view.orbit_speed != 0,
         "NPC views expose their native equipment, rotation and Titan stance");
-  check(trader_view.radius == 30, "Titan's size multiplier preserves Trader's native radius");
+  check(trader_view.radius == 25, "Titan's size multiplier preserves Trader's native radius");
   for (std::size_t index = 0; index < 8; ++index) {
     check((*trader_view.npc_equipment)[index] ==
               w::NpcEquipmentPetal{w::Petal::coin, *w::rarity_from_client(index)},

@@ -103,6 +103,7 @@ struct Client {
     float camera_x{}, camera_y{};
     unsigned camera_x_updates{}, camera_y_updates{};
     float petal_reload_multiplier{1};
+    float petal_health_bonus{};
     unsigned reload_multiplier_updates{};
     double world_time{};
     double monotonic_time{};
@@ -431,6 +432,9 @@ struct Client {
         case entity_field::petal_reload_multiplier:
           entity.petal_reload_multiplier = reader.f32();
           ++entity.reload_multiplier_updates;
+          break;
+        case entity_field::petal_health_bonus:
+          entity.petal_health_bonus = reader.f32();
           break;
         case entity_field::view_zoom:
           entity.zoom = reader.f32();
@@ -1181,15 +1185,34 @@ void player_face_visibility(const std::filesystem::path& path) {
         return item.second.mob_type == w::client_mob(w::Mob::ghost);
       });
     };
+    const auto ghost_basic_count = [&](const Client& viewer) {
+      std::uint32_t ghost_handle = 0;
+      for (const auto& [h, entity] : viewer.entities) {
+        if (entity.mob_type == w::client_mob(w::Mob::ghost)) {
+          ghost_handle = h;
+          break;
+        }
+      }
+      std::size_t count = 0;
+      for (const auto& [h, entity] : viewer.entities) {
+        (void)h;
+        if (entity.petal_type == w::client_petal(w::Petal::basic) &&
+            (ghost_handle == 0 || entity.petal_owner == ghost_handle)) {
+          if (entity.petal_owner != handle) ++count;
+        }
+      }
+      return count;
+    };
     publish_both();
-    require(!sees_ghost(actor) && !sees_ghost(observer),
-            "Ghost must remain hidden from players without Paranormal Goggles");
+    require(!sees_ghost(actor) && !sees_ghost(observer) &&
+                ghost_basic_count(actor) == 0 && ghost_basic_count(observer) == 0,
+            "Ghost and its Basic petals must remain hidden from players without Paranormal Goggles");
     w::Loadout weak_goggles{};
     weak_goggles[0] = {w::Petal::goggles, w::Rarity::common};
     world.enqueue_loadout(actor.session.account(), weak_goggles);
     publish_both();
-    require(!sees_ghost(actor) && !sees_ghost(observer),
-            "Lower-rarity Goggles must not reveal a higher-rarity Ghost");
+    require(!sees_ghost(actor) && !sees_ghost(observer) && ghost_basic_count(actor) == 0,
+            "Lower-rarity Goggles must not reveal a higher-rarity Ghost or its Basic petals");
     w::Loadout matching_goggles{};
     matching_goggles[0] = {w::Petal::goggles, w::Rarity::rare};
     world.enqueue_loadout(actor.session.account(), matching_goggles);
@@ -1198,12 +1221,14 @@ void player_face_visibility(const std::filesystem::path& path) {
               return item.second.mob_type == w::client_mob(w::Mob::ghost) &&
                      item.second.name.empty() && !item.second.has_name_component;
             }), "Matching-rarity Goggles must reveal Ghost without component 15 (name)");
-    require(!sees_ghost(observer),
-            "Ghost must stay hidden from another observer without Goggles");
+    require(ghost_basic_count(actor) == 7,
+            "Matching-rarity Goggles must reveal Rare Ghost's 7 orbiting Basic petals");
+    require(!sees_ghost(observer) && ghost_basic_count(observer) == 0,
+            "Ghost and its Basic petals must stay hidden from another observer without Goggles");
     world.enqueue_loadout(actor.session.account(), {});
     publish_both();
-    require(!sees_ghost(actor),
-            "Unequipping Goggles must hide Ghost again");
+    require(!sees_ghost(actor) && ghost_basic_count(actor) == 0,
+            "Unequipping Goggles must hide Ghost and its Basic petals again");
   }
   require(actor.entities.at(handle).has_name_component,
           "Real player entities must retain component 15 (name)");
@@ -2056,8 +2081,12 @@ void golden_leaf_reload_projection(const std::filesystem::path& path) {
   world.enqueue_loadout(account, loadout);
   advance(world, actor);
   const double penalty = 1 + attribute(w::Petal::dead_leaf, w::Rarity::mythic, "reload_perc_inc");
+  const double health_bonus =
+      attribute(w::Petal::dead_leaf, w::Rarity::mythic, "petal_health_bonus");
   expect(ultra * ultra * penalty,
          "Mimic and Dead Leaf must share the authoritative tooltip multiplier");
+  require(std::abs(actor.entities.at(flower_handle).petal_health_bonus - health_bonus) < 1e-6,
+          "Dead Leaf must project native field 57 petal_health_bonus for tooltip health");
   updates = actor.entities.at(flower_handle).reload_multiplier_updates;
   world.enqueue_talents(account, {32, 33});
   advance(world, actor);
@@ -2075,8 +2104,14 @@ void golden_leaf_reload_projection(const std::filesystem::path& path) {
            entry.second.equipment[1].type == w::client_petal(w::Petal::golden_leaf);
   });
   require(seen != observer.entities.end() &&
-              std::abs(seen->second.petal_reload_multiplier - ultra * ultra * penalty) < 1e-6,
-          "A new observer must receive the existing flower's reload multiplier baseline");
+              std::abs(seen->second.petal_reload_multiplier - ultra * ultra * penalty) < 1e-6 &&
+              std::abs(seen->second.petal_health_bonus - health_bonus) < 1e-6,
+          "A new observer must receive the existing flower's reload multiplier and petal health bonus baseline");
+  loadout[3] = {};
+  world.enqueue_loadout(account, loadout);
+  advance(world, actor);
+  require(std::abs(actor.entities.at(flower_handle).petal_health_bonus) < 1e-6,
+          "Removing Dead Leaf must explicitly reset field 57 petal_health_bonus to zero");
 }
 
 void super_shooter_projection(const std::filesystem::path& path) {

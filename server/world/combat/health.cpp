@@ -252,6 +252,16 @@ void WorldInstance::HealthPass::resolve_hit(Hit hit) {
       digger_attack = source && source->alive;
     }
     provoke_mob(hit, digger_attack);
+  } else if (victim.kind == EntityKind::petal && victim.hostile &&
+             victim.projectile_source.valid() && amount > 0) {
+    if (auto* parent_body = world.store_.find(victim.projectile_source);
+        parent_body && parent_body->alive) {
+      if (auto* parent = world.profile(victim.projectile_source);
+          parent && parent->kind == EntityKind::mob && parent->mob == Mob::ghost &&
+          parent->health > 0) {
+        provoke_mob({change, *parent_body, *parent}, false);
+      }
+    }
   }
   if (victim.status.shield > 0 && amount > 0) {
     const double absorbed = std::min(victim.status.shield, amount);

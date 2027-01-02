@@ -2969,6 +2969,92 @@ void recent_gameplay_fixes_coverage() {
     check(std::abs(mob_status.heal_reduction - 0.8) < 1e-9,
           "Mob Dandelion anti-heal must remain additive");
   }
+  // Verify catalog base radii match native client.wasm slot12 values.
+  check(std::abs(catalog()->mob(w::Mob::ant_soldier_diver).simulation_radius - 20.0) < 1e-6 &&
+            std::abs(catalog()->mob(w::Mob::ladybug_shiny).simulation_radius - 33.5) < 1e-6 &&
+            std::abs(catalog()->mob(w::Mob::ghost).simulation_radius - 25.0) < 1e-6 &&
+            std::abs(catalog()->mob(w::Mob::trader).simulation_radius - 25.0) < 1e-6,
+        "Diver Ant, Shiny Ladybug, Ghost, and Trader must carry native base radii");
+
+  // Ghost spawns a rarity-scaled ring of orbiting Basic petals, holds defensive
+  // orbit while neutral, extends into attacking orbit when provoked, respects
+  // Paranormal Goggles for petal combat, and cleans up petals on death.
+  {
+    w::Loadout goggles_loadout{};
+    goggles_loadout[0] = {w::Petal::goggles, w::Rarity::mythic};
+    auto instance = world(goggles_loadout);
+    steps(*instance, 2);
+    const auto flower = player(*instance).body;
+    instance->profile(flower)->status.invulnerable_until = 0;
+    const auto origin = instance->bodies().find(flower)->position;
+
+    for (const auto [rarity, expected_count] :
+         {std::pair{w::Rarity::common, std::size_t{5}},
+          std::pair{w::Rarity::rare, std::size_t{7}},
+          std::pair{w::Rarity::mythic, std::size_t{10}}}) {
+      const auto g = instance->spawn_mob_from_catalog(w::Mob::ghost, rarity,
+                                                      origin + core::Vec2{900, 0});
+      steps(*instance, 2);
+      const auto view = instance->view(g);
+      check(view && view->npc_equipment && view->defend && !view->attack,
+            "Unprovoked Ghost must expose npc_equipment in defensive stance");
+      std::size_t basics = 0;
+      double mean_dist = 0;
+      const auto gpos = instance->bodies().find(g)->position;
+      for (const auto& entity : instance->visible_entities()) {
+        if (entity.kind == w::EntityKind::petal && entity.projectile_source == g &&
+            entity.petal == w::Petal::basic && entity.rarity == rarity) {
+          ++basics;
+          mean_dist += (entity.position - gpos).length();
+        }
+      }
+      check(basics == expected_count,
+            "Ghost must spawn the rarity-scaled count of orbiting Basic petals");
+      const double defend_dist = mean_dist / static_cast<double>(basics);
+
+      // Provoking Ghost via damage switches it to attacking stance and extends Basics outward.
+      projectile_hit(*instance, g, instance->profile(g)->armor + 5.0);
+      steps(*instance, 20);
+      const auto aggro_view = instance->view(g);
+      check(aggro_view && aggro_view->attack && !aggro_view->defend,
+            "Provoked Ghost must transition to attacking stance");
+      double aggro_dist = 0;
+      std::size_t aggro_basics = 0;
+      const auto gpos2 = instance->bodies().find(g)->position;
+      for (const auto& entity : instance->visible_entities()) {
+        if (entity.kind == w::EntityKind::petal && entity.projectile_source == g &&
+            entity.petal == w::Petal::basic) {
+          ++aggro_basics;
+          aggro_dist += (entity.position - gpos2).length();
+        }
+      }
+      check(aggro_basics == expected_count &&
+                (aggro_dist / static_cast<double>(aggro_basics)) > defend_dist + 25.0,
+            "Provoked Ghost must extend its orbiting Basic petals outward");
+
+      // Erasing/killing Ghost cleans up all its Basic petals.
+      instance->erase_entity(g);
+      std::size_t leftover = 0;
+      for (const auto& entity : instance->visible_entities()) {
+        if (entity.kind == w::EntityKind::petal && entity.projectile_source == g) ++leftover;
+      }
+      check(leftover == 0, "Removing Ghost must clean up all orbiting Basic petals");
+    }
+
+    // Without matching Goggles, Ghost's Basic petals cannot damage or be damaged by the player.
+    auto blind_world = world(w::Loadout{{w::Petal::basic, w::Rarity::ultra}});
+    steps(*blind_world, 60);
+    const auto blind_flower = player(*blind_world).body;
+    blind_world->profile(blind_flower)->status.invulnerable_until = 0;
+    const auto blind_hp_before = blind_world->profile(blind_flower)->health;
+    const auto blind_pos = blind_world->bodies().find(blind_flower)->position;
+    const auto rare_ghost = blind_world->spawn_mob_from_catalog(
+        w::Mob::ghost, w::Rarity::rare, blind_pos + core::Vec2{40, 0});
+    steps(*blind_world, 15);
+    check(blind_world->profile(blind_flower)->health == blind_hp_before,
+          "Ghost's orbiting Basic petals must not damage a player lacking matching Goggles");
+    blind_world->erase_entity(rare_ghost);
+  }
 }
 
 int main() {

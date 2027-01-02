@@ -1078,6 +1078,8 @@ core::EntityId WorldInstance::spawn_mob_with_radius(Mob kind, Rarity rarity, cor
   if (kind == Mob::gambler) {
     value.npc_next_chat = elapsed_ + 30 + rng_.unit(core::RngStream::effects) * 30;
     configure_npc_equipment(entity);
+  } else if (kind == Mob::ghost) {
+    configure_npc_equipment(entity);
   }
   value.damage = rules.damage.value_or(0.0);
   if (rules.attributes.contains("damage_lightning")) {

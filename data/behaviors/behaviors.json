@@ -1442,10 +1442,10 @@
     "chaseSpeed": 300,
     "idleSpeed": 125,
     "movementResponse": 8,
-    "retainTargetUntilDeath": 1,
     "eggHatchSeconds": 1.0,
     "eggLayPauseSeconds": 0.3,
-    "soldierSummonCap": 20
+    "soldierSummonCap": 20,
+    "retainTargetUntilDeath": 1
    }
   },
   "ant_egg": {
@@ -3019,13 +3019,6 @@
    "idle": "wander",
    "pursuit": "direct",
    "speedClass": "moderate",
-   "abilities": [
-    {
-     "kind": "pea",
-     "interval": 2.0,
-     "count": 3
-    }
-   ],
    "defenses": [
     "invisible",
     "phase_through"
@@ -3042,6 +3035,9 @@
     "speed in game units; the Move box reads only 'Yes'"
    ],
    "mechanics": {
+    "petalCountCommon": 5,
+    "petalCountPerRarity": 1,
+    "petalCountMax": 10,
     "chaseSpeed": 300,
     "idleSpeed": 120
    }

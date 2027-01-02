@@ -998,6 +998,12 @@ std::vector<Bytes> world_entity_records(LogicalSession& state, const world::Worl
         throw std::runtime_error("Invalid player reload multiplier projection");
       }
       sparse.f32(ef::petal_reload_multiplier, entity.petal_reload_multiplier);
+      if (!std::isfinite(entity.petal_health_bonus) || entity.petal_health_bonus < 0) {
+        throw std::runtime_error("Invalid player petal health bonus projection");
+      }
+      if (entity.petal_health_bonus > 0) {
+        sparse.f32(ef::petal_health_bonus, entity.petal_health_bonus);
+      }
       if (!entity.level) throw std::runtime_error("Invalid player level projection");
       sparse.varuint(ef::player_level, entity.level);
       const auto prarity = world::client_rarity(entity.rarity);
@@ -1392,6 +1398,12 @@ std::vector<Bytes> world_delta_records(LogicalSession& state, PhaseDurations& ph
           throw std::runtime_error("Invalid player reload multiplier projection");
         }
         delta.f32(ef::petal_reload_multiplier, entity.petal_reload_multiplier);
+      }
+      if (last->petal_health_bonus != entity.petal_health_bonus) {
+        if (!std::isfinite(entity.petal_health_bonus) || entity.petal_health_bonus < 0) {
+          throw std::runtime_error("Invalid player petal health bonus projection");
+        }
+        delta.f32(ef::petal_health_bonus, entity.petal_health_bonus);
       }
       if (last->level != entity.level) {
         if (!entity.level) throw std::runtime_error("Invalid player level projection");

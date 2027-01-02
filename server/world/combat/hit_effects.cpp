@@ -327,10 +327,14 @@ void WorldInstance::HealthPass::commit_damage(Hit hit, double amount, bool digge
   if (victim.health == 0 && victim.kind == EntityKind::player) {
     victim.killer_mob.reset();
     victim.poison_death = change.kind == DamageKind::poison;
-    if (const auto* attacker = world.profile(change.attacker); !victim.poison_death && attacker &&
-                                                               attacker->kind == EntityKind::mob &&
-                                                               attacker->mob != Mob::none) {
-      victim.killer_mob.emplace(attacker->mob, attacker->rarity);
+    if (const auto* attacker = world.profile(change.attacker); !victim.poison_death && attacker) {
+      if (attacker->kind == EntityKind::petal && attacker->hostile &&
+          attacker->projectile_source.valid()) {
+        attacker = world.profile(attacker->projectile_source);
+      }
+      if (attacker && attacker->kind == EntityKind::mob && attacker->mob != Mob::none) {
+        victim.killer_mob.emplace(attacker->mob, attacker->rarity);
+      }
     }
   }
   if (victim.kind == EntityKind::player && change.amount < 0) {

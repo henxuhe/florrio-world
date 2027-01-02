@@ -410,6 +410,7 @@ struct WorldEntityView {
   std::shared_ptr<const core::CustomAssemblerRecipe> custom_assembler_recipe;
   std::shared_ptr<const NpcEquipment> npc_equipment;
   float petal_reload_multiplier{1};
+  float petal_health_bonus{};
   std::uint8_t card_suit{};
   std::optional<std::uint8_t> domino_tile;
   std::uint64_t teleport_revision{};
