@@ -1,0 +1,80 @@
+name: Client build
+
+on:
+  push:
+    paths:
+      - 'client/**'
+      - 'tools/client/build.mjs'
+      - 'tools/client/client-abi-test.mjs'
+      - 'tools/client/inventory.py'
+      - 'tools/client/native-test.mjs'
+      - 'tools/client/generate-content.mjs'
+      - 'tools/client/verify-requests.mjs'
+      - 'tests/client_inventory_test.py'
+      - 'docs/client/**'
+      - 'data/client.json'
+      - '.github/workflows/client.yml'
+  pull_request:
+    paths:
+      - 'client/**'
+      - 'tools/client/build.mjs'
+      - 'tools/client/client-abi-test.mjs'
+      - 'tools/client/inventory.py'
+      - 'tools/client/native-test.mjs'
+      - 'tools/client/generate-content.mjs'
+      - 'tools/client/verify-requests.mjs'
+      - 'tests/client_inventory_test.py'
+      - 'docs/client/**'
+      - 'data/client.json'
+      - '.github/workflows/client.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: client-build-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  client:
+    name: C++20 client wasm build and ABI test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - name: Install Emscripten
+        uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: '3.1.64'
+          actions-cache-folder: 'emsdk-cache'
+      - name: Verify frozen client inventory
+        run: python3 tools/client/inventory.py --check
+      - name: Verify generated content data layer
+        run: node tools/client/generate-content.mjs --check
+      - name: Verify client request command ids
+        run: node tools/client/verify-requests.mjs
+      - name: Run native client module tests
+        run: node tools/client/native-test.mjs --gxx g++
+      - name: Build client wasm
+        run: node tools/client/build.mjs --config release
+      - name: Run client ABI test
+        run: node tools/client/client-abi-test.mjs --wasm build/client/release/florrio_client.wasm
+      - name: Upload client artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: client-wasm
+          path: build/client/release/
+          if-no-files-found: error
+          retention-days: 7
