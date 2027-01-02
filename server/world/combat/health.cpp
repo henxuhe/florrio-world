@@ -291,7 +291,7 @@ void WorldInstance::HealthPass::resolve_hit(Hit hit) {
     commit_damage(hit, amount, digger_attack, hit_damage);
   }
   if (hit_damage > 0 && change.attacker_life.valid() &&
-      victim.map_object == MapObjectKind::none &&
+      !is_npc(victim.map_object) &&
       (victim.kind == EntityKind::mob || victim.kind == EntityKind::player) &&
       body.life != change.attacker_life &&
       (!change.owner.valid() || change.owner != victim.owner) &&

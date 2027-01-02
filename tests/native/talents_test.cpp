@@ -385,7 +385,7 @@ void custom_talents_gameplay() {
     check(base_xp > 0 && wise_xp == base_xp * 2,
           "wisdom4 doubles authoritative mob-defeat XP");
   }
-  // 4. Vampirism Lv1 (lifesteal + per-sec cap + anti-heal + dummy exclusion) & Lv2 (kill siphon + shield)
+  // 4. Vampirism Lv1 (lifesteal + per-sec cap + Target Dummy support + NPC exclusion) & Lv2 (kill siphon + shield)
   {
     w::Loadout loadout{};
     loadout[0] = {w::Petal::stinger, w::Rarity::ultra};
@@ -393,14 +393,28 @@ void custom_talents_gameplay() {
     const auto b1 = player(*v1).body;
     const auto max_hp1 = v1->profile(b1)->max_health;
     v1->profile(b1)->health = max_hp1 * 0.5;
-    // Target Dummy (MapObjectKind::target_dummy) must NOT trigger Vampirism
+    // Target Dummy (MapObjectKind::target_dummy) triggers Vampirism lifesteal like Fang
     const auto p1 = v1->bodies().find(b1)->position;
     const auto dummy = v1->spawn_mob(w::Mob::rock, p1 + core::Vec2{25, 0}, 30, 1e9);
     v1->profile(dummy)->map_object = w::MapObjectKind::target_dummy;
     v1->profile(dummy)->damage = 0;
     v1->step(.05);
-    check(near(v1->profile(b1)->health, max_hp1 * 0.5),
-          "vampirism does not heal from hitting training dummies");
+    const double dummy_gain = v1->profile(b1)->health - max_hp1 * 0.5;
+    check(dummy_gain > 0.0 && dummy_gain <= max_hp1 * 0.10 + 1e-6,
+          "vampirism heals from hitting Target Dummy within 10% max HP/s cap");
+
+    // Non-combat NPCs (e.g. Trader) must NOT trigger Vampirism
+    auto v1_npc = make_world({40, 46}, loadout);
+    const auto bn1 = player(*v1_npc).body;
+    const auto max_hpn1 = v1_npc->profile(bn1)->max_health;
+    v1_npc->profile(bn1)->health = max_hpn1 * 0.5;
+    const auto pn1 = v1_npc->bodies().find(bn1)->position;
+    const auto trader = v1_npc->spawn_mob(w::Mob::rock, pn1 + core::Vec2{25, 0}, 30, 1e9);
+    v1_npc->profile(trader)->map_object = w::MapObjectKind::trader;
+    v1_npc->profile(trader)->damage = 0;
+    v1_npc->step(.05);
+    check(near(v1_npc->profile(bn1)->health, max_hpn1 * 0.5),
+          "vampirism does not heal from non-combat NPCs");
 
     // Hitting a real high-HP mob heals via 0.3% lifesteal, capped at 10% max HP/s
     auto v1_mob = make_world({40, 46}, loadout);
