@@ -1051,8 +1051,9 @@ test('mobile fake-landscape touch taps hit rotated overlays, checkboxes animate 
   assert.equal(readBridgeCString(uiBridgePtr + 256), 'Auto-switch talents');
   assert.equal(readBridgeCString(uiBridgePtr + 512), 'Hide drops below Legendary');
 
-  // Simulate native WASM Game Settings drawing both checkboxes + user toggling autoSwitchTalents.
-  HEAPU8[uiBridgePtr + 23] = 1; // settingsVisibleFlag
+  // Simulate native WASM Settings drawing both checkboxes (bit 0 = Controls tab Auto-switch talents,
+  // bit 1 = Game tab Hide drops below Legendary) + user toggling autoSwitchTalents.
+  HEAPU8[uiBridgePtr + 23] = 3; // settingsVisibleMask (both tabs' rows active)
   HEAPF32.set([140, 380, 360, 409, 1.0, 140, 425, 420, 454, 1.0], (uiBridgePtr + 64) >>> 2);
   HEAPU8[uiBridgePtr + 8] = 1; // autoSwitchTalents toggled by WASM UiControl
   HEAPU32[(uiBridgePtr + 12) >>> 2] = 1; // settingsDirtySeq++
@@ -1927,4 +1928,74 @@ test('mobile hardening: growable 64 MiB initial WASM heap, WebView unblocking, a
   const helpersWat = readFileSync(new URL('../client/wasm/17_custom_helpers.wat', import.meta.url), 'utf8');
   assert.ok(!helpersWat.includes('i32.const 5484336'), 'Squad button StyledText starts at 5484340 (+4 inside MeasuredStyledText 5484336)');
   assert.ok(helpersWat.includes('i32.const 5484340'), 'Squad popup helper must target embedded StyledText 5484340');
+
+  // Safari / WebKit JSC compatibility guard: older iOS Safari validates br/br_if/br_table
+  // targets inside unreachable nested blocks against the reachable control stack size only.
+  // Ensure zero functions in client.wasm contain unreachable branches exceeding reachable depth.
+  {
+    let off = 8;
+    const u = () => {
+      let v = 0, s = 0, b;
+      do { b = wasmBytes[off++]; v |= (b & 127) << s; s += 7; } while (b & 128);
+      return v >>> 0;
+    };
+    const skipLeb = () => { while (wasmBytes[off++] & 128) {} };
+    const violations = [];
+    while (off < wasmBytes.length) {
+      const id = wasmBytes[off++], sz = u(), secEnd = off + sz;
+      if (id === 10) {
+        const fnCount = u();
+        for (let fi = 0; fi < fnCount; ++fi) {
+          const bsz = u(), start = off, end = start + bsz;
+          const locals = u();
+          for (let li = 0; li < locals; ++li) { u(); off++; }
+          let reachableStack = 1, unreachDepth = 0, inUnreach = false;
+          while (off < end) {
+            const pos = off - start, op = wasmBytes[off++];
+            if (op === 0x00 || op === 0x0f) inUnreach = true;
+            else if (op === 0x01 || op === 0x1a || op === 0x1b || (op >= 0x45 && op <= 0xc4)) {}
+            else if (op === 0x02 || op === 0x03 || op === 0x04) {
+              const bt = wasmBytes[off];
+              if (bt === 0x40 || (bt >= 0x70 && bt <= 0x7f)) off++; else skipLeb();
+              if (inUnreach) unreachDepth++; else reachableStack++;
+            } else if (op === 0x05) { if (unreachDepth === 0) inUnreach = false; }
+            else if (op === 0x0b) {
+              if (unreachDepth > 0) unreachDepth--;
+              else { reachableStack--; inUnreach = false; }
+            } else if (op === 0x0c || op === 0x0d) {
+              const target = u();
+              if (inUnreach && target >= reachableStack) violations.push({ fi, pos, target, reachableStack });
+              if (op === 0x0c) inUnreach = true;
+            } else if (op === 0x0e) {
+              const cnt = u();
+              for (let k = 0; k <= cnt; ++k) {
+                const target = u();
+                if (inUnreach && target >= reachableStack) violations.push({ fi, pos, target, reachableStack });
+              }
+              inUnreach = true;
+            } else if (op === 0x10 || (op >= 0x20 && op <= 0x26) || op === 0x3f || op === 0x40) u();
+            else if (op === 0x11 || (op >= 0x28 && op <= 0x3e)) { u(); u(); }
+            else if (op === 0x1c) off += u();
+            else if (op === 0x41 || op === 0x42) skipLeb();
+            else if (op === 0x43) off += 4;
+            else if (op === 0x44) off += 8;
+            else if (op === 0xfc) {
+              const sub = u();
+              if (sub === 8 || sub === 10 || sub === 12 || sub === 14) { u(); u(); }
+              else if (sub >= 9 && sub <= 17) u();
+            } else if (op === 0xfd) {
+              const sub = u();
+              if (sub <= 11 || (sub >= 84 && sub <= 91)) { u(); u(); }
+              else if (sub === 12 || sub === 13) off += 16;
+              else if (sub >= 21 && sub <= 34) off += 1;
+              else if (sub >= 92 && sub <= 95) { u(); u(); off += 1; }
+            }
+          }
+          off = end;
+        }
+      }
+      off = secEnd;
+    }
+    assert.deepEqual(violations, [], 'client.wasm must have zero unreachable branches exceeding reachable control stack (iOS Safari JSC compat)');
+  }
 });

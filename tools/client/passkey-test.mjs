@@ -90,8 +90,9 @@ try {
   await page.screenshot({ path: path.join(output, 'high-level-guest-title.png') });
   await page.mouse.click(72, 26);
   const account = await until(() => readNativeUi(page), (labels) =>
-    labels.some((label) => label.text === 'Logout'), 'native account menu opens');
+    labels.some((label) => label.text === 'Account ID:'), 'native account menu opens');
   assert.ok(account.some((label) => label.text === 'Account ID:'), 'account menu shows the linked ID');
+  assert.ok(!account.some((label) => label.text === 'Logout'), 'account menu hides the removed Logout button');
   assert.deepEqual(passkeyControls(account.map((label) => label.text)), [],
     'the new account menu hides the Passkey controls');
   assert.ok(!account.some((label) => label.text.startsWith('Support PIN:')),

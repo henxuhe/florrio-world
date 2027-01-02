@@ -62,36 +62,25 @@ try {
   }
   await page.mouse.click(72, 26);
   const account = await until(() => readNativeUi(page), labels =>
-    labels.some(label => label.text === 'Logout'), 'native account menu opens');
+    labels.some(label => label.text === 'Account ID:'), 'native account menu opens');
   assert.ok(account.some(label => label.text === 'Account ID:'), 'account menu shows the linked ID');
+  assert.ok(!account.some(label => label.text === 'Logout'),
+    'the cleaned account menu hides the removed Logout button');
   assert.ok(!account.some(label =>
     label.text === 'Add a Passkey' || label.text === 'Sign in with Passkey'),
   'the current startup flow hides the Passkey controls in the account menu');
   await page.screenshot({ path: path.join(output, 'account-menu.png') });
-  let previous;
-  let stable = 0;
-  const logout = await until(
-    async () => (await readNativeUi(page, 100)).find(label => label.text === 'Logout'),
-    label => {
-      stable = label && previous && Math.hypot(label.x - previous.x, label.y - previous.y) < 0.75
-        ? stable + 1 : 0;
-      previous = label;
-      return stable >= 4;
-    },
-    'stable native Logout button');
-  await page.mouse.move(logout.x, logout.y);
-  await page.evaluate(() => new Promise(resolve =>
-    requestAnimationFrame(() => requestAnimationFrame(resolve))));
-  await page.mouse.click(logout.x, logout.y, { delay: 80 });
+  await page.evaluate(() => localStorage.removeItem('cp6_player_id'));
+  await page.reload();
   await until(() => readNativeUi(page), labels =>
-    labels.some(label => label.text === 'Ready'), 'Ready after native account reset');
+    labels.some(label => label.text === 'Ready'), 'Ready after account storage reset');
   const resetFlags = await readFlags();
-  assert.equal(resetFlags.skipped, 1, 'native account reset does not restore the reminder');
-  assert.equal(resetFlags.hasPasskey, 0, 'native account reset does not fabricate a credential');
+  assert.equal(resetFlags.skipped, 1, 'account reset does not restore the reminder');
+  assert.equal(resetFlags.hasPasskey, 0, 'account reset does not fabricate a credential');
   stages.push({ accountReset: true, flags: resetFlags });
   assert.deepEqual(await page.evaluate(() => window.__worldProbe.labels.filter(label =>
     label === 'Add a Passkey to keep playing' || /^Skip(?: \(\d+\))?$/.test(label))), [],
-  'no reminder was drawn during logout and guest login');
+  'no reminder was drawn during account reset and guest login');
   assert.deepEqual(observed.errors, []);
   assert.deepEqual(observed.external, []);
   const report = {
