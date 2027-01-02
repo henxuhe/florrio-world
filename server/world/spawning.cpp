@@ -331,11 +331,9 @@ void WorldInstance::update_spawn_areas() {
       if (definition && !area.force_rarity && map_->ghosts_enabled() &&
           spawn_kind != Mob::ghost && spawn_kind != Mob::square) {
         const double rare_variant_roll = rng_.unit(core::RngStream::ecology);
-        if (rare_variant_roll < 0.0015) {
-          spawn_kind = Mob::ghost;
-          definition = &catalog_->mob(spawn_kind);
-        } else if (rare_variant_roll < 0.0025) {
-          spawn_kind = Mob::square;
+        const Mob replaced = resolve_natural_rare_variant(spawn_kind, rare_variant_roll);
+        if (replaced != spawn_kind) {
+          spawn_kind = replaced;
           definition = &catalog_->mob(spawn_kind);
         }
       }

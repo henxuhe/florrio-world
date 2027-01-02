@@ -1,4 +1,5 @@
 #include "world/world_instance.hpp"
+#include "world/natural_spawn_rarity.hpp"
 
 #include <cmath>
 #include <iostream>
@@ -550,18 +551,29 @@ int main() {
       })"));
       check(ghost_map->ghosts_enabled(),
             "map properties ghosts=true must enable natural ghost/square spawns");
-      bool saw_ghost = false, saw_square = false;
-      for (std::uint64_t seed = 1; seed <= 60 && !(saw_ghost && saw_square); ++seed) {
+      check(w::natural_square_replace_chance == 0.00001,
+            "Square natural spawn replacement chance must match official 0.001% (1/100,000)");
+      check(w::resolve_natural_rare_variant(w::Mob::ladybug, 0.001499) == w::Mob::ghost &&
+                w::resolve_natural_rare_variant(w::Mob::ladybug, 0.001500) == w::Mob::square &&
+                w::resolve_natural_rare_variant(w::Mob::ladybug, 0.0015099) == w::Mob::square &&
+                w::resolve_natural_rare_variant(w::Mob::ladybug, 0.001510) == w::Mob::ladybug,
+            "resolve_natural_rare_variant must select Ghost (<0.15%) and Square (next 0.001%)");
+      bool saw_ghost = false;
+      int total_mobs = 0;
+      int total_squares = 0;
+      for (std::uint64_t seed = 1; seed <= 30; ++seed) {
         w::WorldInstance gw(core::WorldInstanceId(10 + seed), ghost_map, seed, catalog);
         gw.step(0.05);
         for (const auto& e : gw.visible_entities()) {
           if (e.kind != w::EntityKind::mob) continue;
+          ++total_mobs;
           if (e.mob == w::Mob::ghost) saw_ghost = true;
-          if (e.mob == w::Mob::square) saw_square = true;
+          if (e.mob == w::Mob::square) ++total_squares;
         }
       }
-      check(saw_ghost && saw_square,
-            "ghosts-enabled maps must naturally spawn both Ghost and Square rare mobs");
+      check(saw_ghost, "ghosts-enabled maps must naturally spawn Ghost rare mobs");
+      check(total_mobs > 500 && total_squares <= 2,
+            "Square natural spawn rate must remain ultra-rare (~1/100,000)");
     }
   } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';
