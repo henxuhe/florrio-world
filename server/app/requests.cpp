@@ -702,7 +702,16 @@ void Session::handle_request(const wire::ClientRequest& request, Feedback& feedb
 void Session::handle_input(const wire::ClientRequest& request) {
   ++state_->input_requests;
   wire::Reader fields(request.payload);
-  const auto buttons = fields.varuint();
+  auto buttons = fields.varuint();
+  // Native 52618cae f2416 sets bits 28..30 (Y/J/N admin hotkeys; J toggles a
+  // persistent static byte that survives OK-reconnects) whenever component 29
+  // (admin_channels, world+6) is present on the client. Strip those three bits
+  // for admin sessions instead of disconnecting with ProtocolError.
+  constexpr std::uint32_t kNativeAdminInputMask = 0x70000000u;
+  if (state_->administrator || state_->admin_channels_handle != 0 ||
+      state_->admin_channels_ever_sent) {
+    buttons &= ~kNativeAdminInputMask;
+  }
   if (buttons > std::numeric_limits<std::uint8_t>::max()) {
     throw std::runtime_error("Unsupported input button flags");
   }

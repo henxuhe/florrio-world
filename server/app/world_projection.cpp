@@ -162,6 +162,7 @@ void append_transfer_motion(LogicalSession& state, double seconds, std::vector<B
 void append_admin_channels(LogicalSession& state, std::vector<Bytes>& records, bool force) {
   if (!state.administrator || (state.admin_channels_handle && !force)) return;
   if (!state.admin_channels_handle) state.admin_channels_handle = state.allocate_handle();
+  state.admin_channels_ever_sent = true;
   records.push_back(wire::admin_channels_delta(state.admin_channels_handle));
 }
 

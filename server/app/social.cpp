@@ -617,7 +617,40 @@ void Sessions::queue_social(LogicalSession& state, Bytes command, std::uint32_t 
   }
 }
 void Sessions::social_notice(LogicalSession& state, std::string_view message) {
-  queue_social(state, wire::notice_command(message));
+  constexpr std::size_t kMaxBytes = wire::limits::maximum_chat_message_bytes;
+  if (message.size() <= kMaxBytes && message.find('\0') == std::string_view::npos) {
+    queue_social(state, wire::notice_command(message));
+    return;
+  }
+  std::string sanitized;
+  sanitized.reserve(std::min(message.size(), kMaxBytes));
+  for (const char ch : message) {
+    if (ch == '\0') continue;
+    sanitized.push_back(ch);
+    if (sanitized.size() >= kMaxBytes) break;
+  }
+  // Avoid splitting an incomplete multi-byte UTF-8 sequence at the boundary.
+  if (!sanitized.empty()) {
+    std::size_t pos = sanitized.size() - 1;
+    while (pos > 0 && (static_cast<unsigned char>(sanitized[pos]) & 0xC0u) == 0x80u) {
+      --pos;
+    }
+    const auto lead = static_cast<unsigned char>(sanitized[pos]);
+    std::size_t expected = 0;
+    if ((lead & 0x80u) == 0u) {
+      expected = 1;
+    } else if ((lead & 0xE0u) == 0xC0u) {
+      expected = 2;
+    } else if ((lead & 0xF0u) == 0xE0u) {
+      expected = 3;
+    } else if ((lead & 0xF8u) == 0xF0u) {
+      expected = 4;
+    }
+    if (expected == 0 || sanitized.size() - pos < expected) {
+      sanitized.resize(pos);
+    }
+  }
+  queue_social(state, wire::notice_command(sanitized));
 }
 
 std::size_t Sessions::broadcast_notice(std::string_view message, std::array<std::uint8_t, 3> color) {

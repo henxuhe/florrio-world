@@ -105,6 +105,7 @@ struct LogicalSession {
   std::uint32_t guild_handle{}, squad_handle{};
   std::uint32_t admin_channels_handle{};
   bool administrator{};
+  bool admin_channels_ever_sent{};
   std::shared_ptr<const GuildRoster> projected_roster;
   std::shared_ptr<wire::SocialGuildProjection> projected_guild_value;
   std::shared_ptr<wire::SocialSquadProjection> projected_squad_value;
